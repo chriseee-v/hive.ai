@@ -28,5 +28,6 @@ frontend/.lovable/
 reference/
 
 
-# Embedded third-party checkout (not part of source)
-tools/WindowsAutomationTool/
+# Installer binaries (distributed via GitHub Releases)
+installer/*.exe
+installer/go.sum
