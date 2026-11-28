@@ -1,7 +1,8 @@
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
 import { cn } from "@/lib/utils";
-import { useHive, type Tab } from "@/components/deck/hive-provider";
+import { useHive, TABS, type Tab } from "@/components/deck/hive-provider";
+import { ControlCentrePanel } from "@/components/deck/control-centre-panel";
 import { liveCount } from "@/lib/hive";
 
 export const Route = createFileRoute("/today")({
@@ -71,9 +72,7 @@ function DotBoard({ live, gpu }: { live: number; gpu: number }) {
 type Todo = { id: number; text: string; done: boolean };
 type QL = { label: string; href: string };
 const DEFAULT_TODOS: Todo[] = [{ id: 1, text: "Review Ledger migration", done: false }, { id: 2, text: "Check GPU temps after training run", done: false }];
-const DECK: { label: string; tab: "Swarm" | "Hardware" | "Containers" | "Logs" | "Map" | "Chat" }[] = [
-  { label: "Swarm", tab: "Swarm" }, { label: "Hardware", tab: "Hardware" }, { label: "Containers", tab: "Containers" }, { label: "Logs", tab: "Logs" }, { label: "Map", tab: "Map" }, { label: "Chat", tab: "Chat" },
-];
+const DECK: { label: string; tab: Tab }[] = TABS.map((tab) => ({ label: tab, tab }));
 const DEFAULT_LINKS: QL[] = [
   { label: "GitHub", href: "https://github.com" }, { label: "Docker Hub", href: "https://hub.docker.com" }, { label: "Grafana", href: "http://localhost:3000" },
   { label: "Ollama", href: "http://localhost:11434" }, { label: "Hugging Face", href: "https://huggingface.co" }, { label: "Portainer", href: "http://localhost:9000" },
@@ -124,6 +123,13 @@ function Today() {
     { tab: "Logs", title: "Logs", sub: `${s.agents.reduce((n, g) => n + g.logs.length, 0)} lines`, hint: "live terminal", glyph: "≡" },
     { tab: "Map", title: "Constellation", sub: `${s.agents.length + 1} nodes`, hint: "agent topology", glyph: "✳" },
     { tab: "Chat", title: "Command Centre", sub: "chat", hint: "talk to local agents", glyph: "✉" },
+    ...TABS.filter((t) => !["Swarm", "Hardware", "Containers", "Logs", "Map", "Chat"].includes(t)).map((tab) => ({
+      tab,
+      title: tab,
+      sub: "live deck view",
+      hint: "open section",
+      glyph: "◇",
+    })),
   ];
   const ql = q.trim().toLowerCase();
   const deckHits = DECK.filter((x) => !ql || x.label.toLowerCase().includes(ql));
@@ -226,6 +232,9 @@ function Today() {
             </form>
           )}
         </section>
+        <div className="lg:col-span-2">
+          <ControlCentrePanel />
+        </div>
         <footer className="flex items-center gap-3 font-mono text-[10px] text-muted-foreground lg:col-span-2">
           <Link to="/" search={{ tab: lastTab }} className={cn(btn, "grid place-items-center")}>Resume deck</Link> Hivedeck // Today · saved on this device
         </footer>

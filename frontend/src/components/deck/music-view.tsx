@@ -119,6 +119,9 @@ export function MusicView() {
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [seek, setSeek] = useState<number | null>(null);
+  // Interpolate the playhead between server polls so the bar glides instead of
+  // jumping every 600ms. The server position re-syncs it on each poll.
+  const [smoothPos, setSmoothPos] = useState<number | null>(null);
   const [deviceInfo, setDeviceInfo] = useState<DeviceStatus | null>(null);
   const [searchText, setSearchText] = useState("");
   const [results, setResults] = useState<Track[]>([]);
@@ -136,6 +139,7 @@ export function MusicView() {
     try {
       const data = await call<MusicState>("/api/music");
       setState(data);
+      setSmoothPos(data.current?.pos ?? null);
       if (data.available) setMessage(null);
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "Could not read the music player");
@@ -148,6 +152,19 @@ export function MusicView() {
     const timer = setInterval(() => void load(), 600);
     return () => clearInterval(timer);
   }, [load, loadDevices]);
+
+  useEffect(() => {
+    if (state?.status !== "playing" || seek !== null) return;
+    const duration = Math.max(0, Math.round(state.current?.duration ?? 0));
+    const timer = setInterval(() => {
+      setSmoothPos((pos) => {
+        if (pos == null) return pos;
+        const next = Math.min(duration || Number.MAX_SAFE_INTEGER, pos + 0.2);
+        return next;
+      });
+    }, 200);
+    return () => clearInterval(timer);
+  }, [state?.status, state?.current?.duration, seek]);
 
   const act = async (body: Record<string, unknown>, note?: string) => {
     setState((prev) => (prev ? optimistic(prev, body) : prev));
@@ -239,13 +256,13 @@ export function MusicView() {
             {current?.title ?? "Nothing playing"}
           </div>
           <div className="mt-2 flex items-center gap-3 font-mono text-xs text-muted-foreground">
-            <span className="w-12">{fmt(current?.pos)}</span>
+            <span className="w-12">{fmt(smoothPos ?? current?.pos)}</span>
             <input
               aria-label="Position in the song"
               type="range"
               min={0}
               max={Math.max(1, Math.round(current?.duration ?? 0))}
-              value={seek ?? Math.round(current?.pos ?? 0)}
+              value={seek ?? Math.round(smoothPos ?? current?.pos ?? 0)}
               disabled={!current}
               onChange={(event) => setSeek(Number(event.target.value))}
               onPointerUp={commitSeek}

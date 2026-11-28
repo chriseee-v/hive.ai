@@ -29,10 +29,156 @@ def machine_info() -> dict[str, Any]:
     }
 
 
+# Remote machines can be declared in .env as a JSON list, e.g.
+#   COMMAND_CENTRE_MACHINES=[{"id":"pi","name":"Pi","host":"10.10.141.60"}]
+# Machines connected through the cloud hub are discovered from its device API.
+HUB_URL = os.getenv("COMMAND_CENTRE_HUB_URL", "http://127.0.0.1:8787").rstrip("/")
+_MACHINES_ENV = os.getenv("COMMAND_CENTRE_MACHINES", "").strip()
+
+
+def _configured_machines() -> list[dict[str, Any]]:
+    if not _MACHINES_ENV:
+        return []
+    try:
+        raw = json.loads(_MACHINES_ENV)
+    except ValueError:
+        return []
+    if not isinstance(raw, list):
+        return []
+    result: list[dict[str, Any]] = []
+    for item in raw:
+        if not isinstance(item, dict) or not item.get("id") or not item.get("host"):
+            continue
+        result.append({
+            "id": str(item["id"]),
+            "name": str(item.get("name") or item["host"]),
+            "host": str(item["host"]),
+            "os": str(item.get("os") or "remote"),
+            "online": True,
+            "kind": str(item.get("kind") or "remote_machine"),
+            "source": "configured",
+        })
+    return result
+
+
+_hub_token_cache: dict[str, Any] = {"token": "", "until": 0.0}
+
+
+def _hub_token() -> str:
+    """The hub's device registry needs an admin bearer token."""
+    import time
+
+    token = os.getenv("COMMAND_CENTRE_HUB_TOKEN", "").strip()
+    if token:
+        return token
+    if _hub_token_cache["token"] and _hub_token_cache["until"] > time.monotonic():
+        return _hub_token_cache["token"]
+    user = os.getenv("COMMAND_CENTRE_HUB_USER", "").strip()
+    password = os.getenv("COMMAND_CENTRE_HUB_PASSWORD", "").strip()
+    if not user or not password:
+        return ""
+    request = urllib.request.Request(
+        f"{HUB_URL}/api/auth/login",
+        data=json.dumps({"username": user, "password": password}).encode("utf-8"),
+        method="POST",
+        headers={"Content-Type": "application/json"},
+    )
+    with urllib.request.urlopen(request, timeout=4) as response:
+        token = str(json.loads(response.read().decode("utf-8")).get("access_token") or "")
+    _hub_token_cache.update({"token": token, "until": time.monotonic() + 1800})
+    return token
+
+
+def _hub_machines() -> list[dict[str, Any]]:
+    token = _hub_token()
+    if not token:
+        return []
+    headers = {"Authorization": f"Bearer {token}"}
+    try:
+        request = urllib.request.Request(f"{HUB_URL}/api/devices", headers=headers)
+        with urllib.request.urlopen(request, timeout=2.5) as response:
+            data = json.loads(response.read().decode("utf-8"))
+    except Exception:
+        return []
+    devices = data.get("devices") if isinstance(data, dict) else None
+    if not isinstance(devices, list):
+        return []
+    result: list[dict[str, Any]] = []
+    for device in devices:
+        if not isinstance(device, dict) or not device.get("id"):
+            continue
+        if device.get("is_enabled") is False:
+            continue
+        result.append({
+            "id": f"hive-{device['id']}",
+            "name": str(device.get("name") or f"hive-{device['id']}"),
+            "host": str(device.get("last_ip") or ""),
+            "os": "hive agent",
+            "online": bool(device.get("is_online")),
+            "kind": "hive_agent",
+            "source": "hive",
+            "capabilities": device.get("capabilities") or [],
+            "last_seen_at": device.get("last_seen_at"),
+        })
+    return result
+
+
 def list_machines() -> list[dict[str, Any]]:
-    machines = [machine_info()]
-    # Future: load additional configured remote machines from config/storage.
+    seen: set[str] = set()
+    machines: list[dict[str, Any]] = []
+    for item in [machine_info(), *_configured_machines(), *_hub_machines()]:
+        if item["id"] in seen:
+            continue
+        seen.add(item["id"])
+        machines.append(item)
     return machines
+
+
+def find_machine(machine_id: str) -> dict[str, Any]:
+    for item in list_machines():
+        if item["id"] == machine_id:
+            return item
+    raise WorkerError(f"Unknown machine: {machine_id}")
+
+
+def _remote_request(machine: dict[str, Any], path: str, method: str = "GET", payload: dict[str, Any] | None = None) -> dict[str, Any]:
+    host = str(machine.get("host") or "").strip()
+    if not host or host in {"127.0.0.1", "localhost"}:
+        raise WorkerError(f"Machine {machine['name']} has no directly reachable host for this action")
+    url = f"http://{host}:8001{path}"
+    data = json.dumps(payload).encode("utf-8") if payload is not None else None
+    request = urllib.request.Request(url, data=data, method=method, headers={"Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(request, timeout=4) as response:
+            return json.loads(response.read().decode("utf-8"))
+    except (urllib.error.URLError, OSError, ValueError) as exc:
+        raise WorkerError(f"Could not reach {machine['name']} at {host}: {exc}") from exc
+
+
+def audio_state(machine_id: str) -> dict[str, Any]:
+    machine = find_machine(machine_id)
+    if machine["id"] == "local":
+        from . import windows_audio
+        return windows_audio.state()
+    return _remote_request(machine, "/api/windows/audio")
+
+
+def set_audio(machine_id: str, *, volume: float | None = None, muted: bool | None = None) -> dict[str, Any]:
+    machine = find_machine(machine_id)
+    if volume is None and muted is None:
+        raise WorkerError("Provide volume and/or muted")
+    if machine["id"] == "local":
+        from . import windows_audio
+        if volume is not None:
+            windows_audio.set_volume(volume)
+        if muted is not None:
+            windows_audio.set_mute(muted)
+        return windows_audio.state()
+    if volume is not None:
+        _remote_request(machine, "/api/windows/audio/volume", "POST", {"value": volume})
+    if muted is not None:
+        _remote_request(machine, "/api/windows/audio/mute", "POST", {"muted": muted})
+    return audio_state(machine_id)
 
 
 def _mem_mb(bytes_value: int | float) -> float:

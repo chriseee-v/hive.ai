@@ -6,5 +6,7 @@ jinja2==3.1.6
 h2==4.3.0
 importlib-metadata==8.7.0
 windows-use==0.8.1
+pycaw>=20240516
+comtypes>=1.4
 cognee==1.6.8
 

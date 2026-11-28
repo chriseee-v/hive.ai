@@ -11,6 +11,8 @@ logs/
 hive-orbit-command-deck.zip
 
 # Secrets and local-only runtime data
+hub/agent/.env
+hub/agent/.device_token
 credentials/
 .opencode/
 bojia_device.json

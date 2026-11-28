@@ -1718,6 +1718,28 @@ async def api_machines():
     return {"machines": machines}
 
 
+@app.get("/api/machines/{machine_id}/audio")
+async def api_machine_audio(machine_id: str):
+    """Read the audio endpoint of a connected machine (local or LAN-reachable)."""
+    try:
+        return await asyncio.to_thread(machine_control.audio_state, machine_id)
+    except WorkerError as exc:
+        raise HTTPException(400, str(exc))
+
+
+@app.post("/api/machines/{machine_id}/audio")
+async def api_machine_audio_set(machine_id: str, body: dict[str, Any] = Body(default={})):
+    """Set volume and/or mute on a connected machine."""
+    volume = body.get("volume")
+    muted = body.get("muted")
+    try:
+        return await asyncio.to_thread(
+            machine_control.set_audio, machine_id, volume=volume, muted=muted
+        )
+    except WorkerError as exc:
+        raise HTTPException(400, str(exc))
+
+
 @app.get("/api/machines/{machine_id}/processes")
 async def api_machine_processes(machine_id: str, q: str = "", limit: int = 300):
     if machine_id != "local":
