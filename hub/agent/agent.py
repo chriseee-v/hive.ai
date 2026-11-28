@@ -122,6 +122,32 @@ def _ps5(payload: dict) -> dict:
         return {"error": f"PS5 proxy failed: {exc}"}
 
 
+def _api_action(payload: dict) -> dict:
+    """Relay a deck API request to the local Hivedeck backend on this machine."""
+    base = os.getenv("LOCAL_HIVEDECK_URL", "http://127.0.0.1:8001").rstrip("/")
+    method = str(payload.get("method") or "GET").upper()
+    path = str(payload.get("path") or "/")
+    if not path.startswith("/"):
+        path = "/" + path
+    query = payload.get("query") or {}
+    body = payload.get("body")
+    try:
+        with httpx.Client(timeout=120) as client:
+            response = client.request(
+                method, f"{base}{path}", params=query,
+                json=body if isinstance(body, (dict, list)) else None,
+                content=None if isinstance(body, (dict, list)) else (str(body).encode() if body is not None else None),
+                headers={"Content-Type": "application/json"} if body is not None else None,
+            )
+        try:
+            parsed = response.json()
+        except Exception:
+            parsed = response.text
+        return {"status": response.status_code, "body": parsed}
+    except Exception as exc:
+        return {"status": 502, "body": {"error": f"Local API relay failed: {exc}"}}
+
+
 def handle(msg: dict) -> dict:
     action = msg.get("action")
     if action == "status":
@@ -131,6 +157,8 @@ def handle(msg: dict) -> dict:
                          timeout=int(msg.get("timeout", SHELL_TIMEOUT)))
     if action == "ps5":
         return _ps5(msg.get("payload") or {})
+    if action == "api":
+        return _api_action(msg.get("payload") or {})
     return {"error": f"Unknown action: {action}"}
 
 
