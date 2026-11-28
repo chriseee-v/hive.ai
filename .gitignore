@@ -31,3 +31,7 @@ reference/
 # Installer binaries (distributed via GitHub Releases)
 installer/*.exe
 installer/go.sum
+
+deploy/music/data/snap/
+tools/WindowsAutomationTool/
+
