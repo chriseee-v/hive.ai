@@ -27,13 +27,31 @@ A CLI tool `hivedeck` is installed. Use it via shell commands. Examples:
 - T3 Code: this environment
 - PS5, lights, audio hardware: on the Windows PC (controlled via agent)
 
-## Important notes
+## MCP Server (for T3 Code, Claude Desktop, Cursor, etc.)
 
-- The music player streams URLs (YouTube, etc.) via snapcast. Use `hivedeck music play "<song>"` to search and play.
-- For direct API calls, use `http://127.0.0.1:8787/api/<endpoint>` (hub gateway).
-- The `hivedeck` CLI handles authentication and device routing automatically.
-- When asked to play music, search first, then play. Use `hivedeck music play "query"`.
-- For questions about this machine, call the Hivedeck APIs directly rather than guessing.
-- "What is playing?" -> `hivedeck music state`
-- The deck UI is at https://hivedeck.perch-kingsnake.ts.net/
+A Model Context Protocol (MCP) server is available at `hivedeck-mcp` (installed at `/usr/local/bin/hivedeck-mcp`).
+It exposes all Hivedeck controls as native MCP tools — no shell commands needed.
+
+Tools: hivedeck_status, hivedeck_music_play, hivedeck_music_pause, hivedeck_music_next,
+hivedeck_music_prev, hivedeck_music_stop, hivedeck_music_volume, hivedeck_music_search,
+hivedeck_music_state, hivedeck_music_devices, hivedeck_lights_on, hivedeck_lights_off,
+hivedeck_ps5_status, hivedeck_ps5_home, hivedeck_tasks_list, hivedeck_services
+
+Install on any machine:
+  bash:  curl -fsSL https://raw.githubusercontent.com/chriseee-v/hive.ai/main/tools/install-mcp.sh | bash
+  windows: powershell -ExecutionPolicy Bypass -File install-mcp.ps1
+
+MCP config (add to your MCP client settings):
+  {
+    "mcpServers": {
+      "hivedeck": {
+        "command": "hivedeck-mcp",
+        "args": [],
+        "env": { "HIVEDECK_API": "http://127.0.0.1:8787/api" }
+      }
+    }
+  }
+
+For remote machines (not on the Hivedeck backend), use the EC2 hub URL:
+  HIVEDECK_API=https://hivedeck.perch-kingsnake.ts.net/api
 '
