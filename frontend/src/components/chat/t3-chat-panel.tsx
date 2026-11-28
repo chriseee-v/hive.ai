@@ -19,14 +19,15 @@ export function T3ChatPanel() {
   const [localBusy, setLocalBusy] = useState(false);
   const [localResult, setLocalResult] = useState<string | null>(null);
   const [frameReady, setFrameReady] = useState(false);
+  const [frameUrl, setFrameUrl] = useState<string | null>(null);
 
   // T3 Code runs natively on EC2. It is embedded from its own same-host
   // origin on port 3776, where a proxy strips T3's anti-iframe headers and
   // root-relative asset paths (/assets/...) work natively.
-  const t3FrameUrl =
+  const t3Origin =
     typeof window !== "undefined"
-      ? `${window.location.protocol}//${window.location.hostname}:3776/`
-      : "https://hivedeck.perch-kingsnake.ts.net:3776/";
+      ? `${window.location.protocol}//${window.location.hostname}:3776`
+      : "https://hivedeck.perch-kingsnake.ts.net:3776";
   const t3DirectUrl = status?.url ?? "http://127.0.0.1:3773";
   const providerNames = ["codex", "claude", "opencode"];
 
@@ -71,6 +72,18 @@ export function T3ChatPanel() {
       setLocalBusy(false);
     }
   };
+
+  useEffect(() => {
+    let alive = true;
+    fetch(`${t3Origin}/__pairing-url`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (alive && data?.pairing_url) setFrameUrl(data.pairing_url);
+        else if (alive) setFrameUrl(`${t3Origin}/`);
+      })
+      .catch(() => { if (alive) setFrameUrl(`${t3Origin}/`); });
+    return () => { alive = false; };
+  }, [t3Origin]);
 
   useEffect(() => {
     let alive = true;
@@ -120,13 +133,16 @@ export function T3ChatPanel() {
       {!frameReady && (
         <div className="border-b border-border bg-muted/10 px-4 py-2 text-xs text-muted-foreground">Loading T3 Code…</div>
       )}
-      <iframe
-        title="T3 Code"
-        src={t3FrameUrl}
-        onLoad={() => setFrameReady(true)}
-        className="min-h-0 w-full flex-1 border-0 bg-background"
-        allow="clipboard-read; clipboard-write; microphone"
-      />
+      {frameUrl && (
+        <iframe
+          title="T3 Code"
+          key={frameUrl}
+          src={frameUrl}
+          onLoad={() => setFrameReady(true)}
+          className="min-h-0 w-full flex-1 border-0 bg-background"
+          allow="clipboard-read; clipboard-write; microphone"
+        />
+      )}
     </section>
   );
 }
