@@ -4,7 +4,9 @@
       "command": "hivedeck-mcp",
       "args": [],
       "env": {
-        "HIVEDECK_API": "http://127.0.0.1:8787/api"
+        "HIVEDECK_API": "https://hivedeck.perch-kingsnake.ts.net/api",
+        "HIVEDECK_USER": "admin",
+        "HIVEDECK_PASSWORD": "replace-with-hub-admin-password"
       }
     }
   }

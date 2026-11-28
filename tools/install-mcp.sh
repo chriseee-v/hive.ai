@@ -1,63 +1,60 @@
 #!/usr/bin/env bash
-# Hivedeck MCP Server installer — run on any machine connected to Hivedeck.
-# Usage: curl -fsSL https://raw.githubusercontent.com/chriseee-v/hive.ai/main/tools/install-mcp.sh | bash
+# Hivedeck MCP server installer (Linux / macOS)
+#
+#   HIVEDECK_PASSWORD='hub-admin-password' \
+#     curl -fsSL https://raw.githubusercontent.com/chriseee-v/hive.ai/main/tools/install-mcp.sh | bash
+#
+# Options (environment):
+#   HIVEDECK_API       hub API base (default https://hivedeck.perch-kingsnake.ts.net/api;
+#                      automatically switched to http://127.0.0.1:8787/api when a
+#                      local hub is present)
+#   HIVEDECK_USER      hub username (default admin)
+#   HIVEDECK_PASSWORD  hub password (required for first run)
 set -euo pipefail
 
-HIVEDECK_API="${HIVEDECK_API:-http://127.0.0.1:8787/api}"
+RAW="https://raw.githubusercontent.com/chriseee-v/hive.ai/main/tools/hivedeck-mcp.py"
+DIR="$HOME/.hivedeck"
 
-echo "=== Hivedeck MCP Server installer ==="
+echo "=== Hivedeck MCP server installer ==="
 
-# Check Python
-if ! command -v python3 &>/dev/null && ! command -v python &>/dev/null; then
-    echo "ERROR: Python 3.10+ is required. Install it first."
+PY="$(command -v python3 || command -v python || true)"
+if [ -z "$PY" ]; then
+    echo "ERROR: Python 3.8+ is required. Install python3 and re-run."
     exit 1
 fi
-PYTHON=$(command -v python3 || command -v python)
+echo "python: $PY ($("$PY" --version 2>&1))"
 
-# Check/install mcp + httpx
-if ! $PYTHON -c "import mcp, httpx" 2>/dev/null; then
-    echo "Installing mcp and httpx..."
-    $PYTHON -m pip install mcp httpx --quiet 2>&1 | tail -3
+mkdir -p "$DIR"
+if [ -f "$DIR/hivedeck-mcp.py" ] && [ "${HIVEDECK_FORCE:-0}" != "1" ]; then
+    echo "existing install found; refreshing from GitHub (set HIVEDECK_FORCE=0 to keep it)"
+fi
+echo "downloading server..."
+if ! curl -fsSL "$RAW" -o "$DIR/hivedeck-mcp.py"; then
+    echo "ERROR: could not download $RAW"
+    echo "       (private repo? copy tools/hivedeck-mcp.py to $DIR/hivedeck-mcp.py manually)"
+    exit 1
+fi
+chmod +x "$DIR/hivedeck-mcp.py"
+
+export HIVEDECK_API="${HIVEDECK_API:-https://hivedeck.perch-kingsnake.ts.net/api}"
+export HIVEDECK_USER="${HIVEDECK_USER:-admin}"
+if [ -z "${HIVEDECK_PASSWORD:-}" ]; then
+    printf "hub password for %s: " "$HIVEDECK_USER"
+    read -r HIVEDECK_PASSWORD
+    export HIVEDECK_PASSWORD
 fi
 
-# Download the MCP server
-INSTALL_DIR="${HOME}/.hivedeck"
-mkdir -p "$INSTALL_DIR"
-curl -fsSL "https://raw.githubusercontent.com/chriseee-v/hive.ai/main/tools/hivedeck-mcp.py" -o "$INSTALL_DIR/hivedeck-mcp.py"
-chmod +x "$INSTALL_DIR/hivedeck-mcp.py"
+echo
+echo "registering with local MCP clients..."
+"$PY" "$DIR/hivedeck-mcp.py" --install-config
 
-# Create wrapper
-cat > "$INSTALL_DIR/hivedeck-mcp" << WRAPPER
-#!/usr/bin/env bash
-HIVEDECK_API="${HIVEDECK_API}" exec $PYTHON "$INSTALL_DIR/hivedeck-mcp.py"
-WRAPPER
-chmod +x "$INSTALL_DIR/hivedeck-mcp"
+echo
+echo "checking connectivity..."
+"$PY" "$DIR/hivedeck-mcp.py" --selftest || {
+    echo
+    echo "The server installed but could not reach the hub."
+    echo "Check that Tailscale is up and HIVEDECK_PASSWORD is correct."
+}
 
-# Symlink to PATH
-if [ -w /usr/local/bin ]; then
-    ln -sf "$INSTALL_DIR/hivedeck-mcp" /usr/local/bin/hivedeck-mcp
-elif [ -d "$HOME/.local/bin" ]; then
-    ln -sf "$INSTALL_DIR/hivedeck-mcp" "$HOME/.local/bin/hivedeck-mcp"
-else
-    mkdir -p "$HOME/.local/bin"
-    ln -sf "$INSTALL_DIR/hivedeck-mcp" "$HOME/.local/bin/hivedeck-mcp"
-    echo "Add $HOME/.local/bin to your PATH"
-fi
-
-echo ""
-echo "Installed! Test with: hivedeck-mcp"
-echo ""
-echo "MCP config for Claude Desktop / Cursor / etc:"
-echo '  {'
-echo '    "mcpServers": {'
-echo '      "hivedeck": {'
-echo '        "command": "hivedeck-mcp",'
-echo '        "args": [],'
-echo "        \"env\": { \"HIVEDECK_API\": \"$HIVEDECK_API\" }"
-echo '      }'
-echo '    }'
-echo '  }'
-echo ""
-echo "For T3 Code: add the above to your MCP settings."
-echo "For Claude Desktop: add to ~/Library/Application Support/Claude/claude_desktop_config.json"
-echo "For Cursor: add to ~/.cursor/mcp.json"
+echo
+echo "Done. Restart your MCP client (T3 Code, Claude Desktop, Cursor, opencode)."

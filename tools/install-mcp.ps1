@@ -1,65 +1,61 @@
-# Hivedeck MCP Server installer for Windows
-# Run: powershell -ExecutionPolicy Bypass -File install-mcp.ps1
+# Hivedeck MCP server installer (Windows)
+#
+#   $env:HIVEDECK_PASSWORD = 'hub-admin-password'
+#   irm https://raw.githubusercontent.com/chriseee-v/hive.ai/main/tools/install-mcp.ps1 | iex
+#
+# Options (environment):
+#   HIVEDECK_API       hub API base (default https://hivedeck.perch-kingsnake.ts.net/api;
+#                      automatically switched to http://127.0.0.1:8787/api when a
+#                      local hub is present)
+#   HIVEDECK_USER      hub username (default admin)
+#   HIVEDECK_PASSWORD  hub password (required for first run)
+
 $ErrorActionPreference = 'Stop'
-$api = if ($env:HIVEDECK_API) { $env:HIVEDECK_API } else { "http://127.0.0.1:8787/api" }
 
-Write-Host "=== Hivedeck MCP Server installer ===" -ForegroundColor Cyan
+$raw = 'https://raw.githubusercontent.com/chriseee-v/hive.ai/main/tools/hivedeck-mcp.py'
+$dir = Join-Path $env:USERPROFILE '.hivedeck'
+$target = Join-Path $dir 'hivedeck-mcp.py'
 
-# Find Python
-$python = $null
-foreach ($p in @("python","python3")) {
-    $cmd = Get-Command $p -ErrorAction SilentlyContinue
-    if ($cmd) { $python = $cmd.Source; break }
+Write-Host '=== Hivedeck MCP server installer ===' -ForegroundColor Cyan
+
+$py = $null
+foreach ($cand in @('python3', 'python', 'py')) {
+    $cmd = Get-Command $cand -ErrorAction SilentlyContinue
+    if (-not $cmd) { continue }
+    $ver = & $cand --version 2>&1
+    if ("$ver" -match 'Python 3') { $py = $cand; break }
 }
-if (-not $python) {
-    $common = @(
-        "C:\Users\$env:USERNAME\AppData\Local\Programs\Python\Python312\python.exe",
-        "C:\Users\$env:USERNAME\AppData\Local\Programs\Python\Python311\python.exe",
-        "C:\Python312\python.exe",
-        "C:\Python311\python.exe"
-    )
-    foreach ($p in $common) { if (Test-Path $p) { $python = $p; break } }
+if (-not $py) {
+    Write-Host 'ERROR: Python 3.8+ is required. Install it from python.org and re-run.' -ForegroundColor Red
+    exit 1
 }
-if (-not $python) { Write-Host "ERROR: Python 3.10+ required" -ForegroundColor Red; exit 1 }
-Write-Host "Python: $python"
+Write-Host "python: $py ($(& $py --version 2>&1))"
 
-# Check/install mcp
-& $python -c "import mcp, httpx" 2>&1 | Out-Null
-if ($LASTEXITCODE -ne 0) {
-    Write-Host "Installing mcp and httpx..."
-    & $python -m pip install mcp httpx --quiet 2>&1 | Out-Null
-}
-
-# Download MCP server
-$installDir = Join-Path $env:USERPROFILE ".hivedeck"
-New-Item -ItemType Directory -Force -Path $installDir | Out-Null
-$url = "https://raw.githubusercontent.com/chriseee-v/hive.ai/main/tools/hivedeck-mcp.py"
-Invoke-WebRequest -Uri $url -OutFile (Join-Path $installDir "hivedeck-mcp.py") -UseBasicParsing
-
-# Create wrapper .cmd
-$wrapper = "@echo off`nset HIVEDECK_API=$api`n`"$python`" `"%USERPROFILE%\.hivedeck\hivedeck-mcp.py`" %*"
-$wrapper | Out-File -FilePath (Join-Path $installDir "hivedeck-mcp.cmd") -Encoding ascii
-
-# Add to PATH
-$userPath = [Environment]::GetEnvironmentVariable("Path", "User")
-if ($userPath -notlike "*$installDir*") {
-    [Environment]::SetEnvironmentVariable("Path", "$userPath;$installDir", "User")
-    Write-Host "Added $installDir to PATH (restart terminal to apply)"
+New-Item -ItemType Directory -Force -Path $dir | Out-Null
+Write-Host 'downloading server...'
+try {
+    Invoke-WebRequest -Uri $raw -OutFile $target -UseBasicParsing
+} catch {
+    Write-Host "ERROR: could not download $raw" -ForegroundColor Red
+    Write-Host "       (private repo? copy tools\hivedeck-mcp.py to $target manually)"
+    exit 1
 }
 
-Write-Host ""
-Write-Host "Installed! Test with: hivedeck-mcp" -ForegroundColor Green
-Write-Host ""
-Write-Host "MCP config for Claude Desktop / Cursor / etc:"
-Write-Host '  {'
-Write-Host '    "mcpServers": {'
-Write-Host '      "hivedeck": {'
-Write-Host '        "command": "hivedeck-mcp",'
-Write-Host '        "args": [],'
-Write-Host "        `"env`": { `"HIVEDECK_API`": `"$api`" }"
-Write-Host '      }'
-Write-Host '    }'
-Write-Host '  }'
-Write-Host ""
-Write-Host "For Claude Desktop: add to %APPDATA%\Claude\claude_desktop_config.json"
-Write-Host "For Cursor: add to ~/.cursor/mcp.json"
+if (-not $env:HIVEDECK_API) { $env:HIVEDECK_API = 'https://hivedeck.perch-kingsnake.ts.net/api' }
+if (-not $env:HIVEDECK_USER) { $env:HIVEDECK_USER = 'admin' }
+if (-not $env:HIVEDECK_PASSWORD) {
+    $secure = Read-Host "hub password for $env:HIVEDECK_USER" -AsSecureString
+    $env:HIVEDECK_PASSWORD = [Runtime.InteropServices.Marshal]::PtrToStringAuto(
+        [Runtime.InteropServices.Marshal]::SecureStringToBSTR($secure))
+}
+
+Write-Host ''
+Write-Host 'registering with local MCP clients...'
+& $py $target --install-config
+
+Write-Host ''
+Write-Host 'checking connectivity...'
+& $py $target --selftest
+
+Write-Host ''
+Write-Host 'Done. Restart your MCP client (T3 Code, Claude Desktop, Cursor, opencode).' -ForegroundColor Green
