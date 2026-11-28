@@ -7,24 +7,14 @@ Transport: stdio (default) for desktop apps.
 Environment:
   HIVEDECK_API  API base URL (default: http://127.0.0.1:8787/api)
   HIVEDECK_TOKEN  Optional auth token (for remote access)
+  HIVEDECK_MACHINE  Default target machine (default: local)
 
-Tools:
-  hivedeck_status       - Overall system status (machines, music, PS5)
-  hivedeck_music_state  - What's playing, queue, volume
-  hivedeck_music_play    - Search & play a song (query or URL)
-  hivedeck_music_pause  - Pause playback
-  hivedeck_music_next   - Next track
-  hivedeck_music_prev   - Previous track
-  hivedeck_music_stop    - Stop playback
-  hivedeck_music_volume - Set master volume (0-100)
-  hivedeck_music_search - Search for songs
-  hivedeck_music_devices - List audio outputs
-  hivedeck_lights_on    - Turn lights on
-  hivedeck_lights_off   - Turn lights off
-  hivedeck_ps5_status   - PS5 status
-  hivedeck_ps5_home     - Go to PS5 home
-  hivedeck_tasks_list   - List tasks
-  hivedeck_services     - Full API catalog
+Tools accept an optional "machine" parameter to target a specific machine.
+Use hivedeck_machines to list available machines.
+
+Install on any machine:
+  bash:     curl -fsSL https://raw.githubusercontent.com/chriseee-v/hive.ai/main/tools/install-mcp.sh | bash
+  windows:  powershell -ExecutionPolicy Bypass -File install-mcp.ps1
 """
 from __future__ import annotations
 
@@ -36,6 +26,7 @@ from mcp.server.mcpserver import MCPServer
 
 API = os.environ.get("HIVEDECK_API", "http://127.0.0.1:8787/api").rstrip("/")
 TOKEN = os.environ.get("HIVEDECK_TOKEN", "").strip()
+DEFAULT_MACHINE = os.environ.get("HIVEDECK_MACHINE", "local")
 
 _client = httpx.AsyncClient(
     timeout=httpx.Timeout(30, connect=10),
@@ -61,23 +52,89 @@ async def api(method: str, path: str, body=None):
         return 0, {"error": str(e)}
 
 
+def text(s: str) -> str:
+    return s
+
+
+async def shell_on(machine: str, command: str, timeout: int = 60) -> str:
+    """Run a shell command on a specific machine via the hub."""
+    code, data = await api("POST", f"/devices/{machine}/shell", {"command": command, "timeout": timeout})
+    if code != 200:
+        return f"Error ({code}): {data}"
+    out = data.get("stdout", "")
+    err = data.get("stderr", "")
+    rc = data.get("exit_code", "?")
+    result = f"exit_code: {rc}\n"
+    if out:
+        result += f"stdout:\n{out}\n"
+    if err:
+        result += f"stderr:\n{err}\n"
+    if data.get("timed_out"):
+        result += "[TIMED OUT]"
+    return result
+
+
 mcp = MCPServer("hivedeck")
 
 
 @mcp.tool()
-async def hivedeck_status() -> str:
-    """Overall Hivedeck system status: machines, music, PS5."""
+async def hivedeck_machines() -> str:
+    """List all machines connected to Hivedeck with their status."""
+    code, data = await api("GET", "/machines")
+    if code != 200:
+        return f"Error: {data}"
+    lines = []
+    for m in data.get("machines", []):
+        lines.append(f"  {m.get('id','?'):12s} {m.get('name','?'):24s} {'online' if m.get('online') else 'offline':8s} {m.get('os','')}")
+    return "\n".join(lines) if lines else "No machines found"
+
+
+@mcp.tool()
+async def hivedeck_status(machine: str = "") -> str:
+    """Overall Hivedeck system status: machines, music, PS5. Optional: target machine."""
+    m = machine or DEFAULT_MACHINE
     code, machines = await api("GET", "/machines")
     code2, music = await api("GET", "/music")
     code3, ps5 = await api("GET", "/ps5")
     lines = ["=== Hivedeck Status ==="]
-    for m in (machines.get("machines") or []):
-        lines.append(f"  {m.get('id','?'):12s} {m.get('name','?'):20s} {'online' if m.get('online') else 'offline'}")
+    for mm in (machines.get("machines") or []):
+        lines.append(f"  {mm.get('id','?'):12s} {mm.get('name','?'):20s} {'online' if mm.get('online') else 'offline'}")
     lines.append(f"\nMusic: {music.get('status','?')} (available={music.get('available')})")
     if music.get("current"):
         lines.append(f"  Now: {music['current'].get('title','?')}")
     lines.append(f"PS5: {ps5.get('state','?')} reachable={ps5.get('reachable')} paired={ps5.get('account_paired')}")
+    # Also get target machine status
+    code4, status = await api("GET", f"/devices/{m}/status" if m != "local" else "/devices/2/status")
+    if code4 == 200 and isinstance(status, dict):
+        lines.append(f"\nTarget machine ({m}): CPU={status.get('cpu_percent','?')}% MEM={status.get('memory',{}).get('percent','?')}%")
     return "\n".join(lines)
+
+
+@mcp.tool()
+async def hivedeck_shell(command: str, machine: str = "", timeout: int = 60) -> str:
+    """Run a shell command on a specific machine (or default). Returns stdout/stderr/exit code."""
+    m = machine or DEFAULT_MACHINE
+    # Map 'local' to device id 2 (the Windows agent) for shell commands
+    # The hub uses device_id (int) for shell, machines use string ids
+    device_id = 2 if m in ("local", "hive-2", "") else m
+    try:
+        device_id = int(device_id)
+    except (ValueError, TypeError):
+        pass
+    code, data = await api("POST", f"/devices/{device_id}/shell", {"command": command, "timeout": timeout})
+    if code != 200:
+        return f"Error ({code}): {data}"
+    out = data.get("stdout", "")
+    err = data.get("stderr", "")
+    rc = data.get("exit_code", "?")
+    result = f"exit_code: {rc}\n"
+    if out:
+        result += f"stdout:\n{out}\n"
+    if err:
+        result += f"stderr:\n{err}\n"
+    if data.get("timed_out"):
+        result += "[TIMED OUT]"
+    return result
 
 
 @mcp.tool()
@@ -221,6 +278,52 @@ async def hivedeck_services() -> str:
             lines.append(f"    {k}: {v}")
     lines.append(f"\nHint: {data.get('hint','')}")
     return "\n".join(lines)
+
+
+@mcp.tool()
+async def hivedeck_windows_list(machine: str = "") -> str:
+    """List open windows on a machine."""
+    m = machine or DEFAULT_MACHINE
+    device_id = 2 if m in ("local", "hive-2", "") else m
+    code, data = await api("GET", f"/machines/{device_id}/windows" if str(device_id).isdigit() else f"/devices/{device_id}/windows")
+    if code != 200:
+        return f"Error ({code}): {data}"
+    wins = data.get("windows", data) if isinstance(data, dict) else data
+    lines = [f"  [{w.get('id','?')}] {w.get('title','?')} ({w.get('process','?')})" for w in (wins if isinstance(wins, list) else [])]
+    return "\n".join(lines[:30]) if lines else "No windows found"
+
+
+@mcp.tool()
+async def hivedeck_windows_action(handle: str, action: str, machine: str = "") -> str:
+    """Perform an action on a window: focus, minimize, close, maximize."""
+    m = machine or DEFAULT_MACHINE
+    device_id = 2 if m in ("local", "hive-2", "") else m
+    code, data = await api("POST", f"/machines/{device_id}/windows/{handle}/{action}")
+    return f"{action} on window {handle}: {'OK' if code == 200 else f'Failed ({code}): {data}'}"
+
+
+@mcp.tool()
+async def hivedeck_audio_state(machine: str = "") -> str:
+    """Get audio volume/mute state for a machine."""
+    m = machine or DEFAULT_MACHINE
+    device_id = 2 if m in ("local", "hive-2", "") else m
+    code, data = await api("GET", f"/machines/{device_id}/audio")
+    if code != 200:
+        return f"Error ({code}): {data}"
+    return json.dumps(data, indent=2, default=str)
+
+
+@mcp.tool()
+async def hivedeck_audio_set(volume: int = -1, mute: bool = False, machine: str = "") -> str:
+    """Set audio volume (0-100) and/or mute. Use volume=-1 to skip volume change."""
+    m = machine or DEFAULT_MACHINE
+    device_id = 2 if m in ("local", "hive-2", "") else m
+    body = {}
+    if volume >= 0:
+        body["volume"] = volume
+    body["muted"] = mute
+    code, data = await api("POST", f"/machines/{device_id}/audio", body)
+    return f"Audio updated: {data}" if code == 200 else f"Failed ({code}): {data}"
 
 
 if __name__ == "__main__":
