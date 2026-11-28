@@ -20,9 +20,13 @@ export function T3ChatPanel() {
   const [localResult, setLocalResult] = useState<string | null>(null);
   const [frameReady, setFrameReady] = useState(false);
 
-  // T3 Code runs natively on EC2. The deck embeds it through a same-origin
-  // proxy at /t3 that strips T3's anti-iframe headers.
-  const t3FrameUrl = "/t3/";
+  // T3 Code runs natively on EC2. It is embedded from its own same-host
+  // origin on port 3776, where a proxy strips T3's anti-iframe headers and
+  // root-relative asset paths (/assets/...) work natively.
+  const t3FrameUrl =
+    typeof window !== "undefined"
+      ? `${window.location.protocol}//${window.location.hostname}:3776/`
+      : "https://hivedeck.perch-kingsnake.ts.net:3776/";
   const t3DirectUrl = status?.url ?? "http://127.0.0.1:3773";
   const providerNames = ["codex", "claude", "opencode"];
 

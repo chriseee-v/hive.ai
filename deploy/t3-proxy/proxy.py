@@ -1,23 +1,27 @@
-"""T3 framing proxy — strips anti-iframe headers so T3 Code can be embedded in the deck.
+"""T3 framing proxy — strips anti-iframe headers so EC2's T3 Code can be embedded.
 
-Runs on EC2. Fetches the real T3 UI from the Windows agent (over Tailscale) and
-forwards it without Content-Security-Policy / X-Frame-Options, which otherwise
-block the Chat tab iframe. Rewrites absolute URLs to stay on the proxy origin.
+Served on its own Tailscale HTTPS port (3776). Because it is the root of that
+origin, T3's root-relative asset paths (/assets/...) work without rewriting.
 """
 from __future__ import annotations
 
 import os
-import re
 import httpx
 from starlette.applications import Starlette
 from starlette.requests import Request
 from starlette.responses import Response
 from starlette.routing import Route
 
-UPSTREAM = os.getenv("T3_UPSTREAM", "https://chris.perch-kingsnake.ts.net:3774").rstrip("/")
-client = httpx.AsyncClient(timeout=httpx.Timeout(60, connect=10), follow_redirects=False, verify=False)
+UPSTREAM = os.getenv("T3_UPSTREAM", "http://127.0.0.1:3773").rstrip("/")
+client = httpx.AsyncClient(timeout=httpx.Timeout(120, connect=10), follow_redirects=False, verify=False)
 
-STRIP = {"content-security-policy", "content-security-policy-report-only", "x-frame-options"}
+# Strip framing headers and hop-by-hop encoding headers; the body from httpx
+# is already decompressed, so forwarding an encoding header would corrupt it.
+STRIP = {
+    "content-security-policy", "content-security-policy-report-only",
+    "x-frame-options", "content-encoding", "content-length", "transfer-encoding",
+    "connection", "keep-alive",
+}
 
 
 async def proxy(request: Request) -> Response:
@@ -29,29 +33,19 @@ async def proxy(request: Request) -> Response:
         url += "?" + request.url.query
 
     headers = {k: v for k, v in request.headers.items()
-               if k.lower() not in {"host", "content-length", "accept-encoding", "sec-fetch-site",
-                                    "sec-fetch-mode", "sec-fetch-dest", "origin", "referer"}}
+               if k.lower() not in {"host", "content-length", "accept-encoding",
+                                    "sec-fetch-site", "sec-fetch-mode", "sec-fetch-dest"}}
 
     try:
-        upstream = await client.request(request.method, url, headers=headers,
-                                        content=request.body() if request.method in {"POST", "PUT", "PATCH"} else None)
+        upstream = await client.request(
+            request.method, url, headers=headers,
+            content=await request.body() if request.method in {"POST", "PUT", "PATCH"} else None,
+        )
     except Exception as exc:
         return Response(f"T3 upstream unavailable: {exc}", status_code=502)
 
     response_headers = {k: v for k, v in upstream.headers.items() if k.lower() not in STRIP}
-
-    content = upstream.content
-    ctype = upstream.headers.get("content-type", "")
-    if "text/html" in ctype and content:
-        text = content.decode("utf-8", errors="ignore")
-        # Remove meta CSP too, if any
-        text = re.sub(r'<meta\s+http-equiv=["\']Content-Security-Policy["\'][^>]*>', "", text, flags=re.I)
-        # Rewrite absolute upstream URLs to the proxy origin (same host)
-        text = text.replace(UPSTREAM, "")
-        content = text.encode("utf-8")
-        response_headers["content-type"] = "text/html; charset=utf-8"
-
-    return Response(content, status_code=upstream.status_code, headers=response_headers)
+    return Response(upstream.content, status_code=upstream.status_code, headers=response_headers)
 
 
 routes = [Route("/{path:path}", proxy, methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"])]
