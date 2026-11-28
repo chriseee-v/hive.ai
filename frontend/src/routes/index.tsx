@@ -268,7 +268,7 @@ function Deck() {
       if (a.containerId) {
         const cid = a.containerId;
         toast.error(a.text, {
-          description: `Health check failed at ${new Date(a.at ?? Date.now()).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" })} ΓÇö the container is up but unhealthy.`,
+          description: `Health check failed at ${new Date(a.at ?? Date.now()).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" })} — the container is up but unhealthy.`,
           duration: Infinity,
           closeButton: true,
           action: {
@@ -323,7 +323,7 @@ function Deck() {
             )}
           >
             {stoppingAll ? (
-              "ΓÇª"
+              "…"
             ) : (
               <svg width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.8">
                 <rect x="4" y="3" width="3.5" height="12" />
@@ -452,10 +452,10 @@ function LiveSwarmOverview({
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <div className="font-mono text-[11px] text-muted-foreground">
-              T3 CODE ┬╖ THIS WINDOWS MACHINE
+              T3 CODE · THIS WINDOWS MACHINE
             </div>
             <div className="mt-1 text-sm text-muted-foreground">
-              Live provider sessions and delegated subagents from T3ΓÇÖs local projection.
+              Live provider sessions and delegated subagents from T3’s local projection.
             </div>
           </div>
           <span className="font-mono text-xs text-muted-foreground">
@@ -474,7 +474,7 @@ function LiveSwarmOverview({
                     : "border-border text-muted-foreground",
                 )}
               >
-                {name} ┬╖ {provider.installed ? "installed" : "not found"}
+                {name} · {provider.installed ? "installed" : "not found"}
               </span>
             ))
           ) : (
@@ -515,7 +515,7 @@ function BackendAgentCard({ agent }: { agent: BackendAgent }) {
         <div className="min-w-0">
           <h3 className="truncate text-xl font-semibold">{agent.name}</h3>
           <p className="truncate font-mono text-[11px] text-muted-foreground">
-            {agent.kind} ┬╖ {agent.id}
+            {agent.kind} · {agent.id}
           </p>
         </div>
       </div>
@@ -523,7 +523,7 @@ function BackendAgentCard({ agent }: { agent: BackendAgent }) {
       <p className="mt-3 text-sm text-muted-foreground">{agent.description}</p>
       <div className="mt-5 border-t border-border pt-3 font-mono text-[11px] text-muted-foreground">
         {agent.enabled ? "enabled" : "disabled"}
-        {agent.requires_approval ? " ┬╖ approval required" : ""}
+        {agent.requires_approval ? " · approval required" : ""}
       </div>
     </article>
   );
@@ -557,7 +557,7 @@ function T3ProviderCards({
                   active ? "bg-success" : provider.installed ? "bg-primary" : "bg-muted-foreground",
                 )}
               />
-              <h3 className="text-lg font-semibold capitalize">T3 ┬╖ {name}</h3>
+              <h3 className="text-lg font-semibold capitalize">T3 · {name}</h3>
             </div>
             <p className="mt-3 font-mono text-xs uppercase text-muted-foreground">
               {active ? active.status : provider.installed ? "ready" : "not installed"}
@@ -601,18 +601,18 @@ function Shelf({
     <section className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-[1fr_1fr_1.15fr]">
       <div className="relative border border-border flex items-center gap-5 bg-card p-5">
         <Corner label="Open hardware" onClick={() => go("Hardware")}>
-          Γåù
+          ↗
         </Corner>
         <Ring value={s.cpu} />
         <div>
           <div className="font-mono text-[11px] tracking-widest text-muted-foreground">CPU</div>
-          <div className="mt-1 text-lg font-semibold">Ryzen 9 ┬╖ 16c</div>
-          <div className="font-mono text-sm text-muted-foreground">{s.cpuTemp}┬░C</div>
+          <div className="mt-1 text-lg font-semibold">Ryzen 9 · 16c</div>
+          <div className="font-mono text-sm text-muted-foreground">{s.cpuTemp}°C</div>
         </div>
       </div>
       <div className="relative border border-border bg-card p-5">
         <Corner label="Open hardware" onClick={() => go("Hardware")}>
-          Γåù
+          ↗
         </Corner>
         <div className="font-mono text-[11px] tracking-widest text-muted-foreground">GPU</div>
         <div className="font-mono text-4xl font-medium">
@@ -625,7 +625,7 @@ function Shelf({
       </div>
       <div className="relative border border-border bg-card p-5 sm:col-span-2 lg:col-span-1">
         <Corner label="Open containers" onClick={() => go("Containers")}>
-          Γåù
+          ↗
         </Corner>
         <div className="font-mono text-[11px] tracking-widest text-muted-foreground">
           DOCKER CLUSTER
@@ -732,7 +732,7 @@ function AgentCard({
               onClick={() => d({ type: "toggle", id: g.id, at: Date.now() })}
               className={cn(pill, "h-12 px-2", sub)}
             >
-              {g.status === "PAUSED" ? "Γû╢ Resume" : "Γ¥ÜΓ¥Ü Pause"}
+              {g.status === "PAUSED" ? "▶ Resume" : "❚❚ Pause"}
             </button>
             <button
               onClick={stop}
@@ -742,7 +742,7 @@ function AgentCard({
                 active ? "bg-primary-foreground/15" : "bg-card-2 text-destructive",
               )}
             >
-              Γûá Stop
+              ■ Stop
             </button>
           </>
         )}
@@ -788,7 +788,7 @@ function Inspector({
           )}
         />
         <span className="font-semibold">
-          {g.name} ┬╖{" "}
+          {g.name} ·{" "}
           {s.paused
             ? "paused"
             : g.status === "IDLE"
@@ -802,11 +802,11 @@ function Inspector({
           onClick={close}
           className="ml-auto grid h-11 w-11 place-items-center rounded-full bg-card-2"
         >
-          Γ£ò
+          ✕
         </button>
       </div>
       <div className="mt-2 truncate font-mono text-[11px] text-muted-foreground">
-        TASK ΓÇ║ {g.task}
+        TASK › {g.task}
       </div>
       <div className="mt-3 flex gap-1 rounded-full bg-card p-1">
         {(["Log", "Activity"] as const).map((v) => (
@@ -819,7 +819,7 @@ function Inspector({
             )}
           >
             {v}
-            {v === "Activity" && g.history.length ? ` ┬╖ ${g.history.length}` : ""}
+            {v === "Activity" && g.history.length ? ` · ${g.history.length}` : ""}
           </button>
         ))}
       </div>
@@ -854,7 +854,7 @@ function ActivityList({ g }: { g: Agent }) {
         No pause, resume or stop actions yet.
       </div>
     );
-  const icon = { pause: "Γ¥ÜΓ¥Ü", resume: "Γû╢", stop: "Γûá", restart: "Γå╗" };
+  const icon = { pause: "❚❚", resume: "▶", stop: "■", restart: "↻" };
   return (
     <ol className="mt-3 min-h-40 flex-1 space-y-2 overflow-y-auto">
       {g.history.map((h, i) => (
@@ -984,7 +984,7 @@ function Hardware({ s }: { s: State }) {
   const cpu = local?.cpu?.usage_percent ?? 0;
   const gpu = local?.gpu?.utilization_percent ?? 0;
   const cores = Array.from({ length: local?.cpu?.logical_cores ?? 0 }, () => cpu);
-  const bytes = (n?: number) => (n == null ? "ΓÇö" : `${(n / 1024 ** 3).toFixed(1)} GB`);
+  const bytes = (n?: number) => (n == null ? "—" : `${(n / 1024 ** 3).toFixed(1)} GB`);
   return (
     <section className="grid flex-1 auto-rows-min grid-cols-1 gap-4 overflow-y-auto md:grid-cols-2">
       <div className="md:col-span-2 flex items-center justify-between border border-border bg-card p-5">
@@ -1006,8 +1006,8 @@ function Hardware({ s }: { s: State }) {
         >
           {hardwareError ??
             (hardwareConnection?.state === "connected"
-              ? `${systems.length} system${systems.length === 1 ? "" : "s"} connected ┬╖ live`
-              : "ConnectingΓÇª")}
+              ? `${systems.length} system${systems.length === 1 ? "" : "s"} connected · live`
+              : "Connecting…")}
         </span>
       </div>
       <div className="md:col-span-2 border border-border bg-card p-5">
@@ -1017,11 +1017,11 @@ function Hardware({ s }: { s: State }) {
               WINDOWS AUDIO
             </div>
             <div className="mt-1 text-sm text-muted-foreground">
-              Default Core Audio endpoint ┬╖ {audio?.device ?? audio?.error ?? "unavailable"}
+              Default Core Audio endpoint · {audio?.device ?? audio?.error ?? "unavailable"}
             </div>
           </div>
           <div className="flex items-center gap-4 font-mono text-xl">
-            <span>{audio?.available ? `${Math.round(audio.volume_percent ?? 0)}%` : "ΓÇö"}</span>
+            <span>{audio?.available ? `${Math.round(audio.volume_percent ?? 0)}%` : "—"}</span>
             <button
               type="button"
               disabled={!audio?.available}
@@ -1121,7 +1121,7 @@ function Hardware({ s }: { s: State }) {
             <div>
               <div className="font-semibold">{system.name}</div>
               <div className="font-mono text-[11px] text-muted-foreground">
-                {system.host} ┬╖ {system.os ?? system.error ?? "remote telemetry"}
+                {system.host} · {system.os ?? system.error ?? "remote telemetry"}
               </div>
             </div>
           </div>
@@ -1129,19 +1129,19 @@ function Hardware({ s }: { s: State }) {
             <div>
               <div className="text-xs text-muted-foreground">CPU</div>
               <div className="font-mono text-xl">
-                {system.cpu ? `${Math.round(system.cpu.usage_percent)}%` : "ΓÇö"}
+                {system.cpu ? `${Math.round(system.cpu.usage_percent)}%` : "—"}
               </div>
             </div>
             <div>
               <div className="text-xs text-muted-foreground">MEMORY</div>
               <div className="font-mono text-xl">
-                {system.memory ? `${Math.round(system.memory.usage_percent)}%` : "ΓÇö"}
+                {system.memory ? `${Math.round(system.memory.usage_percent)}%` : "—"}
               </div>
             </div>
             <div>
               <div className="text-xs text-muted-foreground">DISK</div>
               <div className="font-mono text-xl">
-                {system.disk ? `${Math.round(system.disk.usage_percent)}%` : "ΓÇö"}
+                {system.disk ? `${Math.round(system.disk.usage_percent)}%` : "—"}
               </div>
             </div>
             <div>
@@ -1149,7 +1149,7 @@ function Hardware({ s }: { s: State }) {
               <div className="font-mono text-xl">
                 {system.gpu?.available
                   ? `${Math.round(system.gpu.utilization_percent ?? 0)}%`
-                  : "ΓÇö"}
+                  : "—"}
               </div>
             </div>
           </div>
@@ -1172,7 +1172,7 @@ function Hardware({ s }: { s: State }) {
       />
       <div className="border border-border bg-card p-6">
         <div className="font-mono text-[11px] tracking-widest text-muted-foreground">
-          01 CPU ┬╖ {local?.cpu?.physical_cores ?? "ΓÇö"}C / {local?.cpu?.logical_cores ?? "ΓÇö"}T
+          01 CPU · {local?.cpu?.physical_cores ?? "—"}C / {local?.cpu?.logical_cores ?? "—"}T
         </div>
         <div className="mt-4 flex items-center gap-6">
           <Ring value={cpu} size={150} />
@@ -1183,10 +1183,10 @@ function Hardware({ s }: { s: State }) {
             <span>
               {local?.cpu?.frequency_mhz
                 ? `${(local.cpu.frequency_mhz / 1000).toFixed(2)}GHz`
-                : "ΓÇö"}
+                : "—"}
             </span>
             <span className="text-muted-foreground">THREADS</span>
-            <span>{local?.cpu?.logical_cores ?? "ΓÇö"}</span>
+            <span>{local?.cpu?.logical_cores ?? "—"}</span>
           </div>
         </div>
         <div className="mt-6 font-mono text-[11px] tracking-widest text-muted-foreground">
@@ -1206,7 +1206,7 @@ function Hardware({ s }: { s: State }) {
       </div>
       <div className="border border-border bg-card p-6">
         <div className="font-mono text-[11px] tracking-widest text-muted-foreground">
-          02 GPU ┬╖ {local?.gpu?.name ?? "NOT DETECTED"}
+          02 GPU · {local?.gpu?.name ?? "NOT DETECTED"}
         </div>
         <div className="mt-2 font-mono text-6xl font-medium">
           {Math.round(gpu)}
@@ -1228,13 +1228,13 @@ function Hardware({ s }: { s: State }) {
           <div>
             <div className="text-[11px] text-muted-foreground">TEMP</div>
             <div className="text-xl">
-              {local?.gpu?.temperature_c != null ? `${Math.round(local.gpu.temperature_c)}┬░C` : "ΓÇö"}
+              {local?.gpu?.temperature_c != null ? `${Math.round(local.gpu.temperature_c)}°C` : "—"}
             </div>
           </div>
           <div>
             <div className="text-[11px] text-muted-foreground">POWER</div>
             <div className="text-xl">
-              {local?.gpu?.power_w != null ? `${Math.round(local.gpu.power_w)}W` : "ΓÇö"}
+              {local?.gpu?.power_w != null ? `${Math.round(local.gpu.power_w)}W` : "—"}
             </div>
           </div>
         </div>
@@ -1373,7 +1373,7 @@ function Containers({
               </span>
               {c.restarts != null && (
                 <span className="font-mono text-[11px] text-muted-foreground">
-                  Γå╗ {c.restarts} restart{c.restarts === 1 ? "" : "s"}
+                  ↻ {c.restarts} restart{c.restarts === 1 ? "" : "s"}
                 </span>
               )}
             </div>
@@ -1381,11 +1381,11 @@ function Containers({
               <span className="text-muted-foreground">CPU</span>
               <DotBar value={c.cpu_percent ?? 0} cols={20} rows={1} />
               <span className="text-right">
-                {c.cpu_percent != null ? `${c.cpu_percent.toFixed(1)}%` : "ΓÇö"}
+                {c.cpu_percent != null ? `${c.cpu_percent.toFixed(1)}%` : "—"}
               </span>
               <span className="text-muted-foreground">MEM</span>
               <DotBar value={c.memory_percent ?? 0} cols={20} rows={1} />
-              <span className="text-right">{c.memory_usage ?? "ΓÇö"}</span>
+              <span className="text-right">{c.memory_usage ?? "—"}</span>
             </div>
             <div className="mt-4 grid grid-cols-2 gap-2" onClick={(e) => e.stopPropagation()}>
               <button onClick={() => pick(c.id || c.name)} className={cn(pill, "h-12 bg-card-2")}>
@@ -1402,7 +1402,7 @@ function Containers({
                 onClick={() => setConfirm(c.id || c.name)}
                 className={cn(pill, "h-12 border border-primary text-primary")}
               >
-                {busy === (c.id || c.name) ? "RestartingΓÇª" : "Γå╗ Restart"}
+                {busy === (c.id || c.name) ? "Restarting…" : "↻ Restart"}
               </button>
             </div>
           </article>
@@ -1522,7 +1522,7 @@ function Logs({ s, ask }: { s: State; ask: (id: string) => void }) {
         {
           id: taskIndex * 100 + 1,
           kind: "info",
-          text: `${prefix} ${task.status.toUpperCase()} ┬╖ ${task.prompt}`,
+          text: `${prefix} ${task.status.toUpperCase()} · ${task.prompt}`,
           t: new Date(task.created_at).getTime(),
         },
       ];
@@ -1554,13 +1554,13 @@ function Logs({ s, ask }: { s: State; ask: (id: string) => void }) {
     ...t3Runs.map((run, index) => ({
       id: 10000 + index,
       kind: run.status.toLowerCase() === "completed" ? ("ok" as const) : ("info" as const),
-      text: `[T3/${run.provider}] ${run.status} ┬╖ coding-agent run ${run.run_id}`,
+      text: `[T3/${run.provider}] ${run.status} · coding-agent run ${run.run_id}`,
       t: new Date(run.completed_at ?? run.requested_at).getTime(),
     })),
     ...t3Subagents.map((agent, index) => ({
       id: 20000 + index,
       kind: "step" as const,
-      text: `[T3/${agent.provider}] delegated agent ${agent.status} ┬╖ ${agent.subagent_id}`,
+      text: `[T3/${agent.provider}] delegated agent ${agent.status} · ${agent.subagent_id}`,
       t: new Date(agent.updated_at).getTime(),
     })),
   ].sort((a, b) => a.t - b.t);
@@ -1630,7 +1630,7 @@ function Logs({ s, ask }: { s: State; ask: (id: string) => void }) {
         </div>
         {mode === "Events" && (
           <span className="font-mono text-[11px] text-muted-foreground">
-            TASK LIFECYCLE ┬╖ LIVE BACKEND STATE
+            TASK LIFECYCLE · LIVE BACKEND STATE
           </span>
         )}
       </div>
@@ -1649,7 +1649,7 @@ function Logs({ s, ask }: { s: State; ask: (id: string) => void }) {
           </button>
         ))}
         <span className="ml-auto self-center font-mono text-[11px] text-muted-foreground">
-          {remoteTasks.length} tasks ┬╖ {t3Runs.length} T3 runs ┬╖ {auditEvents.length} persisted
+          {remoteTasks.length} tasks · {t3Runs.length} T3 runs · {auditEvents.length} persisted
           events
         </span>
       </div>
@@ -1658,7 +1658,7 @@ function Logs({ s, ask }: { s: State; ask: (id: string) => void }) {
       ) : (
         <div className="mt-4 min-h-96 flex-1 overflow-y-auto">
           <div className="mb-2 font-mono text-[11px] text-muted-foreground">
-            REAL TASK EVENTS ┬╖ {events.length} shown
+            REAL TASK EVENTS · {events.length} shown
           </div>
           {events.length === 0 ? (
             <div className="grid h-60 place-items-center text-sm text-muted-foreground">
@@ -1688,7 +1688,7 @@ function Logs({ s, ask }: { s: State; ask: (id: string) => void }) {
           )}
           <div className="mt-6 border-t border-border pt-4">
             <div className="mb-2 font-mono text-[11px] text-muted-foreground">
-              PERSISTED WINDOWS-HOST EVENTS ┬╖ {auditEvents.length} shown
+              PERSISTED WINDOWS-HOST EVENTS · {auditEvents.length} shown
             </div>
             {auditMessage && (
               <div className="mb-3 border border-border bg-background p-3 text-sm text-muted-foreground">
@@ -2075,7 +2075,7 @@ function ReviewView() {
                     </div>
                     <h2 className="mt-2 text-lg font-semibold">{task.prompt}</h2>
                     <p className="mt-1 text-sm text-muted-foreground">
-                      {agent?.name ?? task.agent_id} ┬╖{" "}
+                      {agent?.name ?? task.agent_id} ·{" "}
                       {task.reason ?? "This action changes the local system."}
                     </p>
                   </div>
@@ -2116,7 +2116,7 @@ function ReviewView() {
                     onClick={() => void decide(task, true)}
                     className={cn(pill, "bg-primary text-primary-foreground")}
                   >
-                    {busy === task.id ? "WorkingΓÇª" : "Approve action"}
+                    {busy === task.id ? "Working…" : "Approve action"}
                   </button>
                 </div>
               </article>
@@ -2152,14 +2152,14 @@ function Constellation({
   return (
     <section className="dotgrid relative min-h-[28rem] flex-1 overflow-hidden border border-border bg-card/40">
       <div className="absolute left-5 top-4 font-mono text-[11px] tracking-widest text-muted-foreground">
-        CONSTELLATION ┬╖ {s.agents.length} SUB-AGENTS ┬╖ TAP A NODE
+        CONSTELLATION · {s.agents.length} SUB-AGENTS · TAP A NODE
       </div>
       <div className="absolute right-5 top-4 flex gap-4 font-mono text-[11px] text-muted-foreground">
         <span>
-          <span className="text-cyan">Γöü</span> dispatch
+          <span className="text-cyan">━</span> dispatch
         </span>
         <span>
-          <span className="text-primary">Γöü</span> report
+          <span className="text-primary">━</span> report
         </span>
       </div>
       <svg viewBox={`0 0 ${W} ${H}`} className="h-full w-full">
@@ -2269,7 +2269,7 @@ function Constellation({
           fontSize="18"
           fontWeight="700"
         >
-          ΓùÉ Hive
+          ◐ Hive
         </text>
         <text
           x={cx}
@@ -2292,7 +2292,7 @@ function Constellation({
                   {g.name} <StatusBadge g={g} />
                 </SheetTitle>
                 <SheetDescription className="font-mono text-xs">
-                  hive ΓåÆ {g.id} ┬╖ {g.task}
+                  hive → {g.id} · {g.task}
                 </SheetDescription>
               </SheetHeader>
               <Terminal
@@ -2313,7 +2313,7 @@ function Constellation({
                   disabled={g.status === "IDLE"}
                   className={cn(pill, "h-12 bg-card-2 px-2 text-destructive")}
                 >
-                  Γûá Stop
+                  ■ Stop
                 </button>
                 <button
                   onClick={() => ask(g.id)}
@@ -2390,7 +2390,7 @@ function DispatchDialog({
         />
         {busy && (
           <p className="text-xs text-primary">
-            This agent is busy ΓÇö dispatching will replace its current task.
+            This agent is busy — dispatching will replace its current task.
           </p>
         )}
         <button
@@ -2426,7 +2426,7 @@ function InputDialog({
           <DialogTitle>Send input to {agent?.name}</DialogTitle>
           <DialogDescription className="font-mono text-xs">
             {agent?.prompt ??
-              "Agent isn't asking for anything ΓÇö your message is added to its context."}
+              "Agent isn't asking for anything — your message is added to its context."}
           </DialogDescription>
         </DialogHeader>
         {agent?.prompt?.includes("yes / no") && (
@@ -2453,7 +2453,7 @@ function InputDialog({
             autoFocus
             value={text}
             onChange={(e) => setText(e.target.value)}
-            placeholder="Type a replyΓÇª"
+            placeholder="Type a reply…"
             className="h-12 flex-1 rounded-full border border-border bg-background px-4 font-mono text-sm outline-none focus:border-primary"
           />
           <button
@@ -2474,8 +2474,8 @@ function RestartHistory({ c }: { c: Container }) {
     <ol className="h-64 space-y-2 overflow-y-auto">
       {pending && (
         <li className="flex items-center gap-3 rounded-2xl border border-primary p-3 font-mono text-xs text-primary">
-          <span className="animate-pulse">ΓùÅ</span>In progress
-          {c.pendingSince ? ` ┬╖ since ${new Date(c.pendingSince).toLocaleTimeString()}` : ""}
+          <span className="animate-pulse">●</span>In progress
+          {c.pendingSince ? ` · since ${new Date(c.pendingSince).toLocaleTimeString()}` : ""}
         </li>
       )}
       {c.restartLog.map((e, i) => (
@@ -2550,14 +2550,14 @@ function ContainerDialog({
               <div className="flex flex-wrap items-center gap-2">
                 <HealthBadge c={c} />
                 <span className="font-mono text-[11px] text-muted-foreground">
-                  Γå╗ {c.restarts} restarts ┬╖{" "}
+                  ↻ {c.restarts} restarts ·{" "}
                   {c.lastRestart === null
                     ? "never restarted"
                     : `last restart ${Math.max(0, Math.round((tick - c.lastRestart) * 1.3))}s ago`}
                 </span>
               </div>
               <DialogDescription className="font-mono text-xs">
-                {c.image} ┬╖ up {Math.floor(c.uptime / 3600)}h {Math.floor((c.uptime % 3600) / 60)}m
+                {c.image} · up {Math.floor(c.uptime / 3600)}h {Math.floor((c.uptime % 3600) / 60)}m
               </DialogDescription>
             </DialogHeader>
             <div className="grid grid-cols-3 gap-2 font-mono text-sm">
@@ -2587,7 +2587,7 @@ function ContainerDialog({
                   )}
                 >
                   {v}
-                  {v === "Restarts" ? ` ┬╖ ${c.restartLog.length}` : ""}
+                  {v === "Restarts" ? ` · ${c.restartLog.length}` : ""}
                 </button>
               ))}
             </div>
@@ -2599,7 +2599,7 @@ function ContainerDialog({
                   if (!armed) return setArmed(true);
                   setArmed(false);
                   d({ type: "containerRestart", id: c.id, at: Date.now() });
-                  toast(`Restarting ${c.name}ΓÇª`);
+                  toast(`Restarting ${c.name}…`);
                 }}
                 className={cn(
                   pill,
@@ -2610,7 +2610,7 @@ function ContainerDialog({
                 )}
               >
                 {c.state === "restarting" || c.health === "starting"
-                  ? "RestartingΓÇª"
+                  ? "Restarting…"
                   : armed
                     ? "Tap again to restart"
                     : "Restart"}
