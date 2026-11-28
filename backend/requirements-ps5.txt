@@ -1,0 +1,17 @@
+# PlayStation 5 control over the local Remote Play protocol (optional feature).
+#
+# ps5-remoteplay declares Python >= 3.12, but the 0.1.8 release only uses
+# 3.11-era language features and its dependencies ship wheels for this venv's
+# 3.11. pip therefore needs --ignore-requires-python on the command line; that
+# flag is not allowed inside a requirements file.
+#
+# Install with:  .\install-ps5.ps1
+ps5-remoteplay==0.1.8
+# PSN account-id lookup for the registration POST. NPSSO stays on this host and
+# is used only at pairing time; the account id is what the console stores.
+psnawp==3.1.0
+# SIFT feature matching for locating library cover art on the PS5 Home row.
+opencv-python-headless>=4.9
+# Local OCR of the highlighted tile's label; install with --no-deps so it does
+# not replace the headless OpenCV build: pip install --no-deps rapidocr_onnxruntime
+rapidocr_onnxruntime==1.4.4

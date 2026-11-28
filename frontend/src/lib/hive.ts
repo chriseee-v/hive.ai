@@ -47,6 +47,12 @@ let seqStart = 0;
 const H0: Activity[] = [];
 const mk = (lines: [LogKind, string][]): LogLine[] => lines.map(([kind, text]) => ({ id: ++seqStart, kind, text, t: 0 }));
 
+/** State used by the full command deck: real tabs render backend data, and the
+ *  simulation only backs the legacy Swarm/Hardware/Containers/Logs views. */
+export function emptyState(): State {
+  return initialState({ forge: "", scout: "", ledger: "" });
+}
+
 export function initialState(avatars: { forge: string; scout: string; ledger: string }): State {
   seqStart = 0;
   const agents: Agent[] = [

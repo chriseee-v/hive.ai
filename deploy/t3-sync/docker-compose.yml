@@ -1,0 +1,48 @@
+﻿# Isolated store for the Hivedeck T3's chats and context.
+# Postgres holds the canonical copy; T3 still needs its small local working SQLite,
+# which is mounted READ-ONLY into the sync container and never modified by it.
+name: t3-sync
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: t3sync
+      POSTGRES_USER: t3sync
+      POSTGRES_PASSWORD: t3sync_dev_only
+    volumes:
+      - t3_pg:/var/lib/postgresql/data
+    # No host port published: reachable only on this compose network.
+
+  sync:
+    build: .
+    depends_on:
+      - postgres
+    environment:
+      T3_SQLITE: /t3data/statev2.sqlite
+      SYNC_INTERVAL: "300"
+      PG_HOST: postgres
+      PG_PORT: "5432"
+      PG_DB: t3sync
+      PG_USER: t3sync
+      PG_PASSWORD: t3sync_dev_only
+    volumes:
+      - C:/projects/hivedeck.ai/.run/t3-code-command-centre/userdata:/t3data:ro
+
+  restore:
+    profiles: ["restore"]
+    build: .
+    depends_on:
+      - postgres
+    entrypoint: ["python", "-u", "restore.py"]
+    environment:
+      RESTORE_OUT: /restore/statev2.restored.sqlite
+      PG_HOST: postgres
+      PG_PORT: "5432"
+      PG_DB: t3sync
+      PG_USER: t3sync
+      PG_PASSWORD: t3sync_dev_only
+    volumes:
+      - ./restored:/restore
+
+volumes:
+  t3_pg:

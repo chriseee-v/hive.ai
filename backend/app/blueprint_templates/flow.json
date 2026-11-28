@@ -1,0 +1,199 @@
+{
+  "format": 2,
+  "key": "todo-key",
+  "title": "TODO: name this journey",
+  "summary": "TODO: one line on the journey this map walks through, end to end.",
+  "legend": [
+    {
+      "tone": "accent",
+      "label": "Ours: the parts we build"
+    },
+    {
+      "tone": "data",
+      "label": "Data moving between our parts"
+    },
+    {
+      "tone": "admin",
+      "label": "A person"
+    },
+    {
+      "tone": "out",
+      "label": "Someone else's service"
+    }
+  ],
+  "layout": {
+    "dir": "row"
+  },
+  "nodes": [
+    {
+      "id": "people",
+      "kind": "zone",
+      "name": "People",
+      "tone": "admin",
+      "sub": [
+        "who starts it"
+      ]
+    },
+    {
+      "id": "user",
+      "kind": "box",
+      "parent": "people",
+      "name": "The user",
+      "tone": "admin",
+      "state": "existing",
+      "does": "TODO: who kicks off the journey."
+    },
+    {
+      "id": "phone",
+      "kind": "box",
+      "parent": "people",
+      "name": "Their phone",
+      "tone": "admin",
+      "state": "existing",
+      "does": "TODO: the device they tap on."
+    },
+    {
+      "id": "ours",
+      "kind": "zone",
+      "name": "Our system",
+      "tone": "accent",
+      "sub": [
+        "the parts that handle it"
+      ]
+    },
+    {
+      "id": "app",
+      "kind": "box",
+      "parent": "ours",
+      "name": "The app",
+      "tone": "accent",
+      "state": "new",
+      "status": "planned",
+      "does": "TODO: what the user sees and taps."
+    },
+    {
+      "id": "api",
+      "kind": "box",
+      "parent": "ours",
+      "name": "The service",
+      "tone": "accent",
+      "state": "new",
+      "status": "planned",
+      "does": "TODO: the part that does the work."
+    },
+    {
+      "id": "notify",
+      "kind": "box",
+      "parent": "ours",
+      "name": "The notifier",
+      "tone": "accent",
+      "state": "new",
+      "status": "planned",
+      "does": "TODO: the part that tells the user it is done."
+    }
+  ],
+  "flows": [
+    {
+      "id": "f1",
+      "from": "user",
+      "to": "phone",
+      "kind": "admin",
+      "label": "taps start"
+    },
+    {
+      "id": "f2",
+      "from": "phone",
+      "to": "app",
+      "kind": "admin",
+      "label": "opens the app"
+    },
+    {
+      "id": "f3",
+      "from": "app",
+      "to": "api",
+      "kind": "data",
+      "label": "sends the request",
+      "animated": true
+    },
+    {
+      "id": "f4",
+      "from": "api",
+      "to": "notify",
+      "kind": "data",
+      "label": "asks to tell the user"
+    },
+    {
+      "id": "f5",
+      "from": "notify",
+      "to": "phone",
+      "kind": "out",
+      "label": "shows an alert"
+    }
+  ],
+  "traces": [
+    {
+      "id": "main",
+      "title": "TODO: the main journey, end to end",
+      "steps": [
+        {
+          "at": "user",
+          "title": "TODO: it begins",
+          "where": [
+            "The user"
+          ],
+          "text": "TODO: what the user wants and does first."
+        },
+        {
+          "at": "app",
+          "via": "f2",
+          "title": "TODO: they open the app",
+          "where": [
+            "The app"
+          ],
+          "text": "TODO: what they see."
+        },
+        {
+          "at": "api",
+          "via": "f3",
+          "title": "TODO: the work happens",
+          "where": [
+            "The service"
+          ],
+          "text": "TODO: what the service does.",
+          "code": "TODO: a short example of what this step looks like"
+        },
+        {
+          "at": "notify",
+          "via": "f4",
+          "title": "TODO: the user is told",
+          "where": [
+            "The notifier"
+          ],
+          "text": "TODO: how they find out it is done."
+        },
+        {
+          "at": "phone",
+          "via": "f5",
+          "title": "TODO: they see it",
+          "where": [
+            "Their phone"
+          ],
+          "text": "TODO: the result on their screen."
+        }
+      ]
+    }
+  ],
+  "views": [
+    {
+      "id": "map",
+      "type": "map",
+      "title": "The journey"
+    },
+    {
+      "id": "ask",
+      "type": "trace",
+      "title": "Step by step",
+      "trace": "main"
+    }
+  ]
+}

@@ -1,7 +1,7 @@
-import os
+﻿import os
 
 # Read the chat-panel.tsx file
-file_path = r'C:\projects\chill.ai\frontend\src\components\chat\chat-panel.tsx'
+file_path = r'C:\projects\hivedeck.ai\frontend\src\components\chat\chat-panel.tsx'
 with open(file_path, 'r') as f:
     content = f.read()
 

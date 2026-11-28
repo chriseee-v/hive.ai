@@ -1,221 +1,891 @@
-import { createFileRoute, useNavigate , redirect } from "@tanstack/react-router";
+import { createFileRoute, useNavigate, redirect } from "@tanstack/react-router";
 import { useCallback, useEffect, useState } from "react";
 import { ConsoleShell } from "@/components/deck/console-shell";
-import { ChatPanel } from "@/components/chat/chat-panel";
+import { T3ChatPanel } from "@/components/chat/t3-chat-panel";
+import { MachinesMap } from "@/components/deck/machines-map";
+import { MoneyView, HoursView, DevicesView } from "@/components/deck/admin-views";
+import { InboxView, ServersView } from "@/components/deck/inbox-servers-views";
+import { AuditView, ChangesView } from "@/components/deck/audit-changes-views";
+import { useVisitTrail } from "@/components/deck/visit-trail";
+import { BlueprintsView } from "@/components/deck/blueprints-view";
+import { MusicView } from "@/components/deck/music-view";
+import { Ps5View } from "@/components/deck/ps5-view";
+import { LightsView } from "@/components/deck/lights-view";
+import { WorkTasks } from "@/components/deck/work-tasks";
 import { useHive, TABS, type Tab } from "@/components/deck/hive-provider";
 import { toast } from "sonner";
-import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from "@/components/ui/dialog";
-import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
-import { Sheet, SheetContent, SheetHeader, SheetTitle, SheetDescription } from "@/components/ui/sheet";
+import {
+  Dialog,
+  DialogContent,
+  DialogHeader,
+  DialogTitle,
+  DialogDescription,
+} from "@/components/ui/dialog";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
+import {
+  Sheet,
+  SheetContent,
+  SheetHeader,
+  SheetTitle,
+  SheetDescription,
+} from "@/components/ui/sheet";
 import { liveCount, type Agent, type Container, type State, type Action } from "@/lib/hive";
 import { HistoryChart, HealthBadge, ContainerLog } from "@/components/deck/history";
-import { Corner, DotBar, PodGrid, Ring, Spark, StatusBadge, Terminal, isLive, pill } from "@/components/deck/parts";
+import {
+  Corner,
+  DotBar,
+  Ring,
+  Spark,
+  StatusBadge,
+  Terminal,
+  isLive,
+  pill,
+} from "@/components/deck/parts";
 import { cn } from "@/lib/utils";
 
-const API = typeof window !== "undefined"
-  ? `${window.location.protocol}//${window.location.hostname}:${import.meta.env["VITE_COMMAND_CENTRE_API_PORT"] ?? "8001"}`
-  : (import.meta.env["VITE_COMMAND_CENTRE_API"] ?? "http://127.0.0.1:8001");
+const API =
+  typeof window !== "undefined"
+    ? `${window.location.protocol}//${window.location.hostname}:${import.meta.env["VITE_COMMAND_CENTRE_API_PORT"] ?? "8001"}`
+    : (import.meta.env["VITE_COMMAND_CENTRE_API"] ?? "http://127.0.0.1:8001");
 
 export const Route = createFileRoute("/")({
   head: () => ({
     meta: [
       { title: "Hivedeck // Control Center" },
-      { name: "description", content: "Touch-first command deck for your AI agent swarm, GPU/CPU telemetry and Docker containers." },
+      {
+        name: "description",
+        content:
+          "Touch-first command deck for your AI agent swarm, GPU/CPU telemetry and Docker containers.",
+      },
       { property: "og:title", content: "Hivedeck // Control Center" },
-      { property: "og:description", content: "Touch-first command deck for your AI agent swarm, GPU/CPU telemetry and Docker containers." },
+      {
+        property: "og:description",
+        content:
+          "Touch-first command deck for your AI agent swarm, GPU/CPU telemetry and Docker containers.",
+      },
       { property: "og:type", content: "website" },
       { name: "twitter:card", content: "summary_large_image" },
     ],
   }),
   validateSearch: (q: Record<string, unknown>): { tab?: Tab; thread?: string } => ({
     ...(TABS.includes(q["tab"] as Tab) ? { tab: q["tab"] as Tab } : {}),
-    ...(typeof q["thread"] === "string" && /^[0-9a-f-]{36}$/.test(q["thread"]) ? { thread: q["thread"] } : {}),
+    ...(typeof q["thread"] === "string" && /^[0-9a-f-]{36}$/.test(q["thread"])
+      ? { thread: q["thread"] }
+      : {}),
   }),
-  beforeLoad: ({ search }) => { if (!search.tab) throw redirect({ to: "/today" }); },
+  beforeLoad: ({ search }) => {
+    if (!search.tab) throw redirect({ to: "/today" });
+  },
   component: Deck,
 });
 
 type D = React.Dispatch<Action>;
-
+type BackendAgent = {
+  id: string;
+  name: string;
+  kind: string;
+  description: string;
+  state: "stopped" | "idle" | "running" | "blocked";
+  enabled: boolean;
+  requires_approval: boolean;
+};
+type T3State = {
+  providers?: Record<string, { installed: boolean; ready?: boolean; version?: string | null }>;
+  url?: string;
+  enabled?: boolean;
+  telemetry_available?: boolean;
+  telemetry_counts?: {
+    threads: number;
+    runs: number;
+    subagents: number;
+    provider_sessions: number;
+  };
+  telemetry_error?: string;
+};
+type T3Telemetry = {
+  available: boolean;
+  runs?: {
+    run_id: string;
+    provider: string;
+    status: string;
+    requested_at: string;
+    completed_at?: string | null;
+  }[];
+  subagents?: { subagent_id: string; provider: string; status: string; updated_at: string }[];
+  provider_sessions?: {
+    provider_session_id: string;
+    provider: string;
+    status: string;
+    model?: string | null;
+    updated_at: string;
+  }[];
+};
 
 function Deck() {
-  const { s, dispatch, sel, setSel, lastTab, setLastTab, seen } = useHive();
+  const { s, dispatch, sel, setSel, lastTab, setLastTab, seen, dockerStatus } = useHive();
   const search = Route.useSearch();
   const navigate = useNavigate();
   const tab = search.tab ?? lastTab;
-  const setTab = (t: Tab) => { setLastTab(t); void navigate({ to: "/", search: (p) => ({ ...p, tab: t }), replace: true }); };
-  const setThread = useCallback((id: string | undefined) => { void navigate({ to: "/", search: (p) => { const { thread: _t, ...rest } = p; return id ? { ...rest, tab: "Chat" as Tab, thread: id } : { ...rest, tab: "Chat" as Tab }; }, replace: true }); }, [navigate]);
-  useEffect(() => { if (search.tab) setLastTab(search.tab); }, [search.tab, setLastTab]);
+  useVisitTrail(tab);
+  const setTab = (t: Tab) => {
+    setLastTab(t);
+    void navigate({ to: "/", search: (p) => ({ ...p, tab: t }), replace: true });
+  };
+  const setThread = useCallback(
+    (id: string | undefined) => {
+      void navigate({
+        to: "/",
+        search: (p) => {
+          const { thread: _t, ...rest } = p;
+          return id ? { ...rest, tab: "Chat" as Tab, thread: id } : { ...rest, tab: "Chat" as Tab };
+        },
+        replace: true,
+      });
+    },
+    [navigate],
+  );
+  useEffect(() => {
+    if (search.tab) setLastTab(search.tab);
+  }, [search.tab, setLastTab]);
   const [dispatchOpen, setDispatchOpen] = useState(false);
   const [inputFor, setInputFor] = useState<string | null>(null);
   const [box, setBox] = useState<string | null>(null);
-  const [stopId, setStopId] = useState<string | null>(null);
-  const [dockerStatus, setDockerStatus] = useState<{docker_running: boolean; containers: any[]; error?: string} | null>(null);
-  const stopAgent = s.agents.find((g) => g.id === stopId) ?? null;
+  const [stoppingAll, setStoppingAll] = useState(false);
+  const [backendAgents, setBackendAgents] = useState<BackendAgent[]>([]);
+  const [t3State, setT3State] = useState<T3State | null>(null);
+  const [t3Telemetry, setT3Telemetry] = useState<T3Telemetry | null>(null);
+  const stopAllTasks = async () => {
+    setStoppingAll(true);
+    try {
+      const response = await fetch(`${API}/api/tasks`);
+      const tasks = await response.json();
+      if (!response.ok) throw new Error(tasks?.detail || "Could not read running tasks");
+      const active = (Array.isArray(tasks) ? tasks : []).filter(
+        (task: { status?: string }) =>
+          !["completed", "failed", "rejected", "cancelled"].includes(task.status ?? ""),
+      );
+      await Promise.all(
+        active.map((task: { id: string }) =>
+          fetch(`${API}/api/tasks/${task.id}/cancel`, { method: "POST" }),
+        ),
+      );
+      toast(
+        active.length
+          ? `Stopped ${active.length} running task${active.length === 1 ? "" : "s"}`
+          : "No running tasks",
+      );
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Could not stop running tasks");
+    } finally {
+      setStoppingAll(false);
+    }
+  };
+
+  useEffect(() => {
+    let alive = true;
+    const load = () =>
+      fetch(`${API}/api/agents`)
+        .then((r) => r.json())
+        .then((data) => {
+          if (alive) setBackendAgents(Array.isArray(data) ? data : []);
+        })
+        .catch(() => {
+          if (alive) setBackendAgents([]);
+        });
+    void load();
+    const timer = setInterval(load, 2000);
+    return () => {
+      alive = false;
+      clearInterval(timer);
+    };
+  }, []);
+
+  useEffect(() => {
+    let alive = true;
+    const loadT3 = async () => {
+      try {
+        const token =
+          typeof window === "undefined"
+            ? ""
+            : (window.localStorage.getItem("command-centre-remote-token") ?? "");
+        const telemetryInit: RequestInit = {
+          credentials: "include",
+          ...(token ? { headers: { Authorization: `Bearer ${token}` } } : {}),
+        };
+        const [statusResponse, telemetryResponse] = await Promise.all([
+          fetch(`${API}/api/t3/status`),
+          fetch(`${API}/api/t3/telemetry`, telemetryInit),
+        ]);
+        const status = await statusResponse.json();
+        const telemetry = telemetryResponse.ok
+          ? await telemetryResponse.json()
+          : status.telemetry_available
+            ? { available: true, runs: [], subagents: [], provider_sessions: [] }
+            : null;
+        if (alive) {
+          setT3State(status);
+          setT3Telemetry(telemetry);
+        }
+      } catch {
+        if (alive) {
+          setT3State(null);
+          setT3Telemetry(null);
+        }
+      }
+    };
+    void loadT3();
+    const timer = setInterval(() => void loadT3(), 5000);
+    return () => {
+      alive = false;
+      clearInterval(timer);
+    };
+  }, []);
 
   useEffect(() => {
     for (const a of s.alerts) {
       if (seen.current.has(a.id)) continue;
       seen.current.add(a.id);
       const agent = s.agents.find((g) => a.text.startsWith(g.name));
-      const open = agent ? { label: a.kind === "input" ? "Reply" : "View", onClick: () => { setSel(agent.id); setTab("Swarm"); if (a.kind === "input") setInputFor(agent.id); } } : undefined;
+      const open = agent
+        ? {
+            label: a.kind === "input" ? "Reply" : "View",
+            onClick: () => {
+              setSel(agent.id);
+              setTab("Swarm");
+              if (a.kind === "input") setInputFor(agent.id);
+            },
+          }
+        : undefined;
       if (a.containerId) {
         const cid = a.containerId;
         toast.error(a.text, {
-          description: `Health check failed at ${new Date(a.at ?? Date.now()).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" })} — the container is up but unhealthy.`,
-          duration: Infinity, closeButton: true,
-          action: { label: "Inspect", onClick: () => { setTab("Containers"); setBox(cid); } },
+          description: `Health check failed at ${new Date(a.at ?? Date.now()).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" })} ΓÇö the container is up but unhealthy.`,
+          duration: Infinity,
+          closeButton: true,
+          action: {
+            label: "Inspect",
+            onClick: () => {
+              setTab("Containers");
+              setBox(cid);
+            },
+          },
         });
-      } else (a.kind === "error" ? toast.error : a.kind === "done" ? toast.success : toast)(a.text, { action: open });
+      } else
+        (a.kind === "error" ? toast.error : a.kind === "done" ? toast.success : toast)(a.text, {
+          action: open,
+        });
       dispatch({ type: "dismiss", id: a.id });
     }
   }, [s.alerts, s.agents, seen, dispatch, setSel]); // eslint-disable-line react-hooks/exhaustive-deps
-  // Fetch Docker status
-  useEffect(() => {
-    fetch(`${API}/api/docker/status`).then((r) => r.json()).then((data) => setDockerStatus(data)).catch(() => setDockerStatus({docker_running: false, containers: [], error: "Docker API error"}));
-  }, []);
-
   const agent = s.agents.find((g) => g.id === sel) ?? null;
   const container = s.containers.find((c) => c.id === box) ?? null;
   const live = liveCount(s);
-  const ask = (id: string) => { setSel(id); setInputFor(id); };
+  const ask = (id: string) => {
+    setSel(id);
+    setInputFor(id);
+  };
 
   return (
-    <ConsoleShell s={s} tab={tab} setTab={setTab} sel={sel} onDispatch={() => setDispatchOpen(true)}>
-      {tab !== "Chat" && <div className="flex justify-end gap-2">
-        <button onClick={() => setDispatchOpen(true)} className={cn(pill, "bg-primary text-primary-foreground")}>+ Dispatch task</button>
-        <button aria-label={s.paused ? "Resume all agents" : "Emergency pause"} onClick={() => dispatch({ type: "pauseAll" })}
-          className={cn("grid h-11 w-11 place-items-center rounded-full active:scale-95", s.paused ? "bg-destructive text-destructive-foreground" : "bg-card-2")}>
-          {s.paused ? "▶" : <svg width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.8"><rect x="4" y="3" width="3.5" height="12" /><rect x="10.5" y="3" width="3.5" height="12" /></svg>}
-        </button>
-      </div>}
-      {tab === "Swarm" && <>
-        <Shelf s={s} go={setTab} pick={setBox} />
-        <section className="grid min-h-0 flex-1 grid-cols-1 gap-4 sm:grid-cols-3 lg:grid-cols-[1fr_1fr_1fr_1.18fr]">
-          {s.agents.map((g) => <AgentCard key={g.id} g={g} active={g.id === sel} d={dispatch} open={() => setSel(g.id)} stop={() => setStopId(g.id)} />)}
-          {agent ? <Inspector g={agent} s={s} close={() => setSel(null)} ask={() => ask(agent.id)} className="sm:col-span-3 lg:col-span-1" />
-            : <div className="grid min-h-48 place-items-center border border-dashed border-border p-6 text-center text-sm text-muted-foreground sm:col-span-3 lg:col-span-1">Tap an agent card to stream its live task log here.</div>}
-        </section>
-      </>}
+    <ConsoleShell
+      s={s}
+      tab={tab}
+      setTab={setTab}
+      sel={sel}
+      onDispatch={() => setDispatchOpen(true)}
+      onStopAll={() => void stopAllTasks()}
+      dockerStatus={dockerStatus}
+      backendAgents={backendAgents}
+    >
+      {tab !== "Chat" && (
+        <div className="flex justify-end gap-2">
+          <button
+            onClick={() => setDispatchOpen(true)}
+            className={cn(pill, "bg-primary text-primary-foreground")}
+          >
+            + Dispatch task
+          </button>
+          <button
+            aria-label="Stop all running tasks"
+            onClick={() => void stopAllTasks()}
+            disabled={stoppingAll}
+            className={cn(
+              "grid h-11 w-11 rounded-full active:scale-95 disabled:opacity-40",
+              stoppingAll ? "bg-destructive text-destructive-foreground" : "bg-card-2",
+            )}
+          >
+            {stoppingAll ? (
+              "ΓÇª"
+            ) : (
+              <svg width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.8">
+                <rect x="4" y="3" width="3.5" height="12" />
+                <rect x="10.5" y="3" width="3.5" height="12" />
+              </svg>
+            )}
+          </button>
+        </div>
+      )}
+      {tab === "Swarm" && (
+        <>
+          <LiveSwarmOverview
+            agents={backendAgents}
+            dockerStatus={dockerStatus}
+            t3State={t3State}
+            t3Telemetry={t3Telemetry}
+          />
+          <section className="grid min-h-0 flex-1 grid-cols-1 gap-4 sm:grid-cols-3 lg:grid-cols-[1fr_1fr_1fr_1.18fr]">
+            {backendAgents.map((item) => (
+              <BackendAgentCard key={item.id} agent={item} />
+            ))}
+            {!backendAgents.length && (
+              <div className="grid min-h-48 place-items-center border border-dashed border-border p-6 text-center text-sm text-muted-foreground sm:col-span-3">
+                No backend agent state is available.
+              </div>
+            )}
+          </section>
+          <T3ProviderCards state={t3State} telemetry={t3Telemetry} />
+        </>
+      )}
       {tab === "Hardware" && <Hardware s={s} />}
-      {tab === "Containers" && <Containers s={s} pick={setBox} d={dispatch} dockerStatus={dockerStatus} />}
+      {tab === "Containers" && (
+        <Containers s={s} pick={setBox} d={dispatch} dockerStatus={dockerStatus} />
+      )}
       {tab === "Logs" && <Logs s={s} ask={ask} />}
-      {tab === "Map" && <Constellation s={s} d={dispatch} ask={ask} stop={setStopId} />}
-      {tab === "Chat" && <div className="flex min-h-[70vh] flex-col"><ChatPanel threadId={search.thread} setThread={setThread} /></div>}
+      {tab === "Map" && <MachinesMap />}
+      {tab === "Work" && <WorkView />}
+      {tab === "Hours" && <HoursView />}
+      {tab === "Money" && <MoneyView />}
+      {tab === "Devices" && <DevicesView />}
+      {tab === "PlayStation" && <Ps5View />}
+      {tab === "Inbox" && <InboxView />}
+      {tab === "Servers" && <ServersView />}
+      {tab === "Audit" && <AuditView />}
+      {tab === "Changes" && <ChangesView />}
+      {tab === "Review" && <ReviewView />}
+      {tab === "Blueprints" && <BlueprintsView />}
+      {tab === "Music" && <MusicView />}
+      {tab === "Lights" && <LightsView />}
+      {tab === "Chat" && <T3ChatPanel />}
 
-      <DispatchDialog open={dispatchOpen} onOpenChange={setDispatchOpen} agents={s.agents} def={sel ?? "forge"}
-        go={(id, task) => { dispatch({ type: "dispatch", id, task }); setSel(id); setTab("Swarm"); toast(`Task dispatched to ${s.agents.find((g) => g.id === id)?.name}`); }} />
-      <InputDialog agent={s.agents.find((g) => g.id === inputFor) ?? null} close={() => setInputFor(null)}
-        send={(id, text) => { dispatch({ type: "input", id, text }); setInputFor(null); }} />
-      <AlertDialog open={!!stopAgent} onOpenChange={(o) => !o && setStopId(null)}>
-        <AlertDialogContent className="rounded-none border-border bg-card">
-          <AlertDialogHeader>
-            <AlertDialogTitle>Stop {stopAgent?.name}'s task?</AlertDialogTitle>
-            <AlertDialogDescription>"{stopAgent?.task}" will be cancelled and {stopAgent?.name} goes idle. Progress so far stays in the log, but the task can't be resumed — you'd need to dispatch it again.</AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter className="gap-2">
-            <AlertDialogCancel className="h-12 rounded-full border-border bg-card-2 px-6">Keep running</AlertDialogCancel>
-            <AlertDialogAction className="h-12 rounded-full bg-destructive px-6 text-destructive-foreground hover:bg-destructive/90"
-              onClick={() => { if (stopAgent) { dispatch({ type: "stop", id: stopAgent.id, at: Date.now() }); toast(`${stopAgent.name} stopped`); } setStopId(null); }}>Stop task</AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+      <DispatchDialog
+        open={dispatchOpen}
+        onOpenChange={setDispatchOpen}
+        agents={backendAgents}
+        def={
+          sel && backendAgents.some((g) => g.id === sel) ? sel : (backendAgents[0]?.id ?? "ollama")
+        }
+        go={async (id, task) => {
+          try {
+            const response = await fetch(`${API}/api/orchestrate`, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ prompt: task, agent_id: id }),
+            });
+            const data = await response.json().catch(() => ({}));
+            if (!response.ok) throw new Error(data?.detail || "Could not dispatch task");
+            setSel(id);
+            setTab("Swarm");
+            toast.success(`Task sent to ${backendAgents.find((g) => g.id === id)?.name ?? id}`);
+          } catch (error) {
+            toast.error(error instanceof Error ? error.message : "Could not dispatch task");
+          }
+        }}
+      />
+      <InputDialog
+        agent={s.agents.find((g) => g.id === inputFor) ?? null}
+        close={() => setInputFor(null)}
+        send={(id, text) => {
+          dispatch({ type: "input", id, text });
+          setInputFor(null);
+        }}
+      />
       <ContainerDialog c={container} close={() => setBox(null)} d={dispatch} tick={s.tick} />
     </ConsoleShell>
   );
 }
 
-function Shelf({ s, go, pick }: { s: State; go: (t: Tab) => void; pick: (id: string) => void }) {
-  const online = s.containers.filter((c) => c.state === "running").length;
-  const restarting = s.containers.filter((c) => c.state === "restarting").length;
+function LiveSwarmOverview({
+  agents,
+  dockerStatus,
+  t3State,
+  t3Telemetry,
+}: {
+  agents: BackendAgent[];
+  dockerStatus: { containers?: unknown[] } | null;
+  t3State: T3State | null;
+  t3Telemetry: T3Telemetry | null;
+}) {
+  const running = agents.filter((agent) => agent.state === "running").length;
+  const providers = Object.entries(t3State?.providers ?? {});
+  const activeRuns = (t3Telemetry?.runs ?? []).filter(
+    (run) => !["completed", "failed", "cancelled", "settled"].includes(run.status.toLowerCase()),
+  ).length;
   return (
-    <section className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-[1fr_1fr_1.15fr]">
-      <div className="relative border border-border flex items-center gap-5 bg-card p-5">
-        <Corner label="Open hardware" onClick={() => go("Hardware")}>↗</Corner>
-        <Ring value={s.cpu} />
-        <div>
-          <div className="font-mono text-[11px] tracking-widest text-muted-foreground">CPU</div>
-          <div className="mt-1 text-lg font-semibold">Ryzen 9 · 16c</div>
-          <div className="font-mono text-sm text-muted-foreground">{s.cpuTemp}°C</div>
+    <>
+      <section className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+        <div className="border border-border bg-card p-5">
+          <div className="font-mono text-[11px] text-muted-foreground">REGISTERED AGENTS</div>
+          <div className="mt-2 font-mono text-4xl">{agents.length}</div>
         </div>
-      </div>
-      <div className="relative border border-border bg-card p-5">
-        <Corner label="Open hardware" onClick={() => go("Hardware")}>↗</Corner>
-        <div className="font-mono text-[11px] tracking-widest text-muted-foreground">GPU</div>
-        <div className="font-mono text-4xl font-medium">{s.gpu}<span className="text-base text-muted-foreground">%</span></div>
-        <div className="mt-1 px-8"><Spark data={s.gpuHist.slice(-10)} h={50} /></div>
-      </div>
-      <div className="relative border border-border bg-card p-5 sm:col-span-2 lg:col-span-1">
-        <Corner label="Open containers" onClick={() => go("Containers")}>↗</Corner>
-        <div className="font-mono text-[11px] tracking-widest text-muted-foreground">DOCKER CLUSTER</div>
-        <div className="mt-1 flex items-center gap-3">
-          <span className="font-mono text-4xl font-medium">{online}</span>
-          <span className="text-sm text-muted-foreground">online</span>
-          {restarting > 0 && <span className="ml-auto rounded-full border border-primary px-3 py-1 font-mono text-xs text-primary">{restarting} restarting</span>}
+        <div className="border border-border bg-card p-5">
+          <div className="font-mono text-[11px] text-muted-foreground">RUNNING NOW</div>
+          <div className="mt-2 font-mono text-4xl text-success">{running}</div>
         </div>
-        <div className="mt-4"><PodGrid containers={s.containers} onPick={(c) => pick(c.id)} /></div>
-      </div>
-    </section>
+        <div className="border border-border bg-card p-5">
+          <div className="font-mono text-[11px] text-muted-foreground">T3 ACTIVE RUNS</div>
+          <div className="mt-2 font-mono text-4xl">{activeRuns}</div>
+        </div>
+        <div className="border border-border bg-card p-5">
+          <div className="font-mono text-[11px] text-muted-foreground">DOCKER CONTAINERS</div>
+          <div className="mt-2 font-mono text-4xl">{dockerStatus?.containers?.length ?? 0}</div>
+        </div>
+      </section>
+      <section className="border border-border bg-card p-5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <div className="font-mono text-[11px] text-muted-foreground">
+              T3 CODE ┬╖ THIS WINDOWS MACHINE
+            </div>
+            <div className="mt-1 text-sm text-muted-foreground">
+              Live provider sessions and delegated subagents from T3ΓÇÖs local projection.
+            </div>
+          </div>
+          <span className="font-mono text-xs text-muted-foreground">
+            {t3Telemetry?.available || t3State?.telemetry_available ? "connected" : "not connected"}
+          </span>
+        </div>
+        <div className="mt-4 flex flex-wrap gap-2">
+          {providers.length ? (
+            providers.map(([name, provider]) => (
+              <span
+                key={name}
+                className={cn(
+                  "rounded-full border px-3 py-1.5 font-mono text-xs",
+                  provider.installed
+                    ? "border-success/50 text-success"
+                    : "border-border text-muted-foreground",
+                )}
+              >
+                {name} ┬╖ {provider.installed ? "installed" : "not found"}
+              </span>
+            ))
+          ) : (
+            <span className="text-sm text-muted-foreground">
+              T3 provider status is unavailable.
+            </span>
+          )}
+          <span className="rounded-full border border-border px-3 py-1.5 font-mono text-xs text-muted-foreground">
+            {t3Telemetry?.subagents?.length ?? t3State?.telemetry_counts?.subagents ?? 0} delegated
+            agents
+          </span>
+        </div>
+      </section>
+    </>
   );
 }
 
-function AgentCard({ g, active, d, open, stop }: { g: Agent; active: boolean; d: D; open: () => void; stop: () => void }) {
-  const sub = active ? "bg-primary-foreground/15" : "bg-card-2";
+function BackendAgentCard({ agent }: { agent: BackendAgent }) {
+  const stateClass =
+    agent.state === "running"
+      ? "text-success"
+      : agent.state === "blocked"
+        ? "text-destructive"
+        : "text-muted-foreground";
   return (
-    <article onClick={open}
-      className={cn("relative border border-border flex min-h-64 cursor-pointer flex-col p-5 transition", active ? "bg-primary text-primary-foreground" : "bg-card")}>
-      <span className={cn("absolute right-1 top-0 grid h-9 min-w-11 place-items-center rounded-full px-3 font-mono text-[11px]", active ? "bg-primary-foreground text-primary" : "bg-card-2 text-muted-foreground")}>{g.code}</span>
-      <img src={g.avatar} alt={g.name} width={48} height={48} className="h-12 w-12 rounded-full object-cover" />
-      <h3 className="mt-5 text-xl font-semibold">{g.name}</h3>
-      <p className={cn("text-sm", active ? "opacity-80" : "text-muted-foreground")}>{g.specialty}</p>
-      <div className="mt-4"><StatusBadge g={g} inverted={active} /></div>
-      <p className={cn("mt-3 line-clamp-2 text-xs", active ? "opacity-70" : "text-muted-foreground")}>{g.task}</p>
-      <div className="mt-auto grid grid-cols-2 gap-2 pt-5" onClick={(e) => e.stopPropagation()}>
-        {g.status === "IDLE"
-          ? <button onClick={() => { d({ type: "restart", id: g.id, at: Date.now() }); open(); }} className={cn(pill, "col-span-2 h-12 px-2", sub)}>Re-run last task</button>
-          : <>
-            <button onClick={() => d({ type: "toggle", id: g.id, at: Date.now() })} className={cn(pill, "h-12 px-2", sub)}>{g.status === "PAUSED" ? "▶ Resume" : "❚❚ Pause"}</button>
-            <button onClick={stop} className={cn(pill, "h-12 px-2", active ? "bg-primary-foreground/15" : "bg-card-2 text-destructive")}>■ Stop</button>
-          </>}
-        <button onClick={open} className={cn(pill, "col-span-2 h-12", active ? "bg-primary-foreground text-primary" : "bg-foreground text-background")}>Open task details</button>
+    <article className="relative border border-border bg-card p-5">
+      <div className="flex items-center gap-3">
+        <span
+          className={cn(
+            "h-2.5 w-2.5 rounded-full",
+            agent.state === "running"
+              ? "bg-success"
+              : agent.state === "blocked"
+                ? "bg-destructive"
+                : "bg-muted-foreground",
+          )}
+        />
+        <div className="min-w-0">
+          <h3 className="truncate text-xl font-semibold">{agent.name}</h3>
+          <p className="truncate font-mono text-[11px] text-muted-foreground">
+            {agent.kind} ┬╖ {agent.id}
+          </p>
+        </div>
+      </div>
+      <div className={cn("mt-5 font-mono text-xs uppercase", stateClass)}>{agent.state}</div>
+      <p className="mt-3 text-sm text-muted-foreground">{agent.description}</p>
+      <div className="mt-5 border-t border-border pt-3 font-mono text-[11px] text-muted-foreground">
+        {agent.enabled ? "enabled" : "disabled"}
+        {agent.requires_approval ? " ┬╖ approval required" : ""}
       </div>
     </article>
   );
 }
 
-function Inspector({ g, s, close, ask, className }: { g: Agent; s: State; close: () => void; ask: () => void; className?: string }) {
+function T3ProviderCards({
+  state,
+  telemetry,
+}: {
+  state: T3State | null;
+  telemetry: T3Telemetry | null;
+}) {
+  const providers = Object.entries(state?.providers ?? {});
+  const t3Url = state?.url;
+  if (!providers.length) return null;
+  return (
+    <section className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+      {providers.map(([name, provider]) => {
+        const sessions = (telemetry?.provider_sessions ?? []).filter((item) =>
+          item.provider.toLowerCase().includes(name),
+        );
+        const active = sessions.find(
+          (item) => !["completed", "failed", "settled", "idle"].includes(item.status.toLowerCase()),
+        );
+        return (
+          <article key={name} className="border border-border bg-card p-5">
+            <div className="flex items-center gap-3">
+              <span
+                className={cn(
+                  "h-2.5 w-2.5 rounded-full",
+                  active ? "bg-success" : provider.installed ? "bg-primary" : "bg-muted-foreground",
+                )}
+              />
+              <h3 className="text-lg font-semibold capitalize">T3 ┬╖ {name}</h3>
+            </div>
+            <p className="mt-3 font-mono text-xs uppercase text-muted-foreground">
+              {active ? active.status : provider.installed ? "ready" : "not installed"}
+            </p>
+            <p className="mt-2 text-sm text-muted-foreground">
+              {active?.model ?? (provider.version || "Provider session is managed by T3 Code.")}
+            </p>
+            <button
+              type="button"
+              onClick={() => t3Url && window.open(t3Url, "_blank", "noopener,noreferrer")}
+              className={cn(pill, "mt-4 h-10 bg-card-2")}
+            >
+              Open in T3
+            </button>
+          </article>
+        );
+      })}
+    </section>
+  );
+}
+
+function Shelf({
+  s,
+  go,
+  pick,
+  dockerStatus,
+}: {
+  s: State;
+  go: (t: Tab) => void;
+  pick: (id: string) => void;
+  dockerStatus: { containers: import("@/components/deck/hive-provider").DockerContainer[] } | null;
+}) {
+  const containers = dockerStatus?.containers ?? [];
+  const online = containers.filter((c) => c.running ?? c.state === "running").length;
+  const restarting = containers.filter((c) =>
+    String(c.status ?? "")
+      .toLowerCase()
+      .includes("restart"),
+  ).length;
+  return (
+    <section className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-[1fr_1fr_1.15fr]">
+      <div className="relative border border-border flex items-center gap-5 bg-card p-5">
+        <Corner label="Open hardware" onClick={() => go("Hardware")}>
+          Γåù
+        </Corner>
+        <Ring value={s.cpu} />
+        <div>
+          <div className="font-mono text-[11px] tracking-widest text-muted-foreground">CPU</div>
+          <div className="mt-1 text-lg font-semibold">Ryzen 9 ┬╖ 16c</div>
+          <div className="font-mono text-sm text-muted-foreground">{s.cpuTemp}┬░C</div>
+        </div>
+      </div>
+      <div className="relative border border-border bg-card p-5">
+        <Corner label="Open hardware" onClick={() => go("Hardware")}>
+          Γåù
+        </Corner>
+        <div className="font-mono text-[11px] tracking-widest text-muted-foreground">GPU</div>
+        <div className="font-mono text-4xl font-medium">
+          {s.gpu}
+          <span className="text-base text-muted-foreground">%</span>
+        </div>
+        <div className="mt-1 px-8">
+          <Spark data={s.gpuHist.slice(-10)} h={50} />
+        </div>
+      </div>
+      <div className="relative border border-border bg-card p-5 sm:col-span-2 lg:col-span-1">
+        <Corner label="Open containers" onClick={() => go("Containers")}>
+          Γåù
+        </Corner>
+        <div className="font-mono text-[11px] tracking-widest text-muted-foreground">
+          DOCKER CLUSTER
+        </div>
+        <div className="mt-1 flex items-center gap-3">
+          <span className="font-mono text-4xl font-medium">{online}</span>
+          <span className="text-sm text-muted-foreground">online</span>
+          {restarting > 0 && (
+            <span className="ml-auto rounded-full border border-primary px-3 py-1 font-mono text-xs text-primary">
+              {restarting} restarting
+            </span>
+          )}
+        </div>
+        <div className="mt-4">
+          {containers.length ? (
+            <div className="space-y-2">
+              {containers.slice(0, 4).map((c) => (
+                <button
+                  key={c.id ?? c.name}
+                  onClick={() => pick(c.id ?? c.name ?? "")}
+                  className="flex w-full items-center justify-between border border-border p-3 text-left text-sm"
+                >
+                  <span>{c.name ?? c.id}</span>
+                  <span className="font-mono text-[11px] text-muted-foreground">
+                    {c.status ?? "unknown"}
+                  </span>
+                </button>
+              ))}
+            </div>
+          ) : (
+            <div className="border border-dashed border-border p-4 text-sm text-muted-foreground">
+              No Docker containers are currently running.
+            </div>
+          )}
+        </div>
+      </div>
+    </section>
+  );
+}
+
+function AgentCard({
+  g,
+  active,
+  d,
+  open,
+  stop,
+}: {
+  g: Agent;
+  active: boolean;
+  d: D;
+  open: () => void;
+  stop: () => void;
+}) {
+  const sub = active ? "bg-primary-foreground/15" : "bg-card-2";
+  return (
+    <article
+      onClick={open}
+      className={cn(
+        "relative border border-border flex min-h-64 cursor-pointer flex-col p-5 transition",
+        active ? "bg-primary text-primary-foreground" : "bg-card",
+      )}
+    >
+      <span
+        className={cn(
+          "absolute right-1 top-0 grid h-9 min-w-11 place-items-center rounded-full px-3 font-mono text-[11px]",
+          active ? "bg-primary-foreground text-primary" : "bg-card-2 text-muted-foreground",
+        )}
+      >
+        {g.code}
+      </span>
+      <img
+        src={g.avatar}
+        alt={g.name}
+        width={48}
+        height={48}
+        className="h-12 w-12 rounded-full object-cover"
+      />
+      <h3 className="mt-5 text-xl font-semibold">{g.name}</h3>
+      <p className={cn("text-sm", active ? "opacity-80" : "text-muted-foreground")}>
+        {g.specialty}
+      </p>
+      <div className="mt-4">
+        <StatusBadge g={g} inverted={active} />
+      </div>
+      <p
+        className={cn("mt-3 line-clamp-2 text-xs", active ? "opacity-70" : "text-muted-foreground")}
+      >
+        {g.task}
+      </p>
+      <div className="mt-auto grid grid-cols-2 gap-2 pt-5" onClick={(e) => e.stopPropagation()}>
+        {g.status === "IDLE" ? (
+          <button
+            onClick={() => {
+              d({ type: "restart", id: g.id, at: Date.now() });
+              open();
+            }}
+            className={cn(pill, "col-span-2 h-12 px-2", sub)}
+          >
+            Re-run last task
+          </button>
+        ) : (
+          <>
+            <button
+              onClick={() => d({ type: "toggle", id: g.id, at: Date.now() })}
+              className={cn(pill, "h-12 px-2", sub)}
+            >
+              {g.status === "PAUSED" ? "Γû╢ Resume" : "Γ¥ÜΓ¥Ü Pause"}
+            </button>
+            <button
+              onClick={stop}
+              className={cn(
+                pill,
+                "h-12 px-2",
+                active ? "bg-primary-foreground/15" : "bg-card-2 text-destructive",
+              )}
+            >
+              Γûá Stop
+            </button>
+          </>
+        )}
+        <button
+          onClick={open}
+          className={cn(
+            pill,
+            "col-span-2 h-12",
+            active ? "bg-primary-foreground text-primary" : "bg-foreground text-background",
+          )}
+        >
+          Open task details
+        </button>
+      </div>
+    </article>
+  );
+}
+
+function Inspector({
+  g,
+  s,
+  close,
+  ask,
+  className,
+}: {
+  g: Agent;
+  s: State;
+  close: () => void;
+  ask: () => void;
+  className?: string;
+}) {
   const live = isLive(g, s);
   const [view, setView] = useState<"Log" | "Activity">("Log");
   return (
-    <aside className={cn("flex min-h-80 flex-col border border-border bg-background p-4", className)}>
+    <aside
+      className={cn("flex min-h-80 flex-col border border-border bg-background p-4", className)}
+    >
       <div className="flex items-center gap-2">
-        <span className={cn("h-2 w-2 rounded-full", live ? "bg-primary animate-pulse" : "bg-muted-foreground")} />
-        <span className="font-semibold">{g.name} · {s.paused ? "paused" : g.status === "IDLE" ? "idle" : g.status === "PAUSED" ? "paused" : "live"}</span>
-        <button aria-label="Close inspector" onClick={close} className="ml-auto grid h-11 w-11 place-items-center rounded-full bg-card-2">✕</button>
+        <span
+          className={cn(
+            "h-2 w-2 rounded-full",
+            live ? "bg-primary animate-pulse" : "bg-muted-foreground",
+          )}
+        />
+        <span className="font-semibold">
+          {g.name} ┬╖{" "}
+          {s.paused
+            ? "paused"
+            : g.status === "IDLE"
+              ? "idle"
+              : g.status === "PAUSED"
+                ? "paused"
+                : "live"}
+        </span>
+        <button
+          aria-label="Close inspector"
+          onClick={close}
+          className="ml-auto grid h-11 w-11 place-items-center rounded-full bg-card-2"
+        >
+          Γ£ò
+        </button>
       </div>
-      <div className="mt-2 truncate font-mono text-[11px] text-muted-foreground">TASK › {g.task}</div>
+      <div className="mt-2 truncate font-mono text-[11px] text-muted-foreground">
+        TASK ΓÇ║ {g.task}
+      </div>
       <div className="mt-3 flex gap-1 rounded-full bg-card p-1">
-        {(["Log", "Activity"] as const).map((v) => <button key={v} onClick={() => setView(v)} className={cn("h-11 flex-1 rounded-full text-sm", view === v ? "bg-foreground font-semibold text-background" : "text-muted-foreground")}>{v}{v === "Activity" && g.history.length ? ` · ${g.history.length}` : ""}</button>)}
+        {(["Log", "Activity"] as const).map((v) => (
+          <button
+            key={v}
+            onClick={() => setView(v)}
+            className={cn(
+              "h-11 flex-1 rounded-full text-sm",
+              view === v ? "bg-foreground font-semibold text-background" : "text-muted-foreground",
+            )}
+          >
+            {v}
+            {v === "Activity" && g.history.length ? ` ┬╖ ${g.history.length}` : ""}
+          </button>
+        ))}
       </div>
-      {view === "Log" ? <Terminal logs={g.logs} live={live} className="mt-3 min-h-40 flex-1" /> : <ActivityList g={g} />}
-      {g.prompt && <div className="mt-3 rounded-2xl border border-primary p-3 font-mono text-xs text-primary">? {g.prompt}</div>}
-      <button onClick={ask} className={cn(pill, "mt-3 h-12 w-full border", g.prompt ? "border-primary bg-primary text-primary-foreground" : "border-border")}>Send input</button>
+      {view === "Log" ? (
+        <Terminal logs={g.logs} live={live} className="mt-3 min-h-40 flex-1" />
+      ) : (
+        <ActivityList g={g} />
+      )}
+      {g.prompt && (
+        <div className="mt-3 rounded-2xl border border-primary p-3 font-mono text-xs text-primary">
+          ? {g.prompt}
+        </div>
+      )}
+      <button
+        onClick={ask}
+        className={cn(
+          pill,
+          "mt-3 h-12 w-full border",
+          g.prompt ? "border-primary bg-primary text-primary-foreground" : "border-border",
+        )}
+      >
+        Send input
+      </button>
     </aside>
   );
 }
 
 function ActivityList({ g }: { g: Agent }) {
-  if (!g.history.length) return <div className="mt-3 grid min-h-40 flex-1 place-items-center text-center text-sm text-muted-foreground">No pause, resume or stop actions yet.</div>;
-  const icon = { pause: "❚❚", resume: "▶", stop: "■", restart: "↻" };
+  if (!g.history.length)
+    return (
+      <div className="mt-3 grid min-h-40 flex-1 place-items-center text-center text-sm text-muted-foreground">
+        No pause, resume or stop actions yet.
+      </div>
+    );
+  const icon = { pause: "Γ¥ÜΓ¥Ü", resume: "Γû╢", stop: "Γûá", restart: "Γå╗" };
   return (
     <ol className="mt-3 min-h-40 flex-1 space-y-2 overflow-y-auto">
       {g.history.map((h, i) => (
         <li key={i} className="flex gap-3 rounded-2xl bg-card p-3">
-          <span className={cn("grid h-8 w-8 shrink-0 place-items-center rounded-full text-xs", h.action === "stop" ? "bg-destructive/20 text-destructive" : "bg-card-2 text-primary")}>{icon[h.action]}</span>
+          <span
+            className={cn(
+              "grid h-8 w-8 shrink-0 place-items-center rounded-full text-xs",
+              h.action === "stop" ? "bg-destructive/20 text-destructive" : "bg-card-2 text-primary",
+            )}
+          >
+            {icon[h.action]}
+          </span>
           <div className="min-w-0 flex-1">
-            <div className="flex items-baseline gap-2"><span className="text-sm font-semibold capitalize">{h.action}</span>
-              <span className={cn("font-mono text-[10px]", h.ok ? "text-success" : "text-muted-foreground")}>{h.ok ? "OK" : "SKIPPED"}</span>
-              <time className="ml-auto font-mono text-[11px] text-muted-foreground">{new Date(h.at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" })}</time></div>
+            <div className="flex items-baseline gap-2">
+              <span className="text-sm font-semibold capitalize">{h.action}</span>
+              <span
+                className={cn(
+                  "font-mono text-[10px]",
+                  h.ok ? "text-success" : "text-muted-foreground",
+                )}
+              >
+                {h.ok ? "OK" : "SKIPPED"}
+              </span>
+              <time className="ml-auto font-mono text-[11px] text-muted-foreground">
+                {new Date(h.at).toLocaleTimeString([], {
+                  hour: "2-digit",
+                  minute: "2-digit",
+                  second: "2-digit",
+                })}
+              </time>
+            </div>
             <p className="truncate font-mono text-[11px] text-muted-foreground">{h.outcome}</p>
           </div>
         </li>
@@ -231,166 +901,1249 @@ function restartStep(c: Container) {
   return 3;
 }
 
+type HardwareSystem = {
+  id: string;
+  name: string;
+  host: string;
+  online: boolean | null;
+  os?: string;
+  cpu?: {
+    usage_percent: number;
+    physical_cores: number;
+    logical_cores: number;
+    frequency_mhz?: number | null;
+  };
+  memory?: { used_bytes: number; total_bytes: number; usage_percent: number };
+  disk?: { used_bytes: number; total_bytes: number; usage_percent: number };
+  gpu?: {
+    available: boolean;
+    name?: string | null;
+    utilization_percent?: number | null;
+    memory_used_mb?: number | null;
+    memory_total_mb?: number | null;
+    temperature_c?: number | null;
+    power_w?: number | null;
+  };
+  error?: string;
+};
+type WindowsAudio = {
+  available: boolean;
+  device?: string;
+  volume_percent?: number;
+  muted?: boolean;
+  error?: string;
+};
+type HardwareConnection = { state?: string; last_success_at?: string; source?: string };
 function Hardware({ s }: { s: State }) {
-  const cores = Array.from({ length: 16 }, (_, i) => Math.max(3, Math.min(99, Math.round(s.cpu + Math.sin(s.tick * 0.7 + i * 1.9) * 25))));
+  const [systems, setSystems] = useState<HardwareSystem[]>([]);
+  const [audio, setAudio] = useState<WindowsAudio | null>(null);
+  const [hardwareConnection, setHardwareConnection] = useState<HardwareConnection | null>(null);
+  const [hardwareError, setHardwareError] = useState<string | null>(null);
+  useEffect(() => {
+    let alive = true;
+    const loadHardware = () =>
+      fetch(`${API}/api/hardware/status`)
+        .then(async (response) => {
+          if (!response.ok) throw new Error(`HTTP ${response.status}`);
+          return response.json();
+        })
+        .then((data) => {
+          if (alive) {
+            setSystems(data.systems ?? []);
+            setHardwareConnection(data.connection ?? null);
+            setHardwareError(null);
+          }
+        })
+        .catch((e) => {
+          if (alive) {
+            setHardwareConnection({ state: "disconnected" });
+            setHardwareError(e instanceof Error ? e.message : "Hardware telemetry unavailable");
+          }
+        });
+    const loadAudio = () =>
+      fetch(`${API}/api/windows/audio`)
+        .then((response) => response.json())
+        .then((data) => {
+          if (alive) setAudio(data);
+        })
+        .catch(() => {
+          if (alive) setAudio({ available: false, error: "Windows audio telemetry unavailable" });
+        });
+    const load = () => {
+      void loadHardware();
+      void loadAudio();
+    };
+    void load();
+    const timer = setInterval(load, 2000);
+    return () => {
+      alive = false;
+      clearInterval(timer);
+    };
+  }, []);
+  const local = systems.find((x) => x.host === "local") ?? systems[0];
+  const cpu = local?.cpu?.usage_percent ?? 0;
+  const gpu = local?.gpu?.utilization_percent ?? 0;
+  const cores = Array.from({ length: local?.cpu?.logical_cores ?? 0 }, () => cpu);
+  const bytes = (n?: number) => (n == null ? "ΓÇö" : `${(n / 1024 ** 3).toFixed(1)} GB`);
   return (
     <section className="grid flex-1 auto-rows-min grid-cols-1 gap-4 overflow-y-auto md:grid-cols-2">
-      <HistoryChart s={s} className="md:col-span-2" />
+      <div className="md:col-span-2 flex items-center justify-between border border-border bg-card p-5">
+        <div>
+          <div className="font-mono text-[11px] tracking-widest text-muted-foreground">
+            LIVE HARDWARE TELEMETRY
+          </div>
+          <div className="mt-1 text-sm text-muted-foreground">
+            Updated every 2 seconds from the connected systems.
+          </div>
+        </div>
+        <span
+          className={cn(
+            "font-mono text-xs",
+            hardwareError || hardwareConnection?.state === "disconnected"
+              ? "text-destructive"
+              : "text-success",
+          )}
+        >
+          {hardwareError ??
+            (hardwareConnection?.state === "connected"
+              ? `${systems.length} system${systems.length === 1 ? "" : "s"} connected ┬╖ live`
+              : "ConnectingΓÇª")}
+        </span>
+      </div>
+      <div className="md:col-span-2 border border-border bg-card p-5">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <div className="font-mono text-[11px] tracking-widest text-muted-foreground">
+              WINDOWS AUDIO
+            </div>
+            <div className="mt-1 text-sm text-muted-foreground">
+              Default Core Audio endpoint ┬╖ {audio?.device ?? audio?.error ?? "unavailable"}
+            </div>
+          </div>
+          <div className="flex items-center gap-4 font-mono text-xl">
+            <span>{audio?.available ? `${Math.round(audio.volume_percent ?? 0)}%` : "ΓÇö"}</span>
+            <button
+              type="button"
+              disabled={!audio?.available}
+              onClick={() => {
+                void fetch(`${API}/api/windows/audio/mute`, {
+                  method: "POST",
+                  headers: { "Content-Type": "application/json" },
+                  body: JSON.stringify({ muted: !audio?.muted }),
+                })
+                  .then((r) => r.json())
+                  .then(setAudio);
+              }}
+              className="border border-border px-3 py-2 text-xs disabled:opacity-40"
+            >
+              {audio?.muted ? "Unmute" : "Mute"}
+            </button>
+          </div>
+        </div>
+        <input
+          aria-label="Windows volume"
+          type="range"
+          min="0"
+          max="100"
+          value={audio?.volume_percent ?? 0}
+          disabled={!audio?.available}
+          onChange={(event) => {
+            const value = Number(event.target.value);
+            setAudio((old) => (old ? { ...old, volume_percent: value } : old));
+          }}
+          onMouseUp={(event) => {
+            void fetch(`${API}/api/windows/audio/volume`, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ value: Number(event.currentTarget.value) }),
+            })
+              .then((r) => r.json())
+              .then(setAudio);
+          }}
+          onTouchEnd={(event) => {
+            void fetch(`${API}/api/windows/audio/volume`, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ value: Number(event.currentTarget.value) }),
+            })
+              .then((r) => r.json())
+              .then(setAudio);
+          }}
+          className="mt-4 w-full accent-primary"
+        />
+      </div>
+      <div className="md:col-span-2 border border-border bg-card p-5">
+        <div className="font-mono text-[11px] tracking-widest text-muted-foreground">
+          WINDOWS MEDIA
+        </div>
+        <div className="mt-1 text-sm text-muted-foreground">
+          Controls the active Windows media session without taking over the mouse or screen.
+        </div>
+        <div className="mt-4 flex flex-wrap gap-2">
+          {(
+            [
+              ["previous", "Previous"],
+              ["play_pause", "Play / pause"],
+              ["next", "Next"],
+              ["stop", "Stop"],
+            ] as const
+          ).map(([action, label]) => (
+            <button
+              key={action}
+              type="button"
+              onClick={() => {
+                void fetch(`${API}/api/windows/media`, {
+                  method: "POST",
+                  headers: { "Content-Type": "application/json" },
+                  body: JSON.stringify({ action }),
+                });
+              }}
+              className="border border-border px-4 py-2 text-xs hover:border-primary"
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+      </div>
+      {systems.map((system) => (
+        <div key={system.id} className="md:col-span-2 border border-border bg-card p-5">
+          <div className="flex items-center gap-3">
+            <span
+              className={cn(
+                "h-2.5 w-2.5 rounded-full",
+                system.online === true
+                  ? "bg-success"
+                  : system.online === false
+                    ? "bg-destructive"
+                    : "bg-muted-foreground",
+              )}
+            />
+            <div>
+              <div className="font-semibold">{system.name}</div>
+              <div className="font-mono text-[11px] text-muted-foreground">
+                {system.host} ┬╖ {system.os ?? system.error ?? "remote telemetry"}
+              </div>
+            </div>
+          </div>
+          <div className="mt-4 grid grid-cols-2 gap-4 text-sm sm:grid-cols-4">
+            <div>
+              <div className="text-xs text-muted-foreground">CPU</div>
+              <div className="font-mono text-xl">
+                {system.cpu ? `${Math.round(system.cpu.usage_percent)}%` : "ΓÇö"}
+              </div>
+            </div>
+            <div>
+              <div className="text-xs text-muted-foreground">MEMORY</div>
+              <div className="font-mono text-xl">
+                {system.memory ? `${Math.round(system.memory.usage_percent)}%` : "ΓÇö"}
+              </div>
+            </div>
+            <div>
+              <div className="text-xs text-muted-foreground">DISK</div>
+              <div className="font-mono text-xl">
+                {system.disk ? `${Math.round(system.disk.usage_percent)}%` : "ΓÇö"}
+              </div>
+            </div>
+            <div>
+              <div className="text-xs text-muted-foreground">GPU</div>
+              <div className="font-mono text-xl">
+                {system.gpu?.available
+                  ? `${Math.round(system.gpu.utilization_percent ?? 0)}%`
+                  : "ΓÇö"}
+              </div>
+            </div>
+          </div>
+        </div>
+      ))}
+      {!systems.length && (
+        <div className="md:col-span-2 border border-dashed border-border p-8 text-center text-sm text-muted-foreground">
+          No hardware telemetry is available.
+        </div>
+      )}
+      <HistoryChart
+        s={{
+          ...s,
+          cpu,
+          gpu,
+          cpuHist: [...s.cpuHist, cpu].slice(-120),
+          gpuHist: [...s.gpuHist, gpu].slice(-120),
+        }}
+        className="md:col-span-2"
+      />
       <div className="border border-border bg-card p-6">
-        <div className="font-mono text-[11px] tracking-widest text-muted-foreground">01 CPU · RYZEN 9 · 16C</div>
-        <div className="mt-4 flex items-center gap-6"><Ring value={s.cpu} size={150} />
-          <div className="grid grid-cols-2 gap-x-6 gap-y-2 font-mono text-sm"><span className="text-muted-foreground">TEMP</span><span>{s.cpuTemp}°C</span><span className="text-muted-foreground">CLOCK</span><span>{(3.4 + s.cpu / 100 * 2.3).toFixed(2)}GHz</span><span className="text-muted-foreground">THREADS</span><span>32</span></div></div>
-        <div className="mt-6 font-mono text-[11px] tracking-widest text-muted-foreground">PER CORE</div>
-        <div className="mt-2 grid grid-cols-8 gap-2">{cores.map((c, i) => <div key={i} className="rounded-xl bg-card-2 p-2 text-center font-mono text-xs"><div className="text-muted-foreground">c{i}</div>{c}</div>)}</div>
-        <div className="mt-6"><Spark data={s.cpuHist} h={60} /></div>
+        <div className="font-mono text-[11px] tracking-widest text-muted-foreground">
+          01 CPU ┬╖ {local?.cpu?.physical_cores ?? "ΓÇö"}C / {local?.cpu?.logical_cores ?? "ΓÇö"}T
+        </div>
+        <div className="mt-4 flex items-center gap-6">
+          <Ring value={cpu} size={150} />
+          <div className="grid grid-cols-2 gap-x-6 gap-y-2 font-mono text-sm">
+            <span className="text-muted-foreground">USAGE</span>
+            <span>{Math.round(cpu)}%</span>
+            <span className="text-muted-foreground">CLOCK</span>
+            <span>
+              {local?.cpu?.frequency_mhz
+                ? `${(local.cpu.frequency_mhz / 1000).toFixed(2)}GHz`
+                : "ΓÇö"}
+            </span>
+            <span className="text-muted-foreground">THREADS</span>
+            <span>{local?.cpu?.logical_cores ?? "ΓÇö"}</span>
+          </div>
+        </div>
+        <div className="mt-6 font-mono text-[11px] tracking-widest text-muted-foreground">
+          PER CORE
+        </div>
+        <div className="mt-2 grid grid-cols-8 gap-2">
+          {cores.map((c, i) => (
+            <div key={i} className="rounded-xl bg-card-2 p-2 text-center font-mono text-xs">
+              <div className="text-muted-foreground">c{i}</div>
+              {Math.round(c)}
+            </div>
+          ))}
+        </div>
+        <div className="mt-6">
+          <Spark data={[...s.cpuHist, cpu].slice(-120)} h={60} />
+        </div>
       </div>
       <div className="border border-border bg-card p-6">
-        <div className="font-mono text-[11px] tracking-widest text-muted-foreground">02 GPU · RTX 4090</div>
-        <div className="mt-2 font-mono text-6xl font-medium">{s.gpu}<span className="text-xl text-muted-foreground">%</span></div>
-        <div className="mt-4"><DotBar value={s.gpu} /></div>
-        <div className="mt-6 grid grid-cols-3 gap-3 font-mono">
-          <div><div className="text-[11px] text-muted-foreground">VRAM</div><div className="text-xl">{s.vram}<span className="text-xs text-muted-foreground">/24G</span></div></div>
-          <div><div className="text-[11px] text-muted-foreground">TEMP</div><div className="text-xl">{s.gpuTemp}°C</div></div>
-          <div><div className="text-[11px] text-muted-foreground">POWER</div><div className="text-xl">{Math.round(120 + s.gpu * 3.2)}W</div></div>
+        <div className="font-mono text-[11px] tracking-widest text-muted-foreground">
+          02 GPU ┬╖ {local?.gpu?.name ?? "NOT DETECTED"}
         </div>
-        <div className="mt-4"><DotBar value={(s.vram / 24) * 100} rows={2} /></div>
-        <div className="mt-6"><Spark data={s.gpuHist} h={60} /></div>
+        <div className="mt-2 font-mono text-6xl font-medium">
+          {Math.round(gpu)}
+          <span className="text-xl text-muted-foreground">%</span>
+        </div>
+        <div className="mt-4">
+          <DotBar value={gpu} />
+        </div>
+        <div className="mt-6 grid grid-cols-3 gap-3 font-mono">
+          <div>
+            <div className="text-[11px] text-muted-foreground">VRAM</div>
+            <div className="text-xl">
+              {bytes((local?.gpu?.memory_used_mb ?? 0) * 1024 ** 2)}
+              <span className="text-xs text-muted-foreground">
+                /{bytes((local?.gpu?.memory_total_mb ?? 0) * 1024 ** 2)}
+              </span>
+            </div>
+          </div>
+          <div>
+            <div className="text-[11px] text-muted-foreground">TEMP</div>
+            <div className="text-xl">
+              {local?.gpu?.temperature_c != null ? `${Math.round(local.gpu.temperature_c)}┬░C` : "ΓÇö"}
+            </div>
+          </div>
+          <div>
+            <div className="text-[11px] text-muted-foreground">POWER</div>
+            <div className="text-xl">
+              {local?.gpu?.power_w != null ? `${Math.round(local.gpu.power_w)}W` : "ΓÇö"}
+            </div>
+          </div>
+        </div>
+        <div className="mt-4">
+          <DotBar
+            value={
+              local?.gpu?.memory_total_mb
+                ? ((local.gpu.memory_used_mb ?? 0) / local.gpu.memory_total_mb) * 100
+                : 0
+            }
+            rows={2}
+          />
+        </div>
+        <div className="mt-6">
+          <Spark data={[...s.gpuHist, gpu].slice(-120)} h={60} />
+        </div>
       </div>
     </section>
   );
 }
 
-function Containers({ s, pick, d, dockerStatus }: { s: State; pick: (id: string) => void; d: D; dockerStatus: { docker_running: boolean; containers: any[]; error?: string } | null }) {
+function Containers({
+  s,
+  pick,
+  d,
+  dockerStatus,
+}: {
+  s: State;
+  pick: (id: string) => void;
+  d: D;
+  dockerStatus: { docker_running: boolean; containers: any[]; error?: string } | null;
+}) {
   const [confirm, setConfirm] = useState<string | null>(null);
-  const [watch, setWatch] = useState<Set<string>>(new Set());
-  const target = s.containers.find((c) => c.id === confirm);
-  
+  const [busy, setBusy] = useState<string | null>(null);
+  const [message, setMessage] = useState<string | null>(null);
   // Docker containers from API
   const dockerContainers = dockerStatus?.containers || [];
   const dockerRunning = dockerStatus?.docker_running || false;
-  
+  const target = dockerContainers.find((c: any) => (c.id || c.name) === confirm);
+
+  const restart = async () => {
+    if (!target) return;
+    const id = target.id || target.name;
+    setBusy(id);
+    setMessage(null);
+    try {
+      const response = await fetch(`${API}/api/docker/action`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "restart", container_id: id }),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(data?.detail || "Docker restart failed");
+      setMessage(`Restarted ${target.name || id}`);
+    } catch (e) {
+      setMessage(e instanceof Error ? e.message : "Docker restart failed");
+    } finally {
+      setBusy(null);
+      setConfirm(null);
+    }
+  };
+
   return (
     <>
-    <AlertDialog open={!!target} onOpenChange={(o) => !o && setConfirm(null)}>
-      <AlertDialogContent className="rounded-none border-border bg-card">
-        <AlertDialogHeader>
-          <AlertDialogTitle>Restart {target?.name}?</AlertDialogTitle>
-          <AlertDialogDescription>The container gets SIGTERM and is unavailable until its health check passes. {target && s.containers.filter((c) => c.state !== "running" || c.health !== "healthy").length > 0 ? "Another container is already recovering." : "Everything else stays up."}</AlertDialogDescription>
-        </AlertDialogHeader>
-        <AlertDialogFooter className="gap-2">
-          <AlertDialogCancel className="h-12 rounded-full border-border bg-card-2 px-6">Cancel</AlertDialogCancel>
-          <AlertDialogAction className="h-12 rounded-full bg-primary px-6 text-primary-foreground hover:bg-primary/90"
-            onClick={() => { if (target) { d({ type: "containerRestart", id: target.id, at: Date.now() }); setWatch((w) => new Set(w).add(target.id)); } setConfirm(null); }}>Restart container</AlertDialogAction>
-        </AlertDialogFooter>
-      </AlertDialogContent>
-    </AlertDialog>
-    <section className="grid flex-1 auto-rows-min grid-cols-1 gap-3 overflow-y-auto sm:grid-cols-2 lg:grid-cols-3">
-      {/* Docker containers */}
-      {dockerContainers.map((c: any) => (
-        <article key={c.id || c.name} onClick={() => pick(c.id || c.name)} className="relative border border-border cursor-pointer bg-card p-5 text-left">
-          <div className="flex items-center gap-2">
-            <span className={cn("h-2.5 w-2.5 rounded-full", c.state === "running" ? "bg-success" : c.status === "running" ? "bg-success" : c.status === "paused" ? "bg-warning" : "bg-muted-foreground")} />
-            <span className="font-semibold">{c.name || c.id || "unknown"}</span>
-            <span className="ml-auto mr-12 font-mono text-[11px] text-muted-foreground">{c.status || "unknown"}</span>
-          </div>
-          <div className="mt-1 font-mono text-xs text-muted-foreground">{c.image || "unknown"}</div>
-          <div className="mt-3 flex items-center gap-2"><HealthBadge c={c} /><span className="font-mono text-[11px] text-muted-foreground">↻ {c.restarts || 0} restart{c.restarts === 1 ? "" : "s"}</span>
-            {c.restartLog?.[0] && <span className={cn("ml-auto font-mono text-[10px]", c.restartLog?.[0].ok ? "text-success" : "text-destructive")}>last {c.restartLog?.[0].ok ? "ok" : "failed"} · {new Date(c.restartLog?.[0]?.doneAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</span>}</div>
-          <div className="mt-4 grid grid-cols-[3rem_1fr_3rem] items-center gap-2 font-mono text-[11px]">
-            <span className="text-muted-foreground">CPU</span><DotBar value={c.cpu || 0} cols={20} rows={1} /><span className="text-right">{c.cpu || 0}%</span>
-            <span className="text-muted-foreground">MEM</span><DotBar value={((c.mem || 0) / ((c.memLimit || 1) || 1)) * 100} cols={20} rows={1} /><span className="text-right">{c.mem || 0}M</span>
-          </div>
-          {(c.state === "restarting" || watch.has(c.id) && restartStep(c) < 3 || c.health === "starting") && c.state !== "stopped" && (
-            <div className="mt-4 grid grid-cols-4 gap-1" aria-label="Restart progress">
-              {STEPS.map((st, i) => <div key={st}><div className={cn("h-1.5 rounded-full", i < restartStep(c) ? "bg-success" : i === restartStep(c) ? "bg-primary animate-pulse" : "bg-card-2")} />
-                <div className={cn("mt-1 font-mono text-[9px]", i === restartStep(c) ? "text-primary" : "text-muted-foreground")}>{st}</div></div>)}
+      <AlertDialog open={!!target} onOpenChange={(o) => !o && setConfirm(null)}>
+        <AlertDialogContent className="rounded-none border-border bg-card">
+          <AlertDialogHeader>
+            <AlertDialogTitle>Restart {target?.name}?</AlertDialogTitle>
+            <AlertDialogDescription>
+              Docker will restart this real container on the Windows host. The container may be
+              unavailable briefly while it comes back up.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter className="gap-2">
+            <AlertDialogCancel className="h-12 rounded-full border-border bg-card-2 px-6">
+              Cancel
+            </AlertDialogCancel>
+            <AlertDialogAction
+              className="h-12 rounded-full bg-primary px-6 text-primary-foreground hover:bg-primary/90"
+              onClick={(event) => {
+                event.preventDefault();
+                void restart();
+              }}
+            >
+              Restart container
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+      {message && (
+        <div className="mb-3 border border-border bg-background p-3 text-sm text-muted-foreground">
+          {message}
+        </div>
+      )}
+      <section className="grid flex-1 auto-rows-min grid-cols-1 gap-3 overflow-y-auto sm:grid-cols-2 lg:grid-cols-3">
+        {/* Docker containers */}
+        {dockerContainers.map((c: any) => (
+          <article
+            key={c.id || c.name}
+            onClick={() => pick(c.id || c.name)}
+            className="relative border border-border cursor-pointer bg-card p-5 text-left"
+          >
+            <div className="flex items-center gap-2">
+              <span
+                className={cn(
+                  "h-2.5 w-2.5 rounded-full",
+                  c.state === "running"
+                    ? "bg-success"
+                    : c.status === "running"
+                      ? "bg-success"
+                      : c.status === "paused"
+                        ? "bg-warning"
+                        : "bg-muted-foreground",
+                )}
+              />
+              <span className="font-semibold">{c.name || c.id || "unknown"}</span>
+              <span className="ml-auto mr-12 font-mono text-[11px] text-muted-foreground">
+                {c.status || "unknown"}
+              </span>
             </div>
-          )}
-          <div className="mt-4 grid grid-cols-2 gap-2" onClick={(e) => e.stopPropagation()}>
-            <button onClick={() => pick(c.id || c.name)} className={cn(pill, "h-12 bg-card-2")}>View logs</button>
-            <button disabled={c.state !== "running" || c.health === "starting" || !dockerRunning} onClick={() => setConfirm(c.id || c.name)} className={cn(pill, "h-12 border border-primary text-primary")}>
-              {c.state === "restarting" || c.health === "starting" ? "Restarting…" : c.state === "stopped" ? "Stopped" : "↻ Restart"}</button>
-          </div>
-        </article>
-      ))}
-      {/* Legacy hive containers */}
-      {s.containers.map((c) => (
-        <article key={c.id} onClick={() => pick(c.id)} className="relative border border-border cursor-pointer bg-card p-5 text-left">
-          <div className="flex items-center gap-2">
-            <span className={cn("h-2.5 w-2.5 rounded-full", c.state === "running" ? "bg-success" : c.state === "restarting" ? "bg-primary animate-pulse" : "bg-muted-foreground")} />
-            <span className="font-semibold">{c.name}</span>
-            <span className="ml-auto mr-12 font-mono text-[11px] text-muted-foreground">{c.state.toUpperCase()}</span>
-          </div>
-          <div className="mt-1 font-mono text-xs text-muted-foreground">{c.image} · {c.ports[0]}</div>
-          <div className="mt-3 flex items-center gap-2"><HealthBadge c={c} /><span className="font-mono text-[11px] text-muted-foreground">↻ {c.restarts} restart{c.restarts === 1 ? "" : "s"}</span>
-            {c.restartLog[0] && <span className={cn("ml-auto font-mono text-[10px]", c.restartLog[0].ok ? "text-success" : "text-destructive")}>last {c.restartLog[0].ok ? "ok" : "failed"} · {new Date(c.restartLog[0].doneAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</span>}</div>
-          <div className="mt-4 grid grid-cols-[3rem_1fr_3rem] items-center gap-2 font-mono text-[11px]">
-            <span className="text-muted-foreground">CPU</span><DotBar value={c.cpu} cols={20} rows={1} /><span className="text-right">{c.cpu}%</span>
-            <span className="text-muted-foreground">MEM</span><DotBar value={(c.mem / c.memLimit) * 100} cols={20} rows={1} /><span className="text-right">{c.mem}M</span>
-          </div>
-          {(c.state === "restarting" || watch.has(c.id) && restartStep(c) < 3 || c.health === "starting") && c.state !== "stopped" && (
-            <div className="mt-4 grid grid-cols-4 gap-1" aria-label="Restart progress">
-              {STEPS.map((st, i) => <div key={st}><div className={cn("h-1.5 rounded-full", i < restartStep(c) ? "bg-success" : i === restartStep(c) ? "bg-primary animate-pulse" : "bg-card-2")} />
-                <div className={cn("mt-1 font-mono text-[9px]", i === restartStep(c) ? "text-primary" : "text-muted-foreground")}>{st}</div></div>)}
+            <div className="mt-1 font-mono text-xs text-muted-foreground">
+              {c.image || "unknown"}
             </div>
-          )}
-          <div className="mt-4 grid grid-cols-2 gap-2" onClick={(e) => e.stopPropagation()}>
-            <button onClick={() => pick(c.id)} className={cn(pill, "h-12 bg-card-2")}>View logs</button>
-            <button disabled={c.state !== "running" || c.health === "starting"} onClick={() => setConfirm(c.id)} className={cn(pill, "h-12 border border-primary text-primary")}>
-              {c.state === "restarting" || c.health === "starting" ? "Restarting…" : c.state === "stopped" ? "Stopped" : "↻ Restart"}</button>
+            <div className="mt-3 flex items-center gap-2">
+              <span
+                className={cn(
+                  "rounded-full border px-2.5 py-1 font-mono text-[11px]",
+                  c.health === "unhealthy"
+                    ? "border-destructive text-destructive"
+                    : c.health === "healthy"
+                      ? "border-success text-success"
+                      : "border-border text-muted-foreground",
+                )}
+              >
+                {c.health ? c.health.toUpperCase() : "HEALTH UNKNOWN"}
+              </span>
+              {c.restarts != null && (
+                <span className="font-mono text-[11px] text-muted-foreground">
+                  Γå╗ {c.restarts} restart{c.restarts === 1 ? "" : "s"}
+                </span>
+              )}
+            </div>
+            <div className="mt-4 grid grid-cols-[3rem_1fr_3rem] items-center gap-2 font-mono text-[11px]">
+              <span className="text-muted-foreground">CPU</span>
+              <DotBar value={c.cpu_percent ?? 0} cols={20} rows={1} />
+              <span className="text-right">
+                {c.cpu_percent != null ? `${c.cpu_percent.toFixed(1)}%` : "ΓÇö"}
+              </span>
+              <span className="text-muted-foreground">MEM</span>
+              <DotBar value={c.memory_percent ?? 0} cols={20} rows={1} />
+              <span className="text-right">{c.memory_usage ?? "ΓÇö"}</span>
+            </div>
+            <div className="mt-4 grid grid-cols-2 gap-2" onClick={(e) => e.stopPropagation()}>
+              <button onClick={() => pick(c.id || c.name)} className={cn(pill, "h-12 bg-card-2")}>
+                View logs
+              </button>
+              <button
+                disabled={
+                  busy === (c.id || c.name) ||
+                  !dockerRunning ||
+                  String(c.status || "")
+                    .toLowerCase()
+                    .startsWith("exited")
+                }
+                onClick={() => setConfirm(c.id || c.name)}
+                className={cn(pill, "h-12 border border-primary text-primary")}
+              >
+                {busy === (c.id || c.name) ? "RestartingΓÇª" : "Γå╗ Restart"}
+              </button>
+            </div>
+          </article>
+        ))}
+        {!dockerContainers.length && (
+          <div className="col-span-full border border-dashed border-border p-8 text-center text-sm text-muted-foreground">
+            No Docker containers are currently running.
           </div>
-        </article>
-      ))}
-    </section>
+        )}
+      </section>
     </>
   );
 }
 
 function Logs({ s, ask }: { s: State; ask: (id: string) => void }) {
   const [f, setF] = useState<string>("all");
-  const lines = s.agents.filter((g) => f === "all" || g.id === f)
-    .flatMap((g) => g.logs.map((l) => ({ ...l, text: `[${g.name.toLowerCase()}] ${l.kind === "cmd" ? "$ " : ""}${l.text}`, kind: l.kind === "cmd" ? ("info" as const) : l.kind })))
-    .sort((a, b) => a.id - b.id);
-  const waiting = s.agents.filter((g) => g.prompt);
+  type RemoteTask = {
+    id: string;
+    prompt: string;
+    agent_id: string;
+    status: string;
+    mode?: string | null;
+    plan?: string[];
+    result?: string | null;
+    error?: string | null;
+    created_at: string;
+    updated_at: string;
+  };
+  type AuditEvent = {
+    id: string;
+    sequence?: number;
+    type: string;
+    task_id: string;
+    payload?: Record<string, unknown>;
+    created_at: string;
+  };
+  type T3Run = {
+    run_id: string;
+    provider: string;
+    status: string;
+    requested_at: string;
+    completed_at?: string | null;
+  };
+  type T3Subagent = { subagent_id: string; provider: string; status: string; updated_at: string };
+  const [remoteTasks, setRemoteTasks] = useState<RemoteTask[]>([]);
+  const [remoteAgents, setRemoteAgents] = useState<
+    { id: string; name: string; state: string; kind: string }[]
+  >([]);
+  const [auditEvents, setAuditEvents] = useState<AuditEvent[]>([]);
+  const [t3Runs, setT3Runs] = useState<T3Run[]>([]);
+  const [t3Subagents, setT3Subagents] = useState<T3Subagent[]>([]);
+  const [auditMessage, setAuditMessage] = useState<string | null>(null);
+  useEffect(() => {
+    let alive = true;
+    const load = async () => {
+      try {
+        const remoteToken =
+          typeof window === "undefined"
+            ? ""
+            : (window.localStorage.getItem("command-centre-remote-token") ?? "");
+        const telemetryInit: RequestInit = {
+          credentials: "include",
+          ...(remoteToken ? { headers: { Authorization: `Bearer ${remoteToken}` } } : {}),
+        };
+        const [tasksResponse, agentsResponse, t3Response] = await Promise.all([
+          fetch(`${API}/api/tasks`),
+          fetch(`${API}/api/agents`),
+          fetch(`${API}/api/t3/telemetry`, telemetryInit),
+        ]);
+        const tasks = await tasksResponse.json();
+        const agents = await agentsResponse.json();
+        if (!alive) return;
+        setRemoteTasks(Array.isArray(tasks) ? tasks : []);
+        setRemoteAgents(Array.isArray(agents) ? agents : []);
+        if (t3Response.ok) {
+          const t3 = await t3Response.json();
+          setT3Runs(Array.isArray(t3?.runs) ? t3.runs : []);
+          setT3Subagents(Array.isArray(t3?.subagents) ? t3.subagents : []);
+        }
+        const token =
+          typeof window === "undefined"
+            ? ""
+            : (window.localStorage.getItem("command-centre-remote-token") ?? "");
+        const auditResponse = await fetch(`${API}/api/audit?limit=500`, {
+          credentials: "include",
+          ...(token ? { headers: { Authorization: `Bearer ${token}` } } : {}),
+        });
+        const auditData = await auditResponse.json().catch(() => ({}));
+        if (!auditResponse.ok)
+          throw new Error(
+            auditData?.detail || "Pair this browser to view the persisted host event feed.",
+          );
+        if (alive) {
+          setAuditEvents(Array.isArray(auditData?.events) ? auditData.events : []);
+          setAuditMessage(null);
+        }
+      } catch (e) {
+        if (alive)
+          setAuditMessage(
+            e instanceof Error ? e.message : "The persisted host event feed is unavailable",
+          );
+      }
+    };
+    void load();
+    const timer = setInterval(() => void load(), 2000);
+    return () => {
+      alive = false;
+      clearInterval(timer);
+    };
+  }, []);
+  const selectedTasks = remoteTasks.filter((task) => f === "all" || task.agent_id === f);
+  const taskLines = selectedTasks.flatMap((task, taskIndex) => {
+    const agent = remoteAgents.find((item) => item.id === task.agent_id);
+    const prefix = `[${agent?.name ?? task.agent_id}]`;
+    const entries: { id: number; kind: "info" | "ok" | "err" | "step"; text: string; t: number }[] =
+      [
+        {
+          id: taskIndex * 100 + 1,
+          kind: "info",
+          text: `${prefix} ${task.status.toUpperCase()} ┬╖ ${task.prompt}`,
+          t: new Date(task.created_at).getTime(),
+        },
+      ];
+    for (const [i, step] of (task.plan ?? []).entries())
+      entries.push({
+        id: taskIndex * 100 + 2 + i,
+        kind: "step",
+        text: `${prefix} plan ${i + 1}: ${step}`,
+        t: new Date(task.created_at).getTime(),
+      });
+    if (task.result)
+      entries.push({
+        id: taskIndex * 100 + 50,
+        kind: "ok",
+        text: `${prefix} result: ${task.result}`,
+        t: new Date(task.updated_at).getTime(),
+      });
+    if (task.error)
+      entries.push({
+        id: taskIndex * 100 + 51,
+        kind: "err",
+        text: `${prefix} error: ${task.error}`,
+        t: new Date(task.updated_at).getTime(),
+      });
+    return entries;
+  });
+  const lines = [
+    ...taskLines,
+    ...t3Runs.map((run, index) => ({
+      id: 10000 + index,
+      kind: run.status.toLowerCase() === "completed" ? ("ok" as const) : ("info" as const),
+      text: `[T3/${run.provider}] ${run.status} ┬╖ coding-agent run ${run.run_id}`,
+      t: new Date(run.completed_at ?? run.requested_at).getTime(),
+    })),
+    ...t3Subagents.map((agent, index) => ({
+      id: 20000 + index,
+      kind: "step" as const,
+      text: `[T3/${agent.provider}] delegated agent ${agent.status} ┬╖ ${agent.subagent_id}`,
+      t: new Date(agent.updated_at).getTime(),
+    })),
+  ].sort((a, b) => a.t - b.t);
   const [mode, setMode] = useState<"Output" | "Events">("Output");
-  const [oc, setOc] = useState<"all" | "ok" | "skipped">("all");
-  const events = s.agents.filter((g) => f === "all" || g.id === f)
-    .flatMap((g) => g.history.filter((h) => h.action !== "restart").map((h) => ({ ...h, g })))
-    .filter((e) => oc === "all" || (oc === "ok") === e.ok).sort((a, b) => b.at - a.at);
+  const events = selectedTasks
+    .flatMap((task) => {
+      const agent = remoteAgents.find((item) => item.id === task.agent_id);
+      const prefix = agent?.name ?? task.agent_id;
+      const created = new Date(task.created_at).getTime();
+      const updated = new Date(task.updated_at).getTime();
+      const rows: {
+        id: string;
+        kind: "info" | "ok" | "err" | "step";
+        text: string;
+        t: number;
+        agent: string;
+        status: string;
+      }[] = [
+        {
+          id: `${task.id}-received`,
+          kind: "info",
+          text: `${prefix} received: ${task.prompt}`,
+          t: created,
+          agent: prefix,
+          status: "received",
+        },
+      ];
+      for (const [i, step] of (task.plan ?? []).entries())
+        rows.push({
+          id: `${task.id}-plan-${i}`,
+          kind: "step",
+          text: step,
+          t: created,
+          agent: prefix,
+          status: "plan",
+        });
+      if (task.status !== "routing" && task.status !== "queued")
+        rows.push({
+          id: `${task.id}-status`,
+          kind: task.status === "completed" ? "ok" : task.status === "failed" ? "err" : "info",
+          text: task.status,
+          t: updated,
+          agent: prefix,
+          status: task.status,
+        });
+      return rows;
+    })
+    .sort((a, b) => b.t - a.t);
   return (
     <section className="flex min-h-0 flex-1 flex-col border border-border p-4">
       <div className="mb-3 flex flex-wrap items-center gap-2">
-        <div className="flex gap-1 rounded-full bg-card p-1">{(["Output", "Events"] as const).map((m) => <button key={m} onClick={() => setMode(m)} className={cn("h-11 rounded-full px-5 text-sm", mode === m ? "bg-foreground font-semibold text-background" : "text-muted-foreground")}>{m}</button>)}</div>
-        {mode === "Events" && <div className="flex gap-1 rounded-full bg-card p-1">{(["all", "ok", "skipped"] as const).map((o) => <button key={o} onClick={() => setOc(o)} className={cn("h-11 rounded-full px-4 font-mono text-xs uppercase", oc === o ? "bg-primary text-primary-foreground" : "text-muted-foreground")}>{o}</button>)}</div>}
+        <div className="flex gap-1 rounded-full bg-card p-1">
+          {(["Output", "Events"] as const).map((m) => (
+            <button
+              key={m}
+              onClick={() => setMode(m)}
+              className={cn(
+                "h-11 rounded-full px-5 text-sm",
+                mode === m
+                  ? "bg-foreground font-semibold text-background"
+                  : "text-muted-foreground",
+              )}
+            >
+              {m}
+            </button>
+          ))}
+        </div>
+        {mode === "Events" && (
+          <span className="font-mono text-[11px] text-muted-foreground">
+            TASK LIFECYCLE ┬╖ LIVE BACKEND STATE
+          </span>
+        )}
       </div>
       <div className="flex flex-wrap gap-2">
-        {["all", ...s.agents.map((g) => g.id)].map((id) => (
-          <button key={id} onClick={() => setF(id)} className={cn(pill, "capitalize", f === id ? "bg-foreground text-background" : "bg-card-2")}>{id}</button>
+        {["all", ...remoteAgents.map((g) => g.id)].map((id) => (
+          <button
+            key={id}
+            onClick={() => setF(id)}
+            className={cn(
+              pill,
+              "capitalize",
+              f === id ? "bg-foreground text-background" : "bg-card-2",
+            )}
+          >
+            {id}
+          </button>
         ))}
-        {waiting.map((g) => <button key={g.id} onClick={() => ask(g.id)} className={cn(pill, "ml-auto border border-primary text-primary")}>{g.name} awaiting input →</button>)}
+        <span className="ml-auto self-center font-mono text-[11px] text-muted-foreground">
+          {remoteTasks.length} tasks ┬╖ {t3Runs.length} T3 runs ┬╖ {auditEvents.length} persisted
+          events
+        </span>
       </div>
-      {mode === "Output" ? <Terminal logs={lines} live={!s.paused} className="mt-4 min-h-96 flex-1" /> : (
+      {mode === "Output" ? (
+        <Terminal logs={lines} live={!s.paused} className="mt-4 min-h-96 flex-1" />
+      ) : (
         <div className="mt-4 min-h-96 flex-1 overflow-y-auto">
-          <div className="mb-2 font-mono text-[11px] text-muted-foreground">PAUSE · RESUME · STOP EVENTS — saved on this device · {events.length} shown</div>
-          {events.length === 0 ? <div className="grid h-60 place-items-center text-sm text-muted-foreground">No events match these filters yet. Pause, resume or stop an agent to record one.</div> : (
+          <div className="mb-2 font-mono text-[11px] text-muted-foreground">
+            REAL TASK EVENTS ┬╖ {events.length} shown
+          </div>
+          {events.length === 0 ? (
+            <div className="grid h-60 place-items-center text-sm text-muted-foreground">
+              No backend task events are available for this filter.
+            </div>
+          ) : (
             <table className="w-full font-mono text-xs">
-              <tbody>{events.map((e, i) => (
-                <tr key={i} className="border-b border-border">
-                  <td className="py-3 pr-3 text-muted-foreground">{new Date(e.at).toLocaleString([], { month: "short", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit" })}</td>
-                  <td className="pr-3 font-sans text-sm font-semibold">{e.g.name}</td>
-                  <td className="pr-3 uppercase text-primary">{e.action}</td>
-                  <td className={cn("pr-3", e.ok ? "text-success" : "text-muted-foreground")}>{e.ok ? "OK" : "SKIPPED"}</td>
-                  <td className="text-muted-foreground">{e.outcome}</td>
-                </tr>))}</tbody>
-            </table>)}
-        </div>)}
+              <tbody>
+                {events.map((e, i) => (
+                  <tr key={i} className="border-b border-border">
+                    <td className="py-3 pr-3 text-muted-foreground">
+                      {new Date(e.t).toLocaleString([], {
+                        month: "short",
+                        day: "2-digit",
+                        hour: "2-digit",
+                        minute: "2-digit",
+                        second: "2-digit",
+                      })}
+                    </td>
+                    <td className="pr-3 font-sans text-sm font-semibold">{e.agent}</td>
+                    <td className="pr-3 uppercase text-primary">{e.status}</td>
+                    <td className="text-muted-foreground">{e.text}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+          <div className="mt-6 border-t border-border pt-4">
+            <div className="mb-2 font-mono text-[11px] text-muted-foreground">
+              PERSISTED WINDOWS-HOST EVENTS ┬╖ {auditEvents.length} shown
+            </div>
+            {auditMessage && (
+              <div className="mb-3 border border-border bg-background p-3 text-sm text-muted-foreground">
+                {auditMessage}
+              </div>
+            )}
+            {auditEvents.length > 0 && (
+              <table className="w-full font-mono text-xs">
+                <tbody>
+                  {auditEvents.map((event) => (
+                    <tr key={event.id} className="border-b border-border">
+                      <td className="py-3 pr-3 text-muted-foreground">
+                        {new Date(event.created_at).toLocaleString([], {
+                          month: "short",
+                          day: "2-digit",
+                          hour: "2-digit",
+                          minute: "2-digit",
+                          second: "2-digit",
+                        })}
+                      </td>
+                      <td className="pr-3 font-sans font-semibold">{event.type}</td>
+                      <td className="pr-3 text-muted-foreground">{event.task_id}</td>
+                      <td className="text-muted-foreground">
+                        {String(
+                          event.payload?.["text"] ??
+                            event.payload?.["error"] ??
+                            event.payload?.["result"] ??
+                            "event recorded",
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+          </div>
+        </div>
+      )}
     </section>
   );
 }
 
-function Constellation({ s, d, ask, stop }: { s: State; d: D; ask: (id: string) => void; stop: (id: string) => void }) {
+type WorkProject = { id: string; name: string; root: string; active: number; created_at: string };
+type WorkEntry = {
+  id: string;
+  project_id: string;
+  note: string;
+  started_at: string;
+  ended_at: string | null;
+  minutes: number | null;
+};
+
+function WorkView() {
+  const [projects, setProjects] = useState<WorkProject[]>([]);
+  const [entries, setEntries] = useState<WorkEntry[]>([]);
+  const [name, setName] = useState("");
+  const [root, setRoot] = useState("");
+  const [note, setNote] = useState("");
+  const [selected, setSelected] = useState<string>("");
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  const load = useCallback(async () => {
+    try {
+      const [p, e] = await Promise.all([
+        fetch(`${API}/api/work/projects`),
+        fetch(`${API}/api/work/entries`),
+      ]);
+      const pd = await p.json();
+      const ed = await e.json();
+      if (!p.ok || !e.ok) throw new Error(pd?.detail || ed?.detail || "Work data is unavailable");
+      const next = Array.isArray(pd?.projects) ? pd.projects : [];
+      setProjects(next);
+      setEntries(Array.isArray(ed?.entries) ? ed.entries : []);
+      if (!selected && next[0]) setSelected(next[0].id);
+      setError(null);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Work data is unavailable");
+    }
+  }, [selected]);
+  useEffect(() => {
+    void load();
+    const timer = setInterval(() => void load(), 5000);
+    return () => clearInterval(timer);
+  }, [load]);
+
+  const create = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!name.trim()) return;
+    setBusy(true);
+    try {
+      const r = await fetch(`${API}/api/work/projects`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name, root }),
+      });
+      const d = await r.json();
+      if (!r.ok) throw new Error(d?.detail || "Could not create project");
+      setName("");
+      setRoot("");
+      setSelected(d.id);
+      await load();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Could not create project");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const active = entries.find((entry) => !entry.ended_at) ?? null;
+  const timerProject = projects.find((project) => project.id === selected) ?? projects[0] ?? null;
+  const toggleTimer = async () => {
+    setBusy(true);
+    try {
+      const r = active
+        ? await fetch(`${API}/api/work/entries/${active.id}/stop`, { method: "POST" })
+        : timerProject
+          ? await fetch(`${API}/api/work/projects/${timerProject.id}/timer`, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ note }),
+            })
+          : null;
+      if (!r) throw new Error("Create a project before starting a timer");
+      const d = await r.json();
+      if (!r.ok) throw new Error(d?.detail || "Timer action failed");
+      setNote("");
+      await load();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Timer action failed");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <section className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto">
+      {error && (
+        <div className="border border-destructive/50 bg-destructive/10 p-3 text-sm text-destructive">
+          {error}
+        </div>
+      )}
+      <WorkTasks />
+      <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(20rem,28rem)]">
+        <div className="border border-border bg-card p-5">
+          <div className="mb-4 flex items-center justify-between">
+            <div>
+              <div className="font-mono text-[11px] tracking-widest text-muted-foreground">
+                PROJECTS
+              </div>
+              <div className="mt-1 text-sm text-muted-foreground">
+                Persistent projects stored on this Windows host.
+              </div>
+            </div>
+            <span className="font-mono text-xs text-muted-foreground">{projects.length} real</span>
+          </div>
+          <div className="space-y-2">
+            {projects.map((project) => (
+              <button
+                key={project.id}
+                onClick={() => setSelected(project.id)}
+                className={cn(
+                  "flex w-full items-start justify-between border p-3 text-left",
+                  selected === project.id
+                    ? "border-primary bg-primary/10"
+                    : "border-border bg-background",
+                )}
+              >
+                <span>
+                  <span className="block font-semibold">{project.name}</span>
+                  <span className="mt-1 block truncate font-mono text-[11px] text-muted-foreground">
+                    {project.root || "No root folder recorded"}
+                  </span>
+                </span>
+                <span className="font-mono text-[10px] text-muted-foreground">
+                  {project.active ? "ACTIVE" : "INACTIVE"}
+                </span>
+              </button>
+            ))}
+            {!projects.length && (
+              <div className="border border-dashed border-border p-8 text-center text-sm text-muted-foreground">
+                No projects have been recorded yet.
+              </div>
+            )}
+          </div>
+        </div>
+        <form onSubmit={create} className="border border-border bg-card p-5">
+          <div className="font-mono text-[11px] tracking-widest text-muted-foreground">
+            ADD PROJECT
+          </div>
+          <div className="mt-4 space-y-3">
+            <input
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              placeholder="Project name"
+              className="h-11 w-full border border-border bg-background px-3 text-sm outline-none focus:border-primary"
+            />
+            <input
+              value={root}
+              onChange={(e) => setRoot(e.target.value)}
+              placeholder="Windows root path (optional)"
+              className="h-11 w-full border border-border bg-background px-3 font-mono text-xs outline-none focus:border-primary"
+            />
+            <button
+              disabled={busy || !name.trim()}
+              className={cn(pill, "w-full bg-primary text-primary-foreground")}
+            >
+              Create project
+            </button>
+          </div>
+        </form>
+      </div>
+      <div className="border border-border bg-card p-5">
+        <div className="flex flex-wrap items-center gap-3">
+          <div>
+            <div className="font-mono text-[11px] tracking-widest text-muted-foreground">
+              WORK TIMER
+            </div>
+            <div className="mt-1 text-sm text-muted-foreground">
+              {active
+                ? `Running on ${projects.find((p) => p.id === active.project_id)?.name ?? active.project_id}`
+                : "No timer is running."}
+            </div>
+          </div>
+          <select
+            value={selected}
+            onChange={(e) => setSelected(e.target.value)}
+            className="ml-auto h-11 min-w-48 border border-border bg-background px-3 text-sm"
+            disabled={!!active}
+          >
+            <option value="">Select project</option>
+            {projects.map((project) => (
+              <option key={project.id} value={project.id}>
+                {project.name}
+              </option>
+            ))}
+          </select>
+          <input
+            value={note}
+            onChange={(e) => setNote(e.target.value)}
+            placeholder="What are you working on?"
+            className="h-11 min-w-56 flex-1 border border-border bg-background px-3 text-sm"
+            disabled={!!active}
+          />
+          <button
+            onClick={() => void toggleTimer()}
+            disabled={busy || (!active && !timerProject)}
+            className={cn(
+              pill,
+              active
+                ? "bg-destructive text-destructive-foreground"
+                : "bg-primary text-primary-foreground",
+            )}
+          >
+            {active ? "Stop timer" : "Start timer"}
+          </button>
+        </div>
+      </div>
+      <div className="border border-border bg-card p-5">
+        <div className="mb-3 font-mono text-[11px] tracking-widest text-muted-foreground">
+          RECENT TIME ENTRIES
+        </div>
+        <div className="space-y-2">
+          {entries.slice(0, 20).map((entry) => (
+            <div
+              key={entry.id}
+              className="flex flex-wrap items-center gap-3 border-b border-border py-2 text-sm"
+            >
+              <span className="font-semibold">
+                {projects.find((p) => p.id === entry.project_id)?.name ?? entry.project_id}
+              </span>
+              <span className="text-muted-foreground">{entry.note || "Unlabelled session"}</span>
+              <span className="ml-auto font-mono text-xs text-muted-foreground">
+                {entry.minutes != null ? `${entry.minutes} min` : "running"}
+              </span>
+            </div>
+          ))}
+          {!entries.length && (
+            <div className="text-sm text-muted-foreground">No work entries recorded yet.</div>
+          )}
+        </div>
+      </div>
+    </section>
+  );
+}
+
+type ReviewTask = {
+  id: string;
+  prompt: string;
+  agent_id: string;
+  status: string;
+  reason?: string | null;
+  plan?: string[];
+  tool_proposal?: {
+    tool?: string;
+    arguments?: Record<string, unknown>;
+    explanation?: string;
+  } | null;
+  created_at: string;
+};
+
+function ReviewView() {
+  const [tasks, setTasks] = useState<ReviewTask[]>([]);
+  const [agents, setAgents] = useState<{ id: string; name: string }[]>([]);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const load = useCallback(async () => {
+    try {
+      const [tasksResponse, agentsResponse] = await Promise.all([
+        fetch(`${API}/api/tasks`),
+        fetch(`${API}/api/agents`),
+      ]);
+      const taskData = await tasksResponse.json();
+      const agentData = await agentsResponse.json();
+      if (!tasksResponse.ok) throw new Error(taskData?.detail || "Could not load review tasks");
+      setTasks(
+        (Array.isArray(taskData) ? taskData : []).filter(
+          (task: ReviewTask) => task.status === "awaiting_approval",
+        ),
+      );
+      setAgents(Array.isArray(agentData) ? agentData : []);
+      setError(null);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Could not load review tasks");
+    }
+  }, []);
+  useEffect(() => {
+    void load();
+    const timer = setInterval(() => void load(), 1500);
+    return () => clearInterval(timer);
+  }, [load]);
+  const decide = async (task: ReviewTask, approved: boolean) => {
+    setBusy(task.id);
+    try {
+      const response = await fetch(`${API}/api/tasks/${task.id}/approval`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ approved }),
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data?.detail || "Approval decision failed");
+      await load();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Approval decision failed");
+    } finally {
+      setBusy(null);
+    }
+  };
+  return (
+    <section className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto">
+      {error && (
+        <div className="border border-destructive/50 bg-destructive/10 p-3 text-sm text-destructive">
+          {error}
+        </div>
+      )}
+      <div className="border border-border bg-card p-5">
+        <div className="flex items-center justify-between">
+          <div>
+            <div className="font-mono text-[11px] tracking-widest text-muted-foreground">
+              PENDING REVIEW
+            </div>
+            <div className="mt-1 text-sm text-muted-foreground">
+              Only live backend actions that require explicit approval appear here.
+            </div>
+          </div>
+          <span className="font-mono text-xs text-muted-foreground">{tasks.length} pending</span>
+        </div>
+      </div>
+      {!tasks.length ? (
+        <div className="grid min-h-64 place-items-center border border-dashed border-border p-8 text-center text-sm text-muted-foreground">
+          No actions are waiting for approval.
+        </div>
+      ) : (
+        <div className="space-y-3">
+          {tasks.map((task) => {
+            const proposal = task.tool_proposal;
+            const agent = agents.find((item) => item.id === task.agent_id);
+            return (
+              <article key={task.id} className="border border-primary/50 bg-card p-5">
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div>
+                    <div className="font-mono text-[11px] uppercase tracking-widest text-primary">
+                      {proposal?.tool ?? "Action"}
+                    </div>
+                    <h2 className="mt-2 text-lg font-semibold">{task.prompt}</h2>
+                    <p className="mt-1 text-sm text-muted-foreground">
+                      {agent?.name ?? task.agent_id} ┬╖{" "}
+                      {task.reason ?? "This action changes the local system."}
+                    </p>
+                  </div>
+                  <time className="font-mono text-[11px] text-muted-foreground">
+                    {new Date(task.created_at).toLocaleString()}
+                  </time>
+                </div>
+                {proposal?.explanation && (
+                  <p className="mt-4 text-sm text-muted-foreground">{proposal.explanation}</p>
+                )}
+                {proposal?.arguments && (
+                  <div className="mt-4 space-y-1 border border-border bg-background p-3 font-mono text-xs">
+                    {Object.entries(proposal.arguments).map(([key, value]) => (
+                      <div key={key}>
+                        <span className="text-muted-foreground">{key}:</span>{" "}
+                        {typeof value === "string" ? value : JSON.stringify(value)}
+                      </div>
+                    ))}
+                  </div>
+                )}
+                {task.plan?.length ? (
+                  <ol className="mt-4 list-decimal space-y-1 pl-5 text-sm text-muted-foreground">
+                    {task.plan.map((step) => (
+                      <li key={step}>{step}</li>
+                    ))}
+                  </ol>
+                ) : null}
+                <div className="mt-5 flex flex-wrap gap-2">
+                  <button
+                    disabled={busy === task.id}
+                    onClick={() => void decide(task, false)}
+                    className={cn(pill, "border border-border bg-background")}
+                  >
+                    Reject
+                  </button>
+                  <button
+                    disabled={busy === task.id}
+                    onClick={() => void decide(task, true)}
+                    className={cn(pill, "bg-primary text-primary-foreground")}
+                  >
+                    {busy === task.id ? "WorkingΓÇª" : "Approve action"}
+                  </button>
+                </div>
+              </article>
+            );
+          })}
+        </div>
+      )}
+    </section>
+  );
+}
+
+function Constellation({
+  s,
+  d,
+  ask,
+  stop,
+}: {
+  s: State;
+  d: D;
+  ask: (id: string) => void;
+  stop: (id: string) => void;
+}) {
   const [open, setOpen] = useState<string | null>(null);
-  const W = 1000, H = 520, cx = W / 2, cy = H / 2;
+  const W = 1000,
+    H = 520,
+    cx = W / 2,
+    cy = H / 2;
   const nodes = s.agents.map((g, i) => {
     const a = -Math.PI / 2 + (i / s.agents.length) * Math.PI * 2;
     return { g, x: cx + Math.cos(a) * 330, y: cy + Math.sin(a) * 190 };
@@ -398,97 +2151,317 @@ function Constellation({ s, d, ask, stop }: { s: State; d: D; ask: (id: string) 
   const g = s.agents.find((x) => x.id === open);
   return (
     <section className="dotgrid relative min-h-[28rem] flex-1 overflow-hidden border border-border bg-card/40">
-      <div className="absolute left-5 top-4 font-mono text-[11px] tracking-widest text-muted-foreground">CONSTELLATION · {s.agents.length} SUB-AGENTS · TAP A NODE</div>
+      <div className="absolute left-5 top-4 font-mono text-[11px] tracking-widest text-muted-foreground">
+        CONSTELLATION ┬╖ {s.agents.length} SUB-AGENTS ┬╖ TAP A NODE
+      </div>
       <div className="absolute right-5 top-4 flex gap-4 font-mono text-[11px] text-muted-foreground">
-        <span><span className="text-cyan">━</span> dispatch</span><span><span className="text-primary">━</span> report</span></div>
+        <span>
+          <span className="text-cyan">Γöü</span> dispatch
+        </span>
+        <span>
+          <span className="text-primary">Γöü</span> report
+        </span>
+      </div>
       <svg viewBox={`0 0 ${W} ${H}`} className="h-full w-full">
         {nodes.map(({ g, x, y }) => {
           const live = isLive(g, s);
           const path = `M${cx},${cy} L${x},${y}`;
           return (
             <g key={g.id}>
-              <path d={path} stroke={live ? "var(--cyan)" : "var(--border)"} strokeWidth="2" strokeDasharray="2 6" fill="none" opacity={live ? 0.9 : 0.6} />
-              {live && <>
-                <circle r="5" fill="var(--cyan)"><animateMotion dur="2.4s" repeatCount="indefinite" path={path} /></circle>
-                <circle r="4" fill="var(--primary)"><animateMotion dur="3.1s" repeatCount="indefinite" path={`M${x},${y} L${cx},${cy}`} /></circle>
-              </>}
-              {g.prompt && <circle cx={x} cy={y} r="52" fill="none" stroke="var(--primary)" strokeWidth="2"><animate attributeName="r" values="44;60;44" dur="1.6s" repeatCount="indefinite" /><animate attributeName="opacity" values="1;0;1" dur="1.6s" repeatCount="indefinite" /></circle>}
+              <path
+                d={path}
+                stroke={live ? "var(--cyan)" : "var(--border)"}
+                strokeWidth="2"
+                strokeDasharray="2 6"
+                fill="none"
+                opacity={live ? 0.9 : 0.6}
+              />
+              {live && (
+                <>
+                  <circle r="5" fill="var(--cyan)">
+                    <animateMotion dur="2.4s" repeatCount="indefinite" path={path} />
+                  </circle>
+                  <circle r="4" fill="var(--primary)">
+                    <animateMotion
+                      dur="3.1s"
+                      repeatCount="indefinite"
+                      path={`M${x},${y} L${cx},${cy}`}
+                    />
+                  </circle>
+                </>
+              )}
+              {g.prompt && (
+                <circle cx={x} cy={y} r="52" fill="none" stroke="var(--primary)" strokeWidth="2">
+                  <animate
+                    attributeName="r"
+                    values="44;60;44"
+                    dur="1.6s"
+                    repeatCount="indefinite"
+                  />
+                  <animate
+                    attributeName="opacity"
+                    values="1;0;1"
+                    dur="1.6s"
+                    repeatCount="indefinite"
+                  />
+                </circle>
+              )}
               <g onClick={() => setOpen(g.id)} className="cursor-pointer">
-                <circle cx={x} cy={y} r="42" fill="var(--card)" stroke={open === g.id ? "var(--primary)" : "var(--border)"} strokeWidth="3" />
-                <clipPath id={`cp-${g.id}`}><circle cx={x} cy={y} r="34" /></clipPath>
-                <image href={g.avatar} x={x - 34} y={y - 34} width="68" height="68" clipPath={`url(#cp-${g.id})`} preserveAspectRatio="xMidYMid slice" />
-                <text x={x} y={y + 64} textAnchor="middle" fill="var(--foreground)" fontSize="16" fontWeight="600">{g.name}</text>
-                <text x={x} y={y + 82} textAnchor="middle" fill="var(--muted-foreground)" fontSize="11" fontFamily="JetBrains Mono">{g.status === "EXEC" ? `EXEC // ${g.tool}` : g.status}</text>
+                <circle
+                  cx={x}
+                  cy={y}
+                  r="42"
+                  fill="var(--card)"
+                  stroke={open === g.id ? "var(--primary)" : "var(--border)"}
+                  strokeWidth="3"
+                />
+                <clipPath id={`cp-${g.id}`}>
+                  <circle cx={x} cy={y} r="34" />
+                </clipPath>
+                <image
+                  href={g.avatar}
+                  x={x - 34}
+                  y={y - 34}
+                  width="68"
+                  height="68"
+                  clipPath={`url(#cp-${g.id})`}
+                  preserveAspectRatio="xMidYMid slice"
+                />
+                <text
+                  x={x}
+                  y={y + 64}
+                  textAnchor="middle"
+                  fill="var(--foreground)"
+                  fontSize="16"
+                  fontWeight="600"
+                >
+                  {g.name}
+                </text>
+                <text
+                  x={x}
+                  y={y + 82}
+                  textAnchor="middle"
+                  fill="var(--muted-foreground)"
+                  fontSize="11"
+                  fontFamily="JetBrains Mono"
+                >
+                  {g.status === "EXEC" ? `EXEC // ${g.tool}` : g.status}
+                </text>
               </g>
             </g>
           );
         })}
-        <circle cx={cx} cy={cy} r="58" fill="none" stroke="var(--primary)" strokeDasharray="2 5" strokeWidth="2" />
+        <circle
+          cx={cx}
+          cy={cy}
+          r="58"
+          fill="none"
+          stroke="var(--primary)"
+          strokeDasharray="2 5"
+          strokeWidth="2"
+        />
         <circle cx={cx} cy={cy} r="44" fill="var(--primary)" />
-        <text x={cx} y={cy + 6} textAnchor="middle" fill="var(--primary-foreground)" fontSize="18" fontWeight="700">◐ Hive</text>
-        <text x={cx} y={cy + 82} textAnchor="middle" fill="var(--muted-foreground)" fontSize="11" fontFamily="JetBrains Mono">COORDINATOR</text>
+        <text
+          x={cx}
+          y={cy + 6}
+          textAnchor="middle"
+          fill="var(--primary-foreground)"
+          fontSize="18"
+          fontWeight="700"
+        >
+          ΓùÉ Hive
+        </text>
+        <text
+          x={cx}
+          y={cy + 82}
+          textAnchor="middle"
+          fill="var(--muted-foreground)"
+          fontSize="11"
+          fontFamily="JetBrains Mono"
+        >
+          COORDINATOR
+        </text>
       </svg>
       <Sheet open={!!g} onOpenChange={(o) => !o && setOpen(null)}>
         <SheetContent className="flex w-full flex-col border-border bg-background sm:max-w-md">
-          {g && <>
-            <SheetHeader><SheetTitle className="flex items-center gap-3"><img src={g.avatar} alt="" className="h-10 w-10 rounded-full object-cover" />{g.name} <StatusBadge g={g} /></SheetTitle>
-              <SheetDescription className="font-mono text-xs">hive → {g.id} · {g.task}</SheetDescription></SheetHeader>
-            <Terminal logs={g.logs} live={isLive(g, s)} className="min-h-0 flex-1 rounded-2xl bg-card p-3" />
-            <div className="grid grid-cols-3 gap-2">
-              <button onClick={() => d({ type: "toggle", id: g.id, at: Date.now() })} disabled={g.status === "IDLE"} className={cn(pill, "h-12 bg-card-2 px-2")}>{g.status === "PAUSED" ? "Resume" : "Pause"}</button>
-              <button onClick={() => stop(g.id)} disabled={g.status === "IDLE"} className={cn(pill, "h-12 bg-card-2 px-2 text-destructive")}>■ Stop</button>
-              <button onClick={() => ask(g.id)} className={cn(pill, "h-12 px-2", g.prompt ? "bg-primary text-primary-foreground" : "border border-border")}>Send input</button>
-            </div>
-          </>}
+          {g && (
+            <>
+              <SheetHeader>
+                <SheetTitle className="flex items-center gap-3">
+                  <img src={g.avatar} alt="" className="h-10 w-10 rounded-full object-cover" />
+                  {g.name} <StatusBadge g={g} />
+                </SheetTitle>
+                <SheetDescription className="font-mono text-xs">
+                  hive ΓåÆ {g.id} ┬╖ {g.task}
+                </SheetDescription>
+              </SheetHeader>
+              <Terminal
+                logs={g.logs}
+                live={isLive(g, s)}
+                className="min-h-0 flex-1 rounded-2xl bg-card p-3"
+              />
+              <div className="grid grid-cols-3 gap-2">
+                <button
+                  onClick={() => d({ type: "toggle", id: g.id, at: Date.now() })}
+                  disabled={g.status === "IDLE"}
+                  className={cn(pill, "h-12 bg-card-2 px-2")}
+                >
+                  {g.status === "PAUSED" ? "Resume" : "Pause"}
+                </button>
+                <button
+                  onClick={() => stop(g.id)}
+                  disabled={g.status === "IDLE"}
+                  className={cn(pill, "h-12 bg-card-2 px-2 text-destructive")}
+                >
+                  Γûá Stop
+                </button>
+                <button
+                  onClick={() => ask(g.id)}
+                  className={cn(
+                    pill,
+                    "h-12 px-2",
+                    g.prompt ? "bg-primary text-primary-foreground" : "border border-border",
+                  )}
+                >
+                  Send input
+                </button>
+              </div>
+            </>
+          )}
         </SheetContent>
       </Sheet>
     </section>
   );
 }
 
-function DispatchDialog({ open, onOpenChange, agents, def, go }: { open: boolean; onOpenChange: (o: boolean) => void; agents: Agent[]; def: string; go: (id: string, task: string) => void }) {
+function DispatchDialog({
+  open,
+  onOpenChange,
+  agents,
+  def,
+  go,
+}: {
+  open: boolean;
+  onOpenChange: (o: boolean) => void;
+  agents: BackendAgent[];
+  def: string;
+  go: (id: string, task: string) => void | Promise<void>;
+}) {
   const [id, setId] = useState(def);
   const [task, setTask] = useState("");
-  useEffect(() => { if (open) { setId(def); setTask(""); } }, [open, def]);
-  const busy = agents.find((g) => g.id === id)?.status !== "IDLE";
+  useEffect(() => {
+    if (open) {
+      setId(def);
+      setTask("");
+    }
+  }, [open, def]);
+  const busy = agents.find((g) => g.id === id)?.state === "running";
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="rounded-none border-border bg-card">
-        <DialogHeader><DialogTitle>Dispatch task</DialogTitle><DialogDescription>Pick an agent and describe the job.</DialogDescription></DialogHeader>
+        <DialogHeader>
+          <DialogTitle>Dispatch task</DialogTitle>
+          <DialogDescription>Pick an agent and describe the job.</DialogDescription>
+        </DialogHeader>
         <div className="grid grid-cols-3 gap-2">
           {agents.map((g) => (
-            <button key={g.id} onClick={() => setId(g.id)} className={cn("flex flex-col items-center gap-1 rounded-2xl p-3", id === g.id ? "bg-primary text-primary-foreground" : "bg-card-2")}>
-              <img src={g.avatar} alt="" className="h-10 w-10 rounded-full object-cover" /><span className="text-sm font-semibold">{g.name}</span>
-              <span className="font-mono text-[10px] opacity-70">{g.status}</span>
+            <button
+              key={g.id}
+              onClick={() => setId(g.id)}
+              className={cn(
+                "flex flex-col items-center gap-1 rounded-2xl p-3",
+                id === g.id ? "bg-primary text-primary-foreground" : "bg-card-2",
+              )}
+            >
+              <span className="grid h-10 w-10 place-items-center rounded-full border border-current font-mono text-xs">
+                {g.name.slice(0, 2).toUpperCase()}
+              </span>
+              <span className="text-sm font-semibold">{g.name}</span>
+              <span className="font-mono text-[10px] opacity-70">{g.state}</span>
             </button>
           ))}
         </div>
-        <textarea autoFocus value={task} onChange={(e) => setTask(e.target.value)} placeholder="e.g. Rebuild the web container and run e2e tests"
-          className="min-h-24 rounded-2xl border border-border bg-background p-3 font-mono text-sm outline-none focus:border-primary" />
-        {busy && <p className="text-xs text-primary">This agent is busy — dispatching will replace its current task.</p>}
-        <button disabled={!task.trim()} onClick={() => { go(id, task.trim()); onOpenChange(false); }} className={cn(pill, "h-12 bg-primary text-primary-foreground")}>Dispatch</button>
+        <textarea
+          autoFocus
+          value={task}
+          onChange={(e) => setTask(e.target.value)}
+          placeholder="e.g. Rebuild the web container and run e2e tests"
+          className="min-h-24 rounded-2xl border border-border bg-background p-3 font-mono text-sm outline-none focus:border-primary"
+        />
+        {busy && (
+          <p className="text-xs text-primary">
+            This agent is busy ΓÇö dispatching will replace its current task.
+          </p>
+        )}
+        <button
+          disabled={!task.trim()}
+          onClick={() => {
+            go(id, task.trim());
+            onOpenChange(false);
+          }}
+          className={cn(pill, "h-12 bg-primary text-primary-foreground")}
+        >
+          Dispatch
+        </button>
       </DialogContent>
     </Dialog>
   );
 }
 
-function InputDialog({ agent, close, send }: { agent: Agent | null; close: () => void; send: (id: string, t: string) => void }) {
+function InputDialog({
+  agent,
+  close,
+  send,
+}: {
+  agent: Agent | null;
+  close: () => void;
+  send: (id: string, t: string) => void;
+}) {
   const [text, setText] = useState("");
   useEffect(() => setText(""), [agent?.id]);
   return (
     <Dialog open={!!agent} onOpenChange={(o) => !o && close()}>
       <DialogContent className="rounded-none border-border bg-card">
-        <DialogHeader><DialogTitle>Send input to {agent?.name}</DialogTitle>
-          <DialogDescription className="font-mono text-xs">{agent?.prompt ?? "Agent isn't asking for anything — your message is added to its context."}</DialogDescription></DialogHeader>
+        <DialogHeader>
+          <DialogTitle>Send input to {agent?.name}</DialogTitle>
+          <DialogDescription className="font-mono text-xs">
+            {agent?.prompt ??
+              "Agent isn't asking for anything ΓÇö your message is added to its context."}
+          </DialogDescription>
+        </DialogHeader>
         {agent?.prompt?.includes("yes / no") && (
           <div className="grid grid-cols-2 gap-2">
-            <button onClick={() => send(agent.id, "yes")} className={cn(pill, "h-12 bg-primary text-primary-foreground")}>Yes</button>
-            <button onClick={() => send(agent.id, "no")} className={cn(pill, "h-12 bg-card-2")}>No</button>
+            <button
+              onClick={() => send(agent.id, "yes")}
+              className={cn(pill, "h-12 bg-primary text-primary-foreground")}
+            >
+              Yes
+            </button>
+            <button onClick={() => send(agent.id, "no")} className={cn(pill, "h-12 bg-card-2")}>
+              No
+            </button>
           </div>
         )}
-        <form onSubmit={(e) => { e.preventDefault(); if (agent && text.trim()) send(agent.id, text.trim()); }} className="flex gap-2">
-          <input autoFocus value={text} onChange={(e) => setText(e.target.value)} placeholder="Type a reply…" className="h-12 flex-1 rounded-full border border-border bg-background px-4 font-mono text-sm outline-none focus:border-primary" />
-          <button disabled={!text.trim()} className={cn(pill, "h-12 bg-foreground text-background")}>Send</button>
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (agent && text.trim()) send(agent.id, text.trim());
+          }}
+          className="flex gap-2"
+        >
+          <input
+            autoFocus
+            value={text}
+            onChange={(e) => setText(e.target.value)}
+            placeholder="Type a replyΓÇª"
+            className="h-12 flex-1 rounded-full border border-border bg-background px-4 font-mono text-sm outline-none focus:border-primary"
+          />
+          <button
+            disabled={!text.trim()}
+            className={cn(pill, "h-12 bg-foreground text-background")}
+          >
+            Send
+          </button>
         </form>
       </DialogContent>
     </Dialog>
@@ -499,44 +2472,159 @@ function RestartHistory({ c }: { c: Container }) {
   const pending = c.pendingSince !== null || c.state === "restarting" || c.health === "starting";
   return (
     <ol className="h-64 space-y-2 overflow-y-auto">
-      {pending && <li className="flex items-center gap-3 rounded-2xl border border-primary p-3 font-mono text-xs text-primary"><span className="animate-pulse">●</span>In progress{c.pendingSince ? ` · since ${new Date(c.pendingSince).toLocaleTimeString()}` : ""}</li>}
+      {pending && (
+        <li className="flex items-center gap-3 rounded-2xl border border-primary p-3 font-mono text-xs text-primary">
+          <span className="animate-pulse">ΓùÅ</span>In progress
+          {c.pendingSince ? ` ┬╖ since ${new Date(c.pendingSince).toLocaleTimeString()}` : ""}
+        </li>
+      )}
       {c.restartLog.map((e, i) => (
-        <li key={i} className="flex items-center gap-3 rounded-2xl bg-background p-3 font-mono text-xs">
-          <span className={cn("rounded-full border px-2 py-0.5 text-[10px]", e.ok ? "border-success text-success" : "border-destructive text-destructive")}>{e.ok ? "SUCCESS" : "FAILED"}</span>
+        <li
+          key={i}
+          className="flex items-center gap-3 rounded-2xl bg-background p-3 font-mono text-xs"
+        >
+          <span
+            className={cn(
+              "rounded-full border px-2 py-0.5 text-[10px]",
+              e.ok ? "border-success text-success" : "border-destructive text-destructive",
+            )}
+          >
+            {e.ok ? "SUCCESS" : "FAILED"}
+          </span>
           <span className="text-muted-foreground">{e.detail}</span>
-          <time className="ml-auto text-muted-foreground">{new Date(e.at).toLocaleString([], { month: "short", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit" })}</time>
+          <time className="ml-auto text-muted-foreground">
+            {new Date(e.at).toLocaleString([], {
+              month: "short",
+              day: "2-digit",
+              hour: "2-digit",
+              minute: "2-digit",
+              second: "2-digit",
+            })}
+          </time>
         </li>
       ))}
-      {!pending && c.restartLog.length === 0 && <li className="grid h-full place-items-center text-sm text-muted-foreground">No restarts since this session started.</li>}
+      {!pending && c.restartLog.length === 0 && (
+        <li className="grid h-full place-items-center text-sm text-muted-foreground">
+          No restarts since this session started.
+        </li>
+      )}
     </ol>
   );
 }
 
-function ContainerDialog({ c, close, d, tick }: { c: Container | null; close: () => void; d: D; tick: number }) {
+function ContainerDialog({
+  c,
+  close,
+  d,
+  tick,
+}: {
+  c: Container | null;
+  close: () => void;
+  d: D;
+  tick: number;
+}) {
   const [armed, setArmed] = useState(false);
   const [view, setView] = useState<"Logs" | "Restarts">("Logs");
   useEffect(() => setArmed(false), [c?.id]);
   return (
     <Dialog open={!!c} onOpenChange={(o) => !o && close()}>
       <DialogContent className="rounded-none border-border bg-card">
-        {c && <>
-          <DialogHeader><DialogTitle className="flex items-center gap-2">{c.name}
-            <span className={cn("rounded-full border px-2 py-0.5 font-mono text-[11px]", c.state === "running" ? "border-success text-success" : c.state === "restarting" ? "border-primary text-primary" : "border-border text-muted-foreground")}>{c.state}</span></DialogTitle>
-            <div className="flex flex-wrap items-center gap-2"><HealthBadge c={c} />
-              <span className="font-mono text-[11px] text-muted-foreground">↻ {c.restarts} restarts · {c.lastRestart === null ? "never restarted" : `last restart ${Math.max(0, Math.round((tick - c.lastRestart) * 1.3))}s ago`}</span></div>
-            <DialogDescription className="font-mono text-xs">{c.image} · up {Math.floor(c.uptime / 3600)}h {Math.floor((c.uptime % 3600) / 60)}m</DialogDescription></DialogHeader>
-          <div className="grid grid-cols-3 gap-2 font-mono text-sm">
-            <div className="rounded-2xl bg-card-2 p-3"><div className="text-[11px] text-muted-foreground">CPU</div>{c.cpu}%</div>
-            <div className="rounded-2xl bg-card-2 p-3"><div className="text-[11px] text-muted-foreground">MEM</div>{c.mem}M</div>
-            <div className="rounded-2xl bg-card-2 p-3"><div className="text-[11px] text-muted-foreground">PORTS</div>{c.ports.join(", ")}</div>
-          </div>
-          <div className="flex gap-1 rounded-full bg-background p-1">{(["Logs", "Restarts"] as const).map((v) => <button key={v} onClick={() => setView(v)} className={cn("h-11 flex-1 rounded-full text-sm", view === v ? "bg-foreground font-semibold text-background" : "text-muted-foreground")}>{v}{v === "Restarts" ? ` · ${c.restartLog.length}` : ""}</button>)}</div>
-          {view === "Logs" ? <ContainerLog lines={c.logs} /> : <RestartHistory c={c} />}
-          <div className="grid grid-cols-2 gap-2">
-            <button disabled={c.state !== "running" || c.health === "starting"} onClick={() => { if (!armed) return setArmed(true); setArmed(false); d({ type: "containerRestart", id: c.id, at: Date.now() }); toast(`Restarting ${c.name}…`); }} className={cn(pill, "h-12", armed ? "bg-destructive text-destructive-foreground" : "bg-primary text-primary-foreground")}>{c.state === "restarting" || c.health === "starting" ? "Restarting…" : armed ? "Tap again to restart" : "Restart"}</button>
-            <button disabled={c.state === "restarting"} onClick={() => d({ type: "containerToggle", id: c.id })} className={cn(pill, "h-12 bg-card-2")}>{c.state === "stopped" ? "Start" : "Stop"}</button>
-          </div>
-        </>}
+        {c && (
+          <>
+            <DialogHeader>
+              <DialogTitle className="flex items-center gap-2">
+                {c.name}
+                <span
+                  className={cn(
+                    "rounded-full border px-2 py-0.5 font-mono text-[11px]",
+                    c.state === "running"
+                      ? "border-success text-success"
+                      : c.state === "restarting"
+                        ? "border-primary text-primary"
+                        : "border-border text-muted-foreground",
+                  )}
+                >
+                  {c.state}
+                </span>
+              </DialogTitle>
+              <div className="flex flex-wrap items-center gap-2">
+                <HealthBadge c={c} />
+                <span className="font-mono text-[11px] text-muted-foreground">
+                  Γå╗ {c.restarts} restarts ┬╖{" "}
+                  {c.lastRestart === null
+                    ? "never restarted"
+                    : `last restart ${Math.max(0, Math.round((tick - c.lastRestart) * 1.3))}s ago`}
+                </span>
+              </div>
+              <DialogDescription className="font-mono text-xs">
+                {c.image} ┬╖ up {Math.floor(c.uptime / 3600)}h {Math.floor((c.uptime % 3600) / 60)}m
+              </DialogDescription>
+            </DialogHeader>
+            <div className="grid grid-cols-3 gap-2 font-mono text-sm">
+              <div className="rounded-2xl bg-card-2 p-3">
+                <div className="text-[11px] text-muted-foreground">CPU</div>
+                {c.cpu}%
+              </div>
+              <div className="rounded-2xl bg-card-2 p-3">
+                <div className="text-[11px] text-muted-foreground">MEM</div>
+                {c.mem}M
+              </div>
+              <div className="rounded-2xl bg-card-2 p-3">
+                <div className="text-[11px] text-muted-foreground">PORTS</div>
+                {c.ports.join(", ")}
+              </div>
+            </div>
+            <div className="flex gap-1 rounded-full bg-background p-1">
+              {(["Logs", "Restarts"] as const).map((v) => (
+                <button
+                  key={v}
+                  onClick={() => setView(v)}
+                  className={cn(
+                    "h-11 flex-1 rounded-full text-sm",
+                    view === v
+                      ? "bg-foreground font-semibold text-background"
+                      : "text-muted-foreground",
+                  )}
+                >
+                  {v}
+                  {v === "Restarts" ? ` ┬╖ ${c.restartLog.length}` : ""}
+                </button>
+              ))}
+            </div>
+            {view === "Logs" ? <ContainerLog lines={c.logs} /> : <RestartHistory c={c} />}
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                disabled={c.state !== "running" || c.health === "starting"}
+                onClick={() => {
+                  if (!armed) return setArmed(true);
+                  setArmed(false);
+                  d({ type: "containerRestart", id: c.id, at: Date.now() });
+                  toast(`Restarting ${c.name}ΓÇª`);
+                }}
+                className={cn(
+                  pill,
+                  "h-12",
+                  armed
+                    ? "bg-destructive text-destructive-foreground"
+                    : "bg-primary text-primary-foreground",
+                )}
+              >
+                {c.state === "restarting" || c.health === "starting"
+                  ? "RestartingΓÇª"
+                  : armed
+                    ? "Tap again to restart"
+                    : "Restart"}
+              </button>
+              <button
+                disabled={c.state === "restarting"}
+                onClick={() => d({ type: "containerToggle", id: c.id })}
+                className={cn(pill, "h-12 bg-card-2")}
+              >
+                {c.state === "stopped" ? "Start" : "Stop"}
+              </button>
+            </div>
+          </>
+        )}
       </DialogContent>
     </Dialog>
   );

@@ -1,4 +1,4 @@
-# Remote Command Centre access
+﻿# Remote Command Centre access
 
 The dashboard and API now bind to `0.0.0.0` by default. This lets an iPad or another device on the same Wi-Fi use the Windows laptop as the execution host.
 
@@ -7,12 +7,12 @@ The dashboard and API now bind to `0.0.0.0` by default. This lets an iPad or ano
 On the Windows laptop, use two terminals:
 
 ```powershell
-cd C:\projects\chill.ai
+cd C:\projects\hivedeck.ai
 .\run-backend.ps1
 ```
 
 ```powershell
-cd C:\projects\chill.ai\frontend
+cd C:\projects\hivedeck.ai\frontend
 npm run dev
 ```
 

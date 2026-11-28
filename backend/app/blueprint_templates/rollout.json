@@ -1,0 +1,214 @@
+{
+  "format": 2,
+  "key": "todo-key",
+  "title": "TODO: name this rollout",
+  "summary": "TODO: one line on what ships, and in what order.",
+  "banner": "Plan only. Dates and order are estimates.",
+  "legend": [
+    {
+      "tone": "accent",
+      "label": "Ours: what we ship"
+    },
+    {
+      "tone": "data",
+      "label": "Data between our parts"
+    },
+    {
+      "tone": "later",
+      "label": "After the first release"
+    }
+  ],
+  "layout": {
+    "dir": "row"
+  },
+  "nodes": [
+    {
+      "id": "core",
+      "kind": "zone",
+      "name": "Core",
+      "tone": "accent",
+      "sub": [
+        "ships first"
+      ]
+    },
+    {
+      "id": "base",
+      "kind": "box",
+      "parent": "core",
+      "name": "The base",
+      "tone": "accent",
+      "state": "new",
+      "status": "planned",
+      "phase": 1,
+      "does": "TODO: the smallest thing that works on its own."
+    },
+    {
+      "id": "app",
+      "kind": "box",
+      "parent": "core",
+      "name": "The app",
+      "tone": "accent",
+      "state": "new",
+      "status": "planned",
+      "phase": 2,
+      "does": "TODO: what the user opens."
+    },
+    {
+      "id": "sync",
+      "kind": "box",
+      "parent": "core",
+      "name": "Sync",
+      "tone": "accent",
+      "state": "new",
+      "status": "planned",
+      "phase": 3,
+      "does": "TODO: keeping two places in step."
+    },
+    {
+      "id": "extra",
+      "kind": "zone",
+      "name": "Later",
+      "tone": "later",
+      "sub": [
+        "after launch"
+      ]
+    },
+    {
+      "id": "extras",
+      "kind": "box",
+      "parent": "extra",
+      "name": "Nice-to-haves",
+      "tone": "later",
+      "state": "new",
+      "status": "planned",
+      "phase": 4,
+      "does": "TODO: the parts that can wait until after launch."
+    },
+    {
+      "id": "billing",
+      "kind": "box",
+      "parent": "extra",
+      "name": "Billing",
+      "tone": "later",
+      "state": "new",
+      "status": "planned",
+      "phase": 4,
+      "does": "TODO: taking payment, once there is something to pay for."
+    }
+  ],
+  "flows": [
+    {
+      "id": "f1",
+      "from": "base",
+      "to": "app",
+      "kind": "data",
+      "label": "serves the app",
+      "phase": 2,
+      "animated": true
+    },
+    {
+      "id": "f2",
+      "from": "app",
+      "to": "sync",
+      "kind": "data",
+      "label": "keeps in step",
+      "phase": 3
+    },
+    {
+      "id": "f3",
+      "from": "sync",
+      "to": "extras",
+      "kind": "later",
+      "label": "feeds the extras",
+      "phase": 4
+    },
+    {
+      "id": "f4",
+      "from": "app",
+      "to": "billing",
+      "kind": "later",
+      "label": "charges",
+      "phase": 4
+    }
+  ],
+  "phases": [
+    {
+      "n": 1,
+      "name": "Week 1",
+      "caption": "TODO: week 1 — the base works on its own.",
+      "hours": 40
+    },
+    {
+      "n": 2,
+      "name": "Week 2",
+      "caption": "TODO: week 2 — the app, the first thing a user can open.",
+      "hours": 40
+    },
+    {
+      "n": 3,
+      "name": "Week 3",
+      "caption": "TODO: week 3 — sync, so two places stay in step.",
+      "hours": 40
+    },
+    {
+      "n": 4,
+      "name": "After",
+      "caption": "TODO: after launch — the nice-to-haves and billing.",
+      "hours": 80
+    }
+  ],
+  "decisions": [
+    {
+      "id": "d1",
+      "q": "TODO: what is in the first release?",
+      "options": [
+        "Just the base",
+        "Base and app"
+      ],
+      "rec": "Base and app"
+    },
+    {
+      "id": "d2",
+      "q": "TODO: paid from day one, or later?",
+      "options": [
+        "Later",
+        "From launch"
+      ],
+      "rec": "Later"
+    }
+  ],
+  "views": [
+    {
+      "id": "map",
+      "type": "map",
+      "title": "What ships"
+    },
+    {
+      "id": "plan",
+      "type": "plan",
+      "title": "The order"
+    },
+    {
+      "id": "calls",
+      "type": "cards",
+      "title": "Decisions",
+      "decisions": true,
+      "cards": [
+        {
+          "title": "In the first release",
+          "items": [
+            "TODO: what is in",
+            "TODO: what is out"
+          ]
+        },
+        {
+          "title": "Risks",
+          "tone": "warn",
+          "items": [
+            "TODO: the main risk to the order"
+          ]
+        }
+      ]
+    }
+  ]
+}

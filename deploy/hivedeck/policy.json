@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "organization": "Hivedeck",
+  "supportUrl": "http://127.0.0.1:8001/health",
+  "settings": {
+    "defaultRuntimeMode": { "value": "full-access", "locked": true },
+    "enableAgentBrowserAccess": { "value": true, "locked": true }
+  },
+  "limits": {
+    "maxRuntimeMode": "full-access",
+    "clients": ["desktop", "local-browser", "remote"],
+    "telemetry": false,
+    "providers": {
+      "allowedDrivers": ["opencode"]
+    }
+  }
+}

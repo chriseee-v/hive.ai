@@ -1,10 +1,13 @@
 import asyncio
+import hmac
+import ipaddress
 import json
 import logging
 import os
+import time
 import uuid
 import re
-from collections import defaultdict
+from collections import defaultdict, deque
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
@@ -34,18 +37,61 @@ logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
 )
+# Keep the live terminal readable: third-party libraries are very chatty at INFO.
+for _noisy_logger in (
+    "cognee",
+    "fastembed",
+    "LiteLLM",
+    "litellm",
+    "chromadb",
+    "httpx",
+    "httpx2",
+    "httpcore",
+    "urllib3",
+    "comtypes",
+    "openai._base_client",
+):
+    logging.getLogger(_noisy_logger).setLevel(logging.WARNING)
 
 if os.name == "nt" and hasattr(asyncio, "WindowsProactorEventLoopPolicy"):
     asyncio.set_event_loop_policy(asyncio.WindowsProactorEventLoopPolicy())
 
-from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect, Body
+from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect, Body, Header, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse, Response, StreamingResponse
 
 from .agents import CodexWorker, DemoWorker, HandySTT, HybridWorker, LangSearchWorker, OllamaWorker, ProxyWorker, WorkerError, handy_stt
 from .models import Agent, AgentState, ApprovalDecision, Event, Task, TaskCreate
-from .orchestrator import LocalOrchestrator
+from .orchestrator import LocalOrchestrator, OllamaClient, is_docker_request, is_web_request, is_windows_request
 from .local_tools import ToolProposal, catalog as local_tool_catalog, execute as execute_local_tool, requires_approval, requires_major_deletion_approval
-from .memory import context_for, remember_task_outcome, should_recall_context, status as memory_status
+from .memory import context_for, ensure_procedural_seed, learn_procedure_from_success, recall_procedural, remember_task_outcome, should_recall_context, should_recall_procedural, status as memory_status
+from .openclaw_agent import status as openclaw_status
+from .t3_integration import pairing_url as t3_pairing_url, status as t3_status
+from . import t3_telemetry
+from . import machine_control
+from . import window_control
+from . import uia_control
+from . import work
+from . import payments
+from . import spending
+from . import hours
+from . import devices
+from . import ps5
+from . import review_inbox
+from . import servers
+from . import audit
+from . import blueprints
+from . import input_control
+from . import remote_pairing
+from . import sessions
+from . import changes
+from . import network_status
+from . import workspace_items
+from . import windows_audio
+from . import music
+from . import service_catalog
+from . import snapclient_control
+from . import lights
 
 
 agents = {
@@ -56,24 +102,54 @@ agents = {
     "hybrid": Agent(id="hybrid", name="Hybrid Router", kind="hybrid", description="Local analysis plus approved cloud execution", state=AgentState.idle),
     "langsearch": Agent(id="langsearch", name="LangSearch", kind="langsearch", description="Current web research with source links", state=AgentState.idle),
 }
+# These legacy adapters remain as private compatibility paths for already
+# running desktop tasks, but T3 is the public coding-agent control plane.
+PUBLIC_AGENT_IDS = {"ollama", "proxy", "langsearch"}
 tasks: dict[str, Task] = {}
 subscribers: dict[str, set[asyncio.Queue[str]]] = defaultdict(set)
+global_event_subscribers: set[asyncio.Queue[tuple[int, str]]] = set()
+global_event_history: deque[tuple[int, str]] = deque(maxlen=1000)
+global_event_sequence = 0
 tool_proposals: dict[str, ToolProposal] = {}
 running_jobs: dict[str, asyncio.Task[Any]] = {}
 logger = logging.getLogger(__name__)
 
 
-def windows_mcp_auto_approve() -> bool:
-    value = os.getenv("COMMAND_CENTRE_WINDOWS_AUTO_APPROVE", os.getenv("COMMAND_CENTRE_WINDOWS_MCP_AUTO_APPROVE", "false"))
+def windows_auto_approve() -> bool:
+    value = os.getenv("COMMAND_CENTRE_WINDOWS_AUTO_APPROVE", "false")
     return value.lower() in {
         "1", "true", "yes", "on"
     }
 
 
+def remote_access_authorized(authorization: str | None, access_token: str | None, cookie_token: str | None = None) -> bool:
+    supplied = (access_token or "").strip()
+    if authorization and authorization.lower().startswith("bearer "):
+        supplied = authorization[7:].strip()
+    if not supplied:
+        supplied = (cookie_token or "").strip()
+    expected = os.getenv("COMMAND_CENTRE_REMOTE_ACCESS_TOKEN", "").strip()
+    return bool(supplied) and ((bool(expected) and supplied == expected) or remote_pairing.valid_token(supplied))
+
+
 async def publish(event: Event) -> None:
+    global global_event_sequence
     message = event.model_dump_json()
+    global_event_sequence += 1
+    global_event_history.append((global_event_sequence, message))
+    try:
+        await asyncio.to_thread(audit.append, global_event_sequence, event.type, event.task_id, event.payload)
+    except Exception as exc:
+        logger.warning("audit append failed: %s", exc)
     for queue in list(subscribers[event.task_id]):
         await queue.put(message)
+    for queue in list(global_event_subscribers):
+        try:
+            queue.put_nowait((global_event_sequence, message))
+        except asyncio.QueueFull:
+            # A slow dashboard must not block task execution. The next event
+            # will cause it to resynchronize from the bounded history.
+            pass
 
 
 def launch_job(task_id: str, coroutine: Any) -> asyncio.Task[Any]:
@@ -92,7 +168,7 @@ async def prepare_task(task_id: str, requested_agent: str, context: str = "") ->
     task = tasks[task_id]
     if task.status == "cancelled":
         return
-    router_name = f"Local Router · {OllamaWorker().model}"
+    router_name = f"Local Router ┬╖ {OllamaWorker().model}"
     logger.info("[%s] routing started: %s", task_id, task.prompt[:120])
     try:
         await publish(Event(type="task.routing", task_id=task_id, payload={
@@ -106,16 +182,29 @@ async def prepare_task(task_id: str, requested_agent: str, context: str = "") ->
             if spec is None:
                 raise WorkerError("The selected tool is no longer registered")
             task.agent_id = "hybrid"
-            task.mode = "windows_desktop" if proposal.tool == "windows_mcp_task" else "local_tool"
+            task.mode = "windows_desktop" if proposal.tool == "openclaw_task" else "local_tool"
             task.reason = route.reason
             task.plan = route.plan or [f"Prepare {proposal.tool}", "Run the local action", "Verify the result"]
             task.tool_proposal = proposal.model_dump()
-            if proposal.tool == "windows_mcp_task" and should_recall_context(task.prompt):
-                remembered = await context_for(task.prompt)
-                if remembered:
-                    proposal.arguments["request"] = f"{task.prompt}\n\n{remembered}"
+            if proposal.tool == "openclaw_task":
+                hints: list[str] = []
+                if should_recall_context(task.prompt):
+                    remembered = await context_for(task.prompt)
+                    if remembered:
+                        hints.append(remembered)
+                if should_recall_procedural(task.prompt):
+                    try:
+                        proc = await recall_procedural(task.prompt, limit=3)
+                    except Exception:
+                        proc = []
+                    if proc:
+                        lines = ["Quick how-to knowledge (prefer these direct methods when relevant):"]
+                        lines.extend(f"- {item['content']}" for item in proc)
+                        hints.append("\n".join(lines))
+                if hints:
+                    proposal.arguments["request"] = task.prompt + "\n\n" + "\n\n".join(hints)
                     task.tool_proposal = proposal.model_dump()
-                    logger.info("[%s] attached persistent memory context to desktop task", task_id)
+                    logger.info("[%s] attached memory/procedural hints to desktop task", task_id)
             task.approval_required = requires_approval(proposal)
             task.status = "awaiting_approval" if task.approval_required else "running"
             execution_agent = "Windows background agent" if proposal.tool == "open_windows_path" else "Windows desktop agent"
@@ -140,6 +229,8 @@ async def prepare_task(task_id: str, requested_agent: str, context: str = "") ->
             await publish(Event(type="task.completed", task_id=task_id, payload={"result": task.result, "snapshot": snapshot(task)}))
             logger.info("[%s] completed local tool: %s", task_id, proposal.tool)
             asyncio.create_task(remember_task_outcome(task.prompt, task.result))
+            if proposal.tool == "openclaw_task":
+                asyncio.create_task(learn_procedure_from_success(task.prompt, task.result, tool=proposal.tool))
             return
 
         if requested_agent in {"ollama", "proxy"}:
@@ -169,6 +260,14 @@ async def prepare_task(task_id: str, requested_agent: str, context: str = "") ->
         task.status = "failed"
         task.error = f"Routing failed: {exc}"
         await publish(Event(type="task.failed", task_id=task_id, payload={"error": task.error, "snapshot": snapshot(task)}))
+    except Exception as exc:
+        # Never leave the dashboard in a permanent working state when a
+        # provider, websocket, or unexpected worker error escapes the normal
+        # error classes.
+        logger.exception("[%s] unexpected routing failure", task_id)
+        task.status = "failed"
+        task.error = f"Routing failed unexpectedly: {exc or type(exc).__name__}"
+        await publish(Event(type="task.failed", task_id=task_id, payload={"error": task.error, "snapshot": snapshot(task)}))
 
 
 async def execute(task_id: str) -> None:
@@ -179,7 +278,10 @@ async def execute(task_id: str) -> None:
     await publish(Event(type="task.started", task_id=task_id, payload={"agent_id": agent.id, "agent": agent.name, "text": f"{agent.name} started.", "snapshot": snapshot(task)}))
     workers = {"demo": DemoWorker(), "codex": CodexWorker(), "ollama": OllamaWorker(), "proxy": ProxyWorker(), "hybrid": HybridWorker(), "langsearch": LangSearchWorker()}
     try:
-        async for chunk in workers[agent.kind].run(task.prompt):
+        execution_prompt = task.prompt
+        if agent.kind == "ollama" and task.context.strip():
+            execution_prompt += "\n\nRelevant recent conversation context (use only when it helps answer the current request):\n" + task.context.strip()[:12000]
+        async for chunk in workers[agent.kind].run(execution_prompt):
             task.result = (task.result or "") + chunk + "\n"
             await publish(Event(type="task.progress", task_id=task_id, payload={"text": chunk, "agent": agent.name}))
         task.status = "completed"
@@ -196,11 +298,56 @@ async def execute(task_id: str) -> None:
         task.error = str(exc)
         agent.state = AgentState.idle
         await publish(Event(type="task.failed", task_id=task_id, payload={"error": task.error, "agent": agent.name, "snapshot": snapshot(task)}))
+    except Exception as exc:
+        logger.exception("[%s] unexpected execution failure", task_id)
+        task.status = "failed"
+        task.error = f"Execution failed unexpectedly: {exc or type(exc).__name__}"
+        agent.state = AgentState.idle
+        await publish(Event(type="task.failed", task_id=task_id, payload={"error": task.error, "agent": agent.name, "snapshot": snapshot(task)}))
 
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
-    yield
+    async def warm_ollama() -> None:
+        try:
+            await OllamaClient().chat(
+                [{"role": "user", "content": "Reply with OK."}],
+                num_predict=8,
+                json_mode=False,
+            )
+            logger.info("Ollama warm-up completed: model=%s", OllamaClient().model)
+        except Exception as exc:
+            logger.warning("Ollama warm-up did not complete: %s", exc)
+
+    ollama_warmup = asyncio.create_task(warm_ollama())
+    try:
+        await asyncio.to_thread(ensure_procedural_seed)
+    except Exception:
+        pass
+    try:
+        # Ensure the token-scoped /api/v1 work API has a token to check against.
+        await asyncio.to_thread(work.api_token, True)
+    except OSError as exc:
+        logger.warning("Work API token could not be created: %s", exc)
+    try:
+        yield
+    finally:
+        if not ollama_warmup.done():
+            ollama_warmup.cancel()
+            await asyncio.gather(ollama_warmup, return_exceptions=True)
+        # Stop active jobs cleanly during a backend restart so no task remains
+        # marked as running in memory while its worker has already disappeared.
+        active = list(running_jobs.items())
+        for task_id, job in active:
+            task = tasks.get(task_id)
+            if task and task.status in {"queued", "running", "awaiting_approval"}:
+                task.status = "cancelled"
+                task.error = "Backend stopped while this task was running."
+                logger.warning("[%s] finalizing task during backend shutdown", task_id)
+            if not job.done():
+                job.cancel()
+        if active:
+            await asyncio.gather(*(job for _, job in active), return_exceptions=True)
 
 
 app = FastAPI(title="AI Command Centre API", version="0.1.0", lifespan=lifespan)
@@ -219,22 +366,58 @@ app.add_middleware(
     ),
     allow_methods=["*"],
     allow_headers=["*"],
+    allow_credentials=True,
 )
+
+
+def _docker_probe() -> bool:
+    """Blocking Docker CLI probes, always called from a worker thread."""
+    import subprocess
+
+    try:
+        result = subprocess.run(["docker", "--version"], capture_output=True, text=True, timeout=3)
+        if result.returncode != 0:
+            return False
+        ping = subprocess.run(
+            ["docker", "info", "--format", "{{.ServerVersion}}"],
+            capture_output=True,
+            text=True,
+            timeout=4,
+        )
+        return ping.returncode == 0
+    except Exception:
+        return False
+
+
+_docker_state = {"at": 0.0, "value": False}
+
+
+def _docker_cached() -> bool:
+    """Never block a health request on the Docker CLI; refresh in the background."""
+    now = time.monotonic()
+    if now - _docker_state["at"] < 30:
+        return bool(_docker_state["value"])
+    asyncio.create_task(asyncio.to_thread(_refresh_docker))
+    return bool(_docker_state["value"])
+
+
+def _refresh_docker() -> None:
+    _docker_state["value"] = _docker_probe()
+    _docker_state["at"] = time.monotonic()
+
+
+@app.get("/ping")
+async def ping():
+    """Instant readiness probe for the launcher - no subprocesses or network."""
+    return {"ok": True}
 
 
 @app.get("/health")
 async def health():
-    import subprocess
-    import time
-    docker_available = False
-    try:
-        subprocess.run(["docker", "--version"], capture_output=True, text=True, timeout=5)
-        docker_available = True
-    except Exception:
-        docker_available = False
+    docker_available = _docker_cached()
     # Check Codex process status
     codex_worker = CodexWorker()
-    codex_info = codex_worker.get_process_info()
+    codex_info = await asyncio.to_thread(codex_worker.get_process_info)
     # Check Ollama connectivity
     ollama_worker = OllamaWorker()
     ollama_enabled = ollama_worker.enabled
@@ -244,6 +427,8 @@ async def health():
     # Get all agent states
     agent_states = {}
     for agent_id, agent in agents.items():
+        if agent_id not in PUBLIC_AGENT_IDS:
+            continue
         agent_states[agent_id] = {
             "name": agent.name,
             "state": agent.state.value,
@@ -255,8 +440,8 @@ async def health():
             "codex_process_info": codex_info,
             "ollama_enabled": ollama_enabled, "ollama_model": ollama_model,
             "proxy_enabled": ProxyWorker().enabled,
-            "windows_use_enabled": os.getenv("COMMAND_CENTRE_WINDOWS_USE_ENABLED", "true").lower() in {"1", "true", "yes", "on"},
-            "windows_auto_approve": windows_mcp_auto_approve(),
+            "openclaw": await asyncio.to_thread(openclaw_status),
+            "windows_auto_approve": windows_auto_approve(),
             "docker_available": docker_available,
             "openai_api_key_configured": bool(openai_key),
             "agents": agent_states,
@@ -297,10 +482,7 @@ async def handy_transcribe(audio_file: str = Body(...)):
 @app.get("/api/orchestrator/status")
 async def orchestrator_status():
     worker = OllamaWorker()
-    from .windows_mcp import _find_launcher
-    configured = os.getenv("COMMAND_CENTRE_WINDOWS_MCP_COMMAND", "uvx")
-    launcher, checked = _find_launcher(configured)
-    return {"enabled": worker.enabled, "model": worker.model, "url": os.getenv("COMMAND_CENTRE_OLLAMA_URL", "http://127.0.0.1:11434"), "proxy_enabled": ProxyWorker().enabled, "proxy_url": os.getenv("COMMAND_CENTRE_PROXY_URL", "http://127.0.0.1:8317/v1"), "langsearch_enabled": bool(os.getenv("LANGSEARCH_API_KEY", "").strip()), "windows_use_enabled": os.getenv("COMMAND_CENTRE_WINDOWS_USE_ENABLED", "true").lower() in {"1", "true", "yes", "on"}, "windows_use_provider": os.getenv("COMMAND_CENTRE_WINDOWS_USE_PROVIDER", "proxy"), "approval_policy": "major_deletion_only", "memory": memory_status(), "windows_mcp_enabled": os.getenv("COMMAND_CENTRE_WINDOWS_MCP_ENABLED", "false").lower() in {"1", "true", "yes", "on"}, "windows_mcp_headless": os.getenv("COMMAND_CENTRE_WINDOWS_MCP_HEADLESS", "false").lower() in {"1", "true", "yes", "on"}, "windows_mcp_auto_approve": True, "windows_mcp_launcher": configured, "windows_mcp_launcher_checked": checked[:8], "windows_mcp_launcher_ready": bool(launcher)}
+    return {"enabled": worker.enabled, "model": worker.model, "url": os.getenv("COMMAND_CENTRE_OLLAMA_URL", "http://127.0.0.1:11434"), "proxy_enabled": ProxyWorker().enabled, "proxy_url": os.getenv("COMMAND_CENTRE_PROXY_URL", "http://127.0.0.1:8317/v1"), "langsearch_enabled": bool(os.getenv("LANGSEARCH_API_KEY", "").strip()), "openclaw": openclaw_status(), "approval_policy": "major_deletion_only", "memory": memory_status()}
 
 
 @app.post("/api/memory/recall")
@@ -326,9 +508,26 @@ async def memory_remember(body: dict[str, Any]):
 @app.post("/api/orchestrate", response_model=Task, status_code=202)
 async def orchestrate(body: TaskCreate):
     requested_agent = body.agent_id
+    # Conversational prompts go directly to Ollama. They do not need a second
+    # routing call, and the chat UI should not expose internal routing stages.
+    # Windows, Docker, and web requests still enter the explicit execution
+    # paths below so local actions and current-information searches remain safe.
+    if requested_agent in {"auto", "ollama"} and not (
+        is_windows_request(body.prompt)
+        or is_docker_request(body.prompt)
+        or is_web_request(body.prompt)
+    ):
+        task = Task(
+            id=str(uuid.uuid4()), prompt=body.prompt, context=body.context,
+            agent_id="ollama", status="queued", mode="local",
+            reason="Ollama is answering directly.", plan=[],
+        )
+        tasks[task.id] = task
+        launch_job(task.id, execute(task.id))
+        return task
     task = Task(
-        id=str(uuid.uuid4()), prompt=body.prompt, agent_id="router", status="routing", mode="routing",
-        reason=f"Local Router · {OllamaWorker().model} is classifying the request.",
+        id=str(uuid.uuid4()), prompt=body.prompt, context=body.context, agent_id="router", status="routing", mode="routing",
+        reason=f"Local Router ┬╖ {OllamaWorker().model} is classifying the request.",
         plan=["Understand the request", "Select the agent", "Prepare the next action"],
     )
     tasks[task.id] = task
@@ -355,7 +554,62 @@ async def cancel_task(task_id: str):
 
 @app.get("/api/agents", response_model=list[Agent])
 async def list_agents():
-    return list(agents.values())
+    # The deterministic demo worker is retained only for legacy API tests; it
+    # is not a real agent and must never appear in the live dashboard.
+    return [agent for agent_id, agent in agents.items() if agent_id in PUBLIC_AGENT_IDS]
+
+
+@app.get("/api/t3/status")
+async def t3_provider_status(request: Request):
+    """Return live T3/provider availability for the Chat surface."""
+    status = t3_status(host=request.url.hostname, scheme=request.url.scheme)
+    projection = t3_telemetry.read()
+    status["telemetry_available"] = bool(projection.get("available"))
+    status["telemetry_counts"] = {
+        "threads": len(projection.get("threads") or []),
+        "runs": len(projection.get("runs") or []),
+        "subagents": len(projection.get("subagents") or []),
+        "provider_sessions": len(projection.get("provider_sessions") or []),
+    }
+    if projection.get("error"):
+        status["telemetry_error"] = projection["error"]
+    return status
+
+
+@app.get("/api/t3/local-pairing")
+async def t3_local_pairing(request: Request):
+    """Loopback-only: give the deck a container pairing URL automatically."""
+    client_host = request.client.host if request.client else ""
+    if client_host not in {"127.0.0.1", "::1", "localhost"}:
+        raise HTTPException(403, "local only")
+    url = t3_pairing_url(local=True)
+    if not url:
+        raise HTTPException(503, "T3 pairing URL is not available")
+    return {"pairing_url": url}
+
+
+@app.get("/api/t3/pairing")
+async def t3_pairing_handoff(request: Request, authorization: str | None = Header(default=None)):
+    """Return the current T3 pairing URL only to a paired Command-Centre device."""
+    if not remote_access_authorized(authorization, None, request.cookies.get("command_centre_remote_token")):
+        raise HTTPException(401, "Pair this device with Command Centre before connecting T3.")
+    current_pairing_url = t3_pairing_url()
+    if not current_pairing_url:
+        raise HTTPException(503, "T3 has not published a pairing URL yet. Restart T3 and try again.")
+    return {"pairing_url": current_pairing_url}
+
+
+@app.get("/api/t3/telemetry")
+async def t3_telemetry_status(request: Request, authorization: str | None = Header(default=None)):
+    """Read T3 projections for the dashboard, with LAN access pairing required."""
+    client_host = request.client.host if request.client else None
+    try:
+        local = bool(client_host) and ipaddress.ip_address(client_host).is_loopback
+    except ValueError:
+        local = client_host == "localhost"
+    if not local and not remote_access_authorized(authorization, None, request.cookies.get("command_centre_remote_token")):
+        raise HTTPException(401, "Pair this browser before viewing T3 telemetry.")
+    return t3_telemetry.read()
 
 
 @app.get("/api/tools")
@@ -368,24 +622,651 @@ async def docker_status():
     """Check Docker daemon status and list containers."""
     import subprocess
     import json
+    _daemon_errors = (
+        "cannot find the file specified",
+        "check if the path is correct and if the daemon is running",
+        "is the docker daemon running",
+        "cannot connect to the docker daemon",
+    )
     try:
         result = subprocess.run(
             ["docker", "ps", "--all", "--format", "{{json .}}"],
-            capture_output=True, text=True, timeout=10,
+            capture_output=True, text=True, timeout=5,
         )
+        combined = (result.stderr + result.stdout).lower()
         if result.returncode != 0:
-            return {"docker_running": False, "error": result.stderr or "Docker command failed"}
+            if any(msg in combined for msg in _daemon_errors):
+                return {"docker_running": False, "containers": [], "error": "Docker Desktop is not running. Start Docker Desktop from the Start menu and wait for the whale icon in the system tray to turn solid."}
+            return {"docker_running": False, "containers": [], "error": result.stderr or "Docker command failed"}
         containers = []
+        container_ids: list[str] = []
         for line in result.stdout.strip().splitlines():
             if not line:
                 continue
             try:
-                containers.append(json.loads(line))
+                raw = json.loads(line)
+                status = str(raw.get("Status") or raw.get("status") or "")
+                state = "running" if status.lower().startswith("up") else "exited" if status.lower().startswith("exited") else status.lower().split(" ", 1)[0]
+                container_id = raw.get("ID") or raw.get("Id") or raw.get("id")
+                container_ids.append(str(container_id))
+                containers.append({
+                    "id": container_id,
+                    "name": raw.get("Names") or raw.get("Name") or raw.get("name"),
+                    "status": status,
+                    "state": state,
+                    "running": state == "running",
+                    "image": raw.get("Image") or raw.get("image"),
+                })
             except json.JSONDecodeError:
+                pass
+        if container_ids:
+            try:
+                inspected = subprocess.run(["docker", "inspect", *container_ids], capture_output=True, text=True, timeout=5)
+                if inspected.returncode == 0:
+                    for item in json.loads(inspected.stdout or "[]"):
+                        name = str(item.get("Name") or "").lstrip("/")
+                        target = next((c for c in containers if c["id"] == item.get("Id") or c["name"] == name), None)
+                        if target is not None:
+                            state_data = item.get("State") or {}
+                            target["health"] = (state_data.get("Health") or {}).get("Status") or "none"
+                            target["restarts"] = int(item.get("RestartCount") or 0)
+            except (OSError, subprocess.TimeoutExpired, json.JSONDecodeError, ValueError):
+                pass
+            try:
+                stats = subprocess.run(["docker", "stats", "--no-stream", "--format", "{{json .}}", *container_ids], capture_output=True, text=True, timeout=8)
+                if stats.returncode == 0:
+                    for line in stats.stdout.strip().splitlines():
+                        row = json.loads(line)
+                        identifier = str(row.get("Container") or "")
+                        target = next((c for c in containers if str(c["id"]).startswith(identifier) or c["name"] == row.get("Name")), None)
+                        if target is not None:
+                            try: target["cpu_percent"] = float(str(row.get("CPUPerc") or "").rstrip("%"))
+                            except ValueError: pass
+                            try: target["memory_percent"] = float(str(row.get("MemPerc") or "").rstrip("%"))
+                            except ValueError: pass
+                            target["memory_usage"] = row.get("MemUsage")
+            except (OSError, subprocess.TimeoutExpired, json.JSONDecodeError, ValueError):
                 pass
         return {"docker_running": True, "containers": containers}
     except Exception as e:
-        return {"docker_running": False, "error": str(e)}
+        return {"docker_running": False, "containers": [], "error": str(e)}
+
+
+@app.get("/api/network/status")
+async def network_status_api():
+    return await asyncio.to_thread(network_status.status)
+
+
+@app.get("/api/hardware/status")
+async def hardware_status():
+    """Return live telemetry for this host and explicitly configured remote hosts."""
+    import platform
+    import shutil
+    import subprocess
+    import psutil
+
+    memory = psutil.virtual_memory()
+    disk = psutil.disk_usage(Path.cwd().anchor or "/")
+    net = psutil.net_io_counters()
+    cpu_percent = psutil.cpu_percent(interval=0.15)
+    logical = psutil.cpu_count() or 0
+    physical = psutil.cpu_count(logical=False) or logical
+    gpu: dict[str, Any] = {"available": False, "name": None, "utilization_percent": None, "memory_used_mb": None, "memory_total_mb": None, "temperature_c": None, "power_w": None}
+    nvidia = shutil.which("nvidia-smi")
+    if nvidia:
+        try:
+            result = subprocess.run(
+                [nvidia, "--query-gpu=name,utilization.gpu,memory.used,memory.total,temperature.gpu,power.draw", "--format=csv,noheader,nounits"],
+                capture_output=True, text=True, timeout=3,
+            )
+            if result.returncode == 0 and result.stdout.strip():
+                row = [x.strip() for x in result.stdout.splitlines()[0].split(",")]
+                if len(row) >= 6:
+                    def number(value: str) -> float | None:
+                        try:
+                            return float(value)
+                        except ValueError:
+                            return None
+                    gpu = {"available": True, "name": row[0], "utilization_percent": number(row[1]), "memory_used_mb": number(row[2]), "memory_total_mb": number(row[3]), "temperature_c": number(row[4]), "power_w": number(row[5])}
+        except Exception:
+            pass
+
+    local = {
+        "id": platform.node() or "local",
+        "name": platform.node() or "This computer",
+        "host": "local",
+        "online": True,
+        "os": platform.platform(),
+        "cpu": {"usage_percent": cpu_percent, "physical_cores": physical, "logical_cores": logical, "frequency_mhz": (psutil.cpu_freq().current if psutil.cpu_freq() else None)},
+        "memory": {"used_bytes": memory.used, "total_bytes": memory.total, "usage_percent": memory.percent},
+        "disk": {"used_bytes": disk.used, "total_bytes": disk.total, "usage_percent": disk.percent},
+        "network": {"bytes_sent": net.bytes_sent, "bytes_received": net.bytes_recv},
+        "gpu": gpu,
+    }
+    # Remote hosts are opt-in. Each entry should be a JSON object with id, name, and telemetry_url.
+    remote: list[dict[str, Any]] = []
+    configured = os.getenv("COMMAND_CENTRE_SYSTEMS", "").strip()
+    if configured:
+        try:
+            for system in json.loads(configured):
+                if not isinstance(system, dict) or not system.get("telemetry_url"):
+                    continue
+                remote.append({"id": system.get("id", system.get("name", "remote")), "name": system.get("name", "Remote system"), "host": system.get("telemetry_url"), "online": None, "error": "Remote telemetry is not connected"})
+        except (TypeError, json.JSONDecodeError):
+            logger.warning("COMMAND_CENTRE_SYSTEMS is not valid JSON")
+    updated_at = __import__("datetime").datetime.now(__import__("datetime").timezone.utc).isoformat()
+    return {"updated_at": updated_at, "connection": {"state": "connected", "last_success_at": updated_at, "source": "Windows host telemetry"}, "systems": [local, *remote]}
+
+
+@app.get("/api/windows/audio")
+async def windows_audio_status():
+    """Return the real Windows default audio endpoint state."""
+    try:
+        return await asyncio.to_thread(windows_audio.state)
+    except (WorkerError, OSError) as exc:
+        return {"available": False, "error": str(exc)}
+
+
+@app.post("/api/windows/audio/volume")
+async def windows_audio_volume(body: dict[str, Any] = Body(default={} )):
+    try:
+        value = float(body.get("value"))
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(400, "value must be a number from 0 to 100") from exc
+    try:
+        return await asyncio.to_thread(windows_audio.set_volume, value)
+    except WorkerError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@app.post("/api/windows/audio/mute")
+async def windows_audio_mute(body: dict[str, Any] = Body(default={} )):
+    muted = body.get("muted")
+    if not isinstance(muted, bool):
+        raise HTTPException(400, "muted must be true or false")
+    try:
+        return await asyncio.to_thread(windows_audio.set_mute, muted)
+    except WorkerError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@app.post("/api/windows/media")
+async def windows_media_control(body: dict[str, Any] = Body(default={} )):
+    """Control the active Windows media session with system media keys."""
+    action = str(body.get("action") or "").strip().lower()
+    keys = {"play_pause": "media_play_pause", "next": "media_next", "previous": "media_previous", "stop": "media_stop"}
+    key = keys.get(action)
+    if not key:
+        raise HTTPException(400, "action must be play_pause, next, previous, or stop")
+    try:
+        result = await asyncio.to_thread(input_control.send, "key", key=key)
+        return {"ok": True, "action": action, "execution": "windows_media_key", **result}
+    except WorkerError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@app.get("/api/music")
+async def api_music(request: Request):
+    """The synced music player's queue, transport and speakers (deploy/music)."""
+    return await asyncio.to_thread(music.state, request.headers.get("host"))
+
+
+@app.get("/api/music/search")
+async def api_music_search(q: str = ""):
+    code, out = await asyncio.to_thread(music.search, q)
+    if code != 200:
+        raise HTTPException(code, (out or {}).get("error") or "search failed")
+    return out
+
+
+@app.get("/api/system/services")
+async def api_system_services():
+    """A compact catalog of Hivedeck services for chat agents."""
+    return service_catalog.catalog()
+
+
+@app.get("/api/music/devices")
+async def api_music_devices():
+    """The Windows outputs snapclient can play through, and the selected one."""
+    return await asyncio.to_thread(snapclient_control.status)
+
+
+@app.post("/api/music/device")
+async def api_music_set_device(body: dict[str, Any] = Body(default={})):
+    try:
+        return await asyncio.to_thread(
+            snapclient_control.set_device, str(body.get("device") or body.get("id") or "")
+        )
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+
+
+@app.post("/api/music")
+async def api_music_action(body: dict[str, Any] = Body(default={})):
+    code, out = await asyncio.to_thread(music.apply, body)
+    if code != 200:
+        raise HTTPException(code, (out or {}).get("error") or "music action failed")
+    return out
+
+
+@app.get("/api/lights")
+async def api_lights():
+    """Bojia / MohuanLED light state."""
+    return await asyncio.to_thread(lights.view)
+
+
+@app.post("/api/lights")
+async def api_lights_action(body: dict[str, Any] = Body(default={})):
+    result = await asyncio.to_thread(lights.apply, body)
+    if not result.get("ok", True):
+        raise HTTPException(502, result.get("error") or result.get("output") or "light action failed")
+    return result
+
+
+@app.get("/api/work/projects")
+async def api_work_projects():
+    return {"projects": await asyncio.to_thread(work.list_projects)}
+
+
+@app.get("/api/blueprints")
+async def api_blueprints():
+    return {"blueprints": await asyncio.to_thread(blueprints.list_blueprints)}
+
+
+@app.get("/api/blueprint-templates")
+async def api_blueprint_templates():
+    return {"templates": await asyncio.to_thread(blueprints.templates)}
+
+
+@app.get("/api/blueprint-templates/{name}")
+async def api_blueprint_template(name: str):
+    try:
+        return await asyncio.to_thread(blueprints.template, name)
+    except ValueError as exc:
+        raise HTTPException(404, str(exc))
+
+
+@app.post("/api/blueprints/status")
+async def api_blueprint_status(body: dict[str, Any] = Body(default={})):
+    try:
+        result = await asyncio.to_thread(
+            blueprints.set_status,
+            str(body.get("key") or body.get("id") or ""),
+            str(body.get("node") or ""),
+            str(body.get("status") or ""),
+        )
+        await publish(Event(type="blueprint.status", task_id="system", payload=result))
+        return result
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+
+
+@app.get("/api/blueprints/{blueprint_id}")
+async def api_blueprint(blueprint_id: str):
+    try:
+        return await asyncio.to_thread(blueprints.get_blueprint, blueprint_id)
+    except ValueError as exc:
+        raise HTTPException(404, str(exc))
+
+
+@app.post("/api/blueprints")
+async def api_save_blueprint(body: dict[str, Any] = Body(default={} )):
+    try:
+        result = await asyncio.to_thread(blueprints.save_blueprint, body)
+        await publish(Event(type="blueprint.saved", task_id="system", payload={"blueprint_id": result["id"], "name": result["blueprint"].get("name")}))
+        return result
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+
+
+@app.post("/api/work/projects")
+async def api_work_create_project(body: dict[str, Any] = Body(default={} )):
+    try:
+        project = await asyncio.to_thread(work.create_project, str(body.get("name") or ""), str(body.get("root") or ""))
+        await publish(Event(type="work.project_created", task_id="system", payload={"project": project}))
+        return project
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+
+
+@app.get("/api/work/entries")
+async def api_work_entries(project_id: str | None = None):
+    return {"entries": await asyncio.to_thread(work.list_entries, project_id)}
+
+
+@app.post("/api/work/projects/{project_id}/timer")
+async def api_work_start_timer(project_id: str, body: dict[str, Any] = Body(default={} )):
+    try:
+        entry = await asyncio.to_thread(work.start_entry, project_id, str(body.get("note") or ""))
+        await publish(Event(type="work.timer_started", task_id="system", payload={"entry": entry}))
+        return entry
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+
+
+@app.post("/api/work/entries/{entry_id}/stop")
+async def api_work_stop_timer(entry_id: str):
+    try:
+        entry = await asyncio.to_thread(work.stop_entry, entry_id)
+        await publish(Event(type="work.timer_stopped", task_id="system", payload={"entry": entry}))
+        return entry
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+
+
+# -- Work tasks (page + token-scoped /api/v1) --
+
+def _v1_authorized(authorization: str | None) -> bool:
+    if not authorization or not authorization.startswith("Bearer "):
+        return False
+    return work.api_token_matches(authorization[7:].strip())
+
+
+def _v1_error(status: int, message: str) -> JSONResponse:
+    headers = {"WWW-Authenticate": "Bearer"} if status == 401 else None
+    return JSONResponse(status_code=status, content={"error": message}, headers=headers)
+
+
+def _local_or_paired(request: Request, authorization: str | None) -> bool:
+    client_host = request.client.host if request.client else ""
+    return client_host in {"127.0.0.1", "::1", "localhost"} or remote_access_authorized(
+        authorization, None, request.cookies.get("command_centre_remote_token")
+    )
+
+
+@app.get("/api/work/tasks")
+async def api_work_tasks(
+    project: str | None = None,
+    status: str | None = None,
+    q: str | None = None,
+    open: str | None = None,
+    today: str | None = None,
+):
+    try:
+        tasks = await asyncio.to_thread(work.list_tasks, project, status, q, (open or "").lower() in {"1", "true", "yes"}, today)
+    except LookupError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    return {"tasks": tasks}
+
+
+@app.post("/api/work/tasks/action")
+async def api_work_tasks_action(body: dict[str, Any] = Body(default={})):
+    try:
+        result = await asyncio.to_thread(work.apply, body)
+    except LookupError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    await publish(Event(type=f"work.{str(body.get('op') or 'tasks')}", task_id="system", payload={"tasks": len(result["tasks"])}))
+    return result
+
+
+@app.get("/api/work/api-token")
+async def api_work_api_token(request: Request, authorization: str | None = Header(default=None)):
+    if not _local_or_paired(request, authorization):
+        raise HTTPException(403, "The work API token is revealed only on the Windows host or an authenticated paired browser")
+    token = await asyncio.to_thread(work.api_token, True)
+    return {"token": token, "file": work.token_file(), "fingerprint": work.token_fingerprint()}
+
+
+@app.post("/api/work/api-token/rotate")
+async def api_work_api_token_rotate(request: Request, authorization: str | None = Header(default=None)):
+    if not _local_or_paired(request, authorization):
+        raise HTTPException(403, "The work API token can be rotated only on the Windows host or an authenticated paired browser")
+    try:
+        return await asyncio.to_thread(work.rotate_api_token)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@app.get("/api/v1/projects")
+async def api_v1_projects(authorization: str | None = Header(default=None)):
+    if not _v1_authorized(authorization):
+        return _v1_error(401, "needs Authorization: Bearer <token from the Work tab>")
+    return {"projects": await asyncio.to_thread(work.api_projects)}
+
+
+@app.get("/api/v1/tasks")
+async def api_v1_tasks(
+    project: str | None = None,
+    status: str | None = None,
+    q: str | None = None,
+    open: str | None = None,
+    today: str | None = None,
+    authorization: str | None = Header(default=None),
+):
+    if not _v1_authorized(authorization):
+        return _v1_error(401, "needs Authorization: Bearer <token from the Work tab>")
+    try:
+        tasks = await asyncio.to_thread(work.list_tasks, project, status, q, (open or "").lower() in {"1", "true", "yes"}, today)
+    except LookupError as exc:
+        return _v1_error(404, str(exc))
+    except ValueError as exc:
+        return _v1_error(400, str(exc))
+    return {"tasks": tasks}
+
+
+@app.post("/api/v1/tasks")
+async def api_v1_add_task(body: dict[str, Any] = Body(default={}), authorization: str | None = Header(default=None)):
+    if not _v1_authorized(authorization):
+        return _v1_error(401, "needs Authorization: Bearer <token from the Work tab>")
+    try:
+        result = await asyncio.to_thread(work.api_add, body)
+    except LookupError as exc:
+        return _v1_error(404, str(exc))
+    except ValueError as exc:
+        return _v1_error(400, str(exc))
+    await publish(Event(type="work.task_saved", task_id="system", payload={"task_id": result["task"]["id"], "created": result["created"]}))
+    return JSONResponse(status_code=201 if result["created"] else 200, content=result)
+
+
+@app.patch("/api/v1/tasks/{task_id}")
+async def api_v1_update_task(task_id: str, body: dict[str, Any] = Body(default={}), authorization: str | None = Header(default=None)):
+    if not _v1_authorized(authorization):
+        return _v1_error(401, "needs Authorization: Bearer <token from the Work tab>")
+    try:
+        task = await asyncio.to_thread(work.api_update, task_id, body)
+    except LookupError as exc:
+        return _v1_error(404, str(exc))
+    except ValueError as exc:
+        return _v1_error(400, str(exc))
+    await publish(Event(type="work.task_saved", task_id="system", payload={"task_id": task["id"], "created": False}))
+    return {"task": task}
+
+
+@app.post("/api/v1/tasks/{task_id}/done")
+async def api_v1_done_task(task_id: str, body: dict[str, Any] = Body(default={}), authorization: str | None = Header(default=None)):
+    if not _v1_authorized(authorization):
+        return _v1_error(401, "needs Authorization: Bearer <token from the Work tab>")
+    source = body.get("source") if isinstance(body, dict) else None
+    try:
+        task = await asyncio.to_thread(work.api_update, task_id, {"source": source}, True)
+    except LookupError as exc:
+        return _v1_error(404, str(exc))
+    except ValueError as exc:
+        return _v1_error(400, str(exc))
+    await publish(Event(type="work.task_done", task_id="system", payload={"task_id": task["id"]}))
+    return {"task": task}
+
+
+@app.post("/api/v1/tasks/{task_id}/note")
+async def api_v1_note_task(task_id: str, body: dict[str, Any] = Body(default={}), authorization: str | None = Header(default=None)):
+    if not _v1_authorized(authorization):
+        return _v1_error(401, "needs Authorization: Bearer <token from the Work tab>")
+    text = body.get("text") if isinstance(body, dict) else None
+    source = body.get("source") if isinstance(body, dict) else None
+    try:
+        task = await asyncio.to_thread(work.api_update, task_id, {"source": source}, False, text)
+    except LookupError as exc:
+        return _v1_error(404, str(exc))
+    except ValueError as exc:
+        return _v1_error(400, str(exc))
+    await publish(Event(type="work.task_noted", task_id="system", payload={"task_id": task["id"]}))
+    return {"task": task}
+
+
+
+@app.get("/api/payments")
+async def api_payments():
+    return await asyncio.to_thread(payments.view)
+
+
+@app.post("/api/payments/action")
+async def api_payments_action(body: dict[str, Any] = Body(default={})):
+    try:
+        result = await asyncio.to_thread(payments.apply, body)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    await publish(Event(type=f"payments.{str(body.get('op') or 'update')}", task_id="system", payload={"result": result}))
+    return result
+
+
+@app.get("/api/spending")
+async def api_spending(days: int = 62):
+    return await asyncio.to_thread(spending.view, days)
+
+
+@app.post("/api/spending/import")
+async def api_spending_import(body: dict[str, Any] = Body(default={})):
+    text = body.get("csv")
+    if not isinstance(text, str) or not text.strip():
+        raise HTTPException(400, "csv must be a non-empty string")
+    try:
+        result = await asyncio.to_thread(spending.import_csv, text)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    await publish(Event(type="spending.imported", task_id="system", payload={"added": result["added"], "duplicates": result["duplicates"]}))
+    return result
+
+
+@app.post("/api/spending/action")
+async def api_spending_action(body: dict[str, Any] = Body(default={})):
+    try:
+        result = await asyncio.to_thread(spending.apply, body)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    await publish(Event(type=f"spending.{str(body.get('op') or 'update')}", task_id="system", payload={"result": result}))
+    return result
+
+
+@app.get("/api/hours")
+async def api_hours(days: int = 14):
+    return await asyncio.to_thread(hours.view, days)
+
+
+@app.post("/api/hours/action")
+async def api_hours_action(body: dict[str, Any] = Body(default={})):
+    try:
+        result = await asyncio.to_thread(hours.apply, body)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    await publish(Event(type=f"hours.{str(body.get('action') or 'update')}", task_id="system", payload={"result": result}))
+    return result
+
+
+@app.get("/api/devices")
+async def api_devices():
+    return await asyncio.to_thread(devices.view)
+
+
+@app.get("/api/ps5/library")
+async def api_ps5_library(refresh: bool = False):
+    """PSN game library for the PlayStation tab (uses the locally saved token)."""
+    try:
+        return await asyncio.wait_for(
+            asyncio.to_thread(ps5.library, refresh), timeout=90
+        )
+    except ps5.PS5Error as exc:
+        raise HTTPException(exc.code, str(exc)) from exc
+    except asyncio.TimeoutError as exc:
+        raise HTTPException(504, "PlayStation Network library lookup timed out. Try Refresh again.") from exc
+
+
+@app.get("/api/ps5")
+async def api_ps5():
+    """PlayStation 5 power state, pairing and capabilities over the local network."""
+    return await asyncio.to_thread(ps5.view)
+
+
+@app.post("/api/ps5/action")
+async def api_ps5_action(body: dict[str, Any] = Body(default={})):
+    try:
+        result = await asyncio.to_thread(ps5.apply, body)
+    except ps5.PS5Error as exc:
+        raise HTTPException(exc.code, str(exc)) from exc
+    await publish(Event(type=f"ps5.{str(body.get('op') or 'refresh')}", task_id="system", payload={"result": result}))
+    return result
+
+
+@app.post("/api/devices/action")
+async def api_devices_action(body: dict[str, Any] = Body(default={})):
+    try:
+        result = await asyncio.to_thread(devices.apply, body)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    await publish(Event(type=f"devices.{str(body.get('op') or 'update')}", task_id="system", payload={"result": result}))
+    return result
+
+
+@app.get("/api/review")
+async def api_review(folder: str | None = None):
+    return await asyncio.to_thread(review_inbox.view, folder)
+
+
+@app.post("/api/review/items", status_code=201)
+async def api_review_add(body: dict[str, Any] = Body(default={})):
+    try:
+        item = await asyncio.to_thread(review_inbox.add, body)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    await publish(Event(type="review.received", task_id="system", payload={"review_id": item["id"], "subject": item["subject"]}))
+    return item
+
+
+@app.post("/api/review/action")
+async def api_review_action(body: dict[str, Any] = Body(default={})):
+    try:
+        result = await asyncio.to_thread(review_inbox.apply, body)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    await publish(Event(type=f"review.{str(body.get('op') or 'update')}", task_id="system", payload={"result": result}))
+    return result
+
+
+@app.get("/api/review/{item_id}")
+async def api_review_item(item_id: str):
+    try:
+        return await asyncio.to_thread(review_inbox.get_item, item_id)
+    except ValueError as exc:
+        raise HTTPException(404, str(exc)) from exc
+
+
+@app.get("/api/review/{item_id}/files/{name}")
+async def api_review_file(item_id: str, name: str):
+    from urllib.parse import quote
+
+    try:
+        content, _sender = await asyncio.to_thread(review_inbox.attachment, item_id, name)
+    except ValueError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    return Response(content=content, media_type="application/octet-stream", headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(name)}"})
+
+
+@app.get("/api/servers")
+async def api_servers():
+    return await asyncio.to_thread(servers.view)
+
+
+@app.post("/api/servers/action")
+async def api_servers_action(body: dict[str, Any] = Body(default={})):
+    try:
+        result = await asyncio.to_thread(servers.apply, body)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    await publish(Event(type=f"servers.{str(body.get('op') or 'update')}", task_id="system", payload={"result": result}))
+    return result
 
 
 @app.post("/api/docker/action")
@@ -394,8 +1275,8 @@ async def docker_action(body: dict[str, Any]):
     import subprocess
     import json
     action = body.get("action", "")
-    if action not in {"list", "inspect", "pause", "unpause", "stats"}:
-        raise HTTPException(400, f"Unknown docker action. Must be one of: list, inspect, pause, unpause, stats")
+    if action not in {"list", "inspect", "pause", "unpause", "restart", "stats"}:
+        raise HTTPException(400, f"Unknown docker action. Must be one of: list, inspect, pause, unpause, restart, stats")
     try:
         if action == "list":
             result = subprocess.run(
@@ -438,6 +1319,15 @@ async def docker_action(body: dict[str, Any]):
             if result.returncode != 0:
                 raise HTTPException(500, result.stderr or "Docker unpause failed")
             return {"action": "unpause", "container_id": container_id, "success": True}
+        elif action == "restart":
+            container_id = body.get("container_id", "")
+            if not container_id:
+                raise HTTPException(400, "container_id is required")
+            result = subprocess.run(["docker", "restart", container_id], capture_output=True, text=True, timeout=60)
+            if result.returncode != 0:
+                raise HTTPException(500, result.stderr or "Docker restart failed")
+            await publish(Event(type="docker.restarted", task_id="system", payload={"container_id": str(container_id)}))
+            return {"action": "restart", "container_id": container_id, "success": True, "output": result.stdout.strip()}
         elif action == "stats":
             result = subprocess.run(
                 ["docker", "stats", "--no-stream", "--format", "{{.Name}} {{.CPUPerc}} {{.MemUsage}} {{.NetIO}} {{.BlockIO}}"],
@@ -458,7 +1348,7 @@ async def docker_action(body: dict[str, Any]):
         raise HTTPException(500, str(e))
 
 
-# ── ChatGPT research activity tracking ──
+# ΓöÇΓöÇ ChatGPT research activity tracking ΓöÇΓöÇ
 class ChatGPTResearchTracker:
     """Track research activity from ChatGPT/OpenAI accounts."""
     
@@ -524,6 +1414,8 @@ async def system_status():
     # Agent states
     agent_details = {}
     for agent_id, agent in agents.items():
+        if agent_id not in PUBLIC_AGENT_IDS:
+            continue
         agent_details[agent_id] = {
             "id": agent.id,
             "name": agent.name,
@@ -556,7 +1448,7 @@ async def system_status():
 
 @app.get("/api/agents/detailed")
 async def detailed_agents():
-    """Get detailed agent status including Codex and Docker integration."""
+    """Get detailed public adapter status and Docker integration."""
     import subprocess
     
     docker_status_result = "unknown"
@@ -569,6 +1461,8 @@ async def detailed_agents():
     
     detailed = []
     for agent_id, agent in agents.items():
+        if agent_id not in PUBLIC_AGENT_IDS:
+            continue
         # Check if Codex worker can run
         codex_enabled = os.getenv("COMMAND_CENTRE_CODEX_ENABLED", "false").lower() == "true"
         detailed.append({
@@ -650,11 +1544,79 @@ async def create_task(body: TaskCreate):
     return task
 
 
+@app.get("/api/tasks", response_model=list[Task])
+async def list_tasks():
+    """Return recent real backend tasks for the live activity/logs view."""
+    return sorted(tasks.values(), key=lambda task: task.created_at, reverse=True)[:100]
+
+
 @app.get("/api/tasks/{task_id}", response_model=Task)
 async def get_task(task_id: str):
     if task_id not in tasks:
         raise HTTPException(404, "Unknown task")
     return tasks[task_id]
+
+
+@app.get("/api/events")
+async def event_stream(
+    request: Request,
+    after: int = 0,
+    authorization: str | None = Header(default=None),
+    x_command_centre_token: str | None = Header(default=None),
+):
+    """Authenticated backend-wide event feed for dashboard clients."""
+    if not remote_access_authorized(authorization, x_command_centre_token, request.cookies.get("command_centre_remote_token")):
+        raise HTTPException(401, "Authenticated remote access is required for the global event feed")
+    queue: asyncio.Queue[tuple[int, str]] = asyncio.Queue(maxsize=200)
+    global_event_subscribers.add(queue)
+
+    async def generate():
+        try:
+            for sequence, message in list(global_event_history):
+                if sequence > after:
+                    yield f"id: {sequence}\nevent: command-centre\ndata: {message}\n\n"
+            while True:
+                try:
+                    sequence, message = await asyncio.wait_for(queue.get(), timeout=15)
+                    yield f"id: {sequence}\nevent: command-centre\ndata: {message}\n\n"
+                except asyncio.TimeoutError:
+                    yield ": keep-alive\n\n"
+        finally:
+            global_event_subscribers.discard(queue)
+
+    return StreamingResponse(
+        generate(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "Connection": "keep-alive", "X-Accel-Buffering": "no"},
+    )
+
+
+@app.get("/api/audit")
+async def api_audit(
+    request: Request,
+    limit: int = 500,
+    task_id: str | None = None,
+    authorization: str | None = Header(default=None),
+    x_command_centre_token: str | None = Header(default=None),
+):
+    """Return persisted backend events only to an authenticated dashboard client."""
+    if not remote_access_authorized(authorization, x_command_centre_token, request.cookies.get("command_centre_remote_token")):
+        raise HTTPException(401, "Authenticated remote access is required for the audit feed")
+    return {"events": await asyncio.to_thread(audit.list_events, limit, task_id)}
+
+
+@app.post("/api/tasks/{task_id}/stream-ticket")
+async def stream_ticket(task_id: str):
+    """Get a ticket for streaming task updates via WebSocket."""
+    if task_id not in tasks:
+        raise HTTPException(404, "Unknown task")
+    task = tasks[task_id]
+    # Generate a unique ticket for this task's WebSocket stream
+    import uuid
+    ticket = str(uuid.uuid4())
+    # Store the ticket associated with the task
+    task.stream_ticket = ticket
+    return {"ticket": ticket}
 
 
 async def execute_approved_tool(task_id: str) -> None:
@@ -670,6 +1632,8 @@ async def execute_approved_tool(task_id: str) -> None:
         await publish(Event(type="task.completed", task_id=task_id, payload={"result": task.result, "snapshot": snapshot(task)}))
         logger.info("[%s] approved tool completed", task_id)
         asyncio.create_task(remember_task_outcome(task.prompt, task.result))
+        if task.tool_proposal and task.tool_proposal.get("tool") == "openclaw_task":
+            asyncio.create_task(learn_procedure_from_success(task.prompt, task.result, tool="openclaw_task"))
     except asyncio.CancelledError:
         task.status = "cancelled"
         task.error = "Stopped by the user."
@@ -678,11 +1642,11 @@ async def execute_approved_tool(task_id: str) -> None:
     except Exception as exc:
         if not isinstance(exc, (WorkerError, ValueError, TypeError, OSError)):
             logger.exception("Unexpected error while executing approved tool %s", task.tool_proposal.get("tool"))
-        if task.tool_proposal.get("tool") == "windows_mcp_task":
+        if task.tool_proposal.get("tool") == "openclaw_task":
             task.status = "failed"
-            task.error = f"Windows desktop agent could not complete the task: {exc or type(exc).__name__}"
+            task.error = f"The desktop agent could not complete the task: {exc or type(exc).__name__}"
             await publish(Event(type="task.failed", task_id=task_id, payload={"error": task.error, "snapshot": snapshot(task)}))
-            logger.error("[%s] Windows desktop task failed: %s", task_id, task.error)
+            logger.error("[%s] Desktop task failed: %s", task_id, task.error)
             return
         repair_note = "The local model could not safely prepare a corrected action."
         repaired = None
@@ -733,6 +1697,523 @@ async def decide(task_id: str, body: ApprovalDecision):
     task.status = "queued"
     launch_job(task_id, execute(task_id))
     return task
+
+
+# -- Machine monitoring & control (local + future remote machines) --
+
+@app.get("/api/machines")
+async def api_machines():
+    machines = machine_control.list_machines()
+    # annotate with quick stats for the local machine
+    for m in machines:
+        if m.get("id") == "local":
+            try:
+                vm = psutil.virtual_memory()
+                m["cpu_percent"] = psutil.cpu_percent(interval=None)
+                m["memory_percent"] = vm.percent
+                m["memory_used_mb"] = round(vm.used / (1024 * 1024), 1)
+                m["memory_total_mb"] = round(vm.total / (1024 * 1024), 1)
+            except Exception:
+                pass
+    return {"machines": machines}
+
+
+@app.get("/api/machines/{machine_id}/processes")
+async def api_machine_processes(machine_id: str, q: str = "", limit: int = 300):
+    if machine_id != "local":
+        raise HTTPException(404, "Only the local machine is available right now")
+    procs = await asyncio.to_thread(machine_control.list_processes, q, limit)
+    return {"machine_id": machine_id, "processes": procs, "count": len(procs)}
+
+
+@app.post("/api/machines/{machine_id}/processes/{pid}/kill")
+async def api_machine_kill_process(machine_id: str, pid: int):
+    if machine_id != "local":
+        raise HTTPException(404, "Only the local machine is available right now")
+    try:
+        result = await asyncio.to_thread(machine_control.kill_process, pid)
+        logger.info("Killed process pid=%s name=%s on %s", pid, result.get("name"), machine_id)
+        return result
+    except WorkerError as exc:
+        raise HTTPException(400, str(exc))
+
+
+@app.get("/api/machines/{machine_id}/browser/tabs")
+async def api_machine_browser_tabs(machine_id: str):
+    if machine_id != "local":
+        raise HTTPException(404, "Only the local machine is available right now")
+    return await asyncio.to_thread(machine_control.list_browser_tabs)
+
+
+@app.get("/api/machines/{machine_id}/workspace")
+async def api_machine_workspace(machine_id: str):
+    if machine_id != "local":
+        raise HTTPException(404, "Only the local machine is available right now")
+    task_rows = [task.model_dump(mode="json") for task in tasks.values()]
+    return await asyncio.to_thread(workspace_items.list_items, task_rows)
+
+
+@app.get("/api/machines/{machine_id}/windows")
+async def api_machine_windows(machine_id: str):
+    if machine_id != "local":
+        raise HTTPException(404, "Only the local machine is available right now")
+    try:
+        windows = await asyncio.to_thread(window_control.list_windows)
+        return {"machine_id": machine_id, "windows": windows, "count": len(windows)}
+    except WorkerError as exc:
+        raise HTTPException(501, str(exc))
+
+
+@app.post("/api/machines/{machine_id}/windows/{handle}/{action}")
+async def api_machine_window_action(machine_id: str, handle: int, action: str):
+    if machine_id != "local":
+        raise HTTPException(404, "Only the local machine is available right now")
+    try:
+        result = await asyncio.to_thread(window_control.act_window, handle, action)
+        logger.info("Window action=%s handle=%s machine=%s", action, handle, machine_id)
+        return result
+    except WorkerError as exc:
+        raise HTTPException(400, str(exc))
+
+
+@app.post("/api/machines/{machine_id}/windows/{handle}/layout")
+async def api_machine_window_layout(machine_id: str, handle: int, body: dict[str, Any] = Body(default={})):
+    """Move one window into a slot (left, right, full, ...) of its screen."""
+    if machine_id != "local":
+        raise HTTPException(404, "Only the local machine is available right now")
+    try:
+        return await asyncio.to_thread(
+            window_control.move_window, handle, str(body.get("slot") or ""), body.get("screen")
+        )
+    except WorkerError as exc:
+        raise HTTPException(400, str(exc))
+
+
+@app.get("/api/machines/{machine_id}/windows/{handle}/thumb")
+async def api_machine_window_thumb(machine_id: str, handle: int):
+    """A JPEG of just this window, cropped from the desktop capture."""
+    if machine_id != "local":
+        raise HTTPException(404, "Only the local machine is available right now")
+    try:
+        bounds = await asyncio.to_thread(window_control.window_bounds, handle)
+        if bounds.get("minimized"):
+            raise HTTPException(409, "The window is minimized")
+        data = await asyncio.to_thread(
+            machine_control.capture_rect_jpeg,
+            bounds["left"], bounds["top"], bounds["width"], bounds["height"],
+        )
+    except WorkerError as exc:
+        raise HTTPException(400, str(exc))
+    return Response(content=data, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
+
+
+@app.get("/api/machines/{machine_id}/window-layouts")
+async def api_machine_window_layouts(machine_id: str):
+    if machine_id != "local":
+        raise HTTPException(404, "Only the local machine is available right now")
+    return {
+        "slots": list(window_control.SLOTS),
+        "layouts": await asyncio.to_thread(window_control.load_layouts),
+    }
+
+
+@app.post("/api/machines/{machine_id}/window-layouts")
+async def api_machine_window_layouts_action(machine_id: str, body: dict[str, Any] = Body(default={})):
+    if machine_id != "local":
+        raise HTTPException(404, "Only the local machine is available right now")
+    action = str(body.get("action") or "").strip()
+    name = str(body.get("name") or "").strip()
+    try:
+        if action == "save":
+            return await asyncio.to_thread(window_control.save_layout, name, body.get("place"))
+        if action == "apply":
+            return await asyncio.to_thread(window_control.apply_layout, name)
+        if action == "delete":
+            return await asyncio.to_thread(window_control.delete_layout, name)
+    except WorkerError as exc:
+        raise HTTPException(400, str(exc))
+    raise HTTPException(400, "action: save, apply or delete")
+
+
+@app.get("/api/machines/{machine_id}/window-spaces")
+async def api_machine_window_spaces(machine_id: str):
+    if machine_id != "local":
+        raise HTTPException(404, "Only the local machine is available right now")
+    return {"spaces": await asyncio.to_thread(window_control.list_spaces)}
+
+
+@app.post("/api/machines/{machine_id}/window-spaces")
+async def api_machine_window_spaces_action(machine_id: str, body: dict[str, Any] = Body(default={})):
+    if machine_id != "local":
+        raise HTTPException(404, "Only the local machine is available right now")
+    action = str(body.get("action") or "").strip()
+    try:
+        if action == "capture":
+            return await asyncio.to_thread(window_control.capture_space, str(body.get("name") or ""))
+        if action == "apply":
+            return await asyncio.to_thread(window_control.apply_space, str(body.get("id") or ""))
+        if action == "delete":
+            return await asyncio.to_thread(window_control.delete_space, str(body.get("id") or ""))
+    except WorkerError as exc:
+        raise HTTPException(400, str(exc))
+    raise HTTPException(400, "action: capture, apply or delete")
+
+
+@app.get("/api/machines/{machine_id}/windows/{handle}/controls")
+async def api_machine_window_controls(machine_id: str, handle: int):
+    """Return the real UI Automation descendants of a visible window."""
+    if machine_id != "local":
+        raise HTTPException(404, "Only the local machine is available right now")
+    try:
+        controls = await uia_control.controls(handle)
+        return {"machine_id": machine_id, "handle": handle, "controls": controls, "count": len(controls)}
+    except WorkerError as exc:
+        raise HTTPException(400, str(exc))
+
+
+@app.post("/api/machines/{machine_id}/windows/{handle}/controls/invoke")
+async def api_machine_window_control_invoke(machine_id: str, handle: int, body: dict[str, Any] = Body(default={})): 
+    """Invoke or set a named UI Automation control; no arbitrary shell input."""
+    if machine_id != "local":
+        raise HTTPException(404, "Only the local machine is available right now")
+    name = str(body.get("name") or "").strip()
+    automation_id = str(body.get("automation_id") or "").strip()
+    value = body.get("value")
+    if not name and not automation_id:
+        raise HTTPException(400, "name or automation_id is required")
+    if value is not None and not isinstance(value, str):
+        raise HTTPException(400, "value must be a string")
+    try:
+        result = await uia_control.invoke(handle, name=name, automation_id=automation_id, value=value)
+        logger.info("UI Automation control action=%s name=%r automation_id=%r handle=%s", "set_value" if value is not None else "invoke", name, automation_id, handle)
+        return result
+    except WorkerError as exc:
+        raise HTTPException(400, str(exc))
+
+
+@app.post("/api/machines/{machine_id}/browser/tabs/close")
+async def api_machine_browser_close_tab(machine_id: str, body: dict[str, Any] = Body(default={})):
+    if machine_id != "local":
+        raise HTTPException(404, "Only the local machine is available right now")
+    target_id = str(body.get("id") or body.get("target_id") or "").strip()
+    try:
+        return await asyncio.to_thread(machine_control.close_browser_tab, target_id)
+    except WorkerError as exc:
+        raise HTTPException(400, str(exc))
+
+
+@app.get("/api/machines/{machine_id}/screen.jpg")
+async def api_machine_screen(machine_id: str, quality: int = 55, width: int = 1280):
+    if machine_id != "local":
+        raise HTTPException(404, "Only the local machine is available right now")
+    try:
+        data = await asyncio.to_thread(machine_control.capture_screen_jpeg, quality, width)
+    except WorkerError as exc:
+        raise HTTPException(500, str(exc))
+    from fastapi.responses import Response
+    return Response(content=data, media_type="image/jpeg")
+
+
+@app.get("/api/machines/{machine_id}/remote-desktop")
+async def api_machine_remote_desktop(machine_id: str):
+    if machine_id != "local":
+        raise HTTPException(404, "Only the local machine is available right now")
+    return await asyncio.to_thread(machine_control.remote_desktop_status)
+
+
+@app.post("/api/remote/pair/start")
+async def api_remote_pair_start(request: Request, body: dict[str, Any] = Body(default={})):
+    ip = request.client.host if request.client else ""
+    ua = request.headers.get("user-agent", "")
+    return await asyncio.to_thread(remote_pairing.start, str(body.get("device_name") or "Browser device"), ip, ua)
+
+
+@app.post("/api/remote/pair/poll")
+async def api_remote_pair_poll(request: Request, response: Response, body: dict[str, Any] = Body(default={})):
+    request_id = str(body.get("request_id") or "").strip()
+    code = str(body.get("code") or "").strip()
+    if not request_id or not code:
+        raise HTTPException(400, "request_id and code are required")
+    result = await asyncio.to_thread(remote_pairing.poll, request_id, code)
+    if result.get("state") == "paired" and result.get("token"):
+        # Keep the trusted device paired across iPad tab/browser restarts. The
+        # raw token is returned once for compatibility, but future requests
+        # use this HttpOnly cookie automatically.
+        response.set_cookie(
+            "command_centre_remote_token",
+            str(result["token"]),
+            max_age=30 * 24 * 60 * 60,
+            httponly=True,
+            samesite="lax",
+            secure=False,
+            path="/",
+        )
+        ip = request.client.host if request.client else ""
+        await asyncio.to_thread(sessions.register, str(result["token"]), ip, request.headers.get("user-agent", ""), "approved")
+    return result
+
+
+@app.get("/api/remote/access/status")
+async def api_remote_access_status(request: Request, authorization: str | None = Header(default=None)):
+    """Tell a browser whether its persisted pairing is still valid without exposing the token."""
+    paired = remote_access_authorized(authorization, None, request.cookies.get("command_centre_remote_token"))
+    return {"paired": paired, "device": "paired browser" if paired else None}
+
+
+@app.post("/api/remote/pair/approve")
+async def api_remote_pair_approve(request: Request, body: dict[str, Any] = Body(default={})):
+    client_host = request.client.host if request.client else ""
+    if client_host not in {"127.0.0.1", "::1", "localhost"}:
+        raise HTTPException(403, "Pair approval must be performed from the Windows host")
+    code = str(body.get("code") or "").strip()
+    if not code:
+        raise HTTPException(400, "code is required")
+    result = await asyncio.to_thread(remote_pairing.approve, code)
+    if result.get("state") == "not_found":
+        raise HTTPException(404, "Pairing code was not found or has expired")
+    return result
+
+
+@app.post("/api/remote/pair/revoke-all")
+async def api_remote_pair_revoke_all(request: Request):
+    client_host = request.client.host if request.client else ""
+    if client_host not in {"127.0.0.1", "::1", "localhost"}:
+        raise HTTPException(403, "Pair revocation must be performed from the Windows host")
+    return await asyncio.to_thread(remote_pairing.revoke_all)
+
+
+# -- Audit page (sessions, sign-in approvals, visit stats, export) --
+
+def _client_ip(request: Request) -> str:
+    return request.client.host if request.client else ""
+
+
+def _request_token(request: Request, authorization: str | None) -> str:
+    if authorization and authorization.lower().startswith("bearer "):
+        return authorization[7:].strip()
+    return (request.cookies.get("command_centre_remote_token") or "").strip()
+
+
+@app.get("/api/audit/sessions")
+async def api_audit_sessions(request: Request, authorization: str | None = Header(default=None)):
+    if not _local_or_paired(request, authorization):
+        raise HTTPException(401, "Authenticated access is required for the audit page")
+    token = _request_token(request, authorization)
+    me = await asyncio.to_thread(sessions.touch, token, _client_ip(request), request.headers.get("user-agent"))
+    return {
+        "you": me,
+        "devices": await asyncio.to_thread(sessions.listing, me),
+        "log": await asyncio.to_thread(sessions.log, 300),
+        "top": await asyncio.to_thread(sessions.top_pages),
+        "names": {},
+    }
+
+
+@app.get("/api/audit/export")
+async def api_audit_export(request: Request, authorization: str | None = Header(default=None)):
+    if not _local_or_paired(request, authorization):
+        raise HTTPException(401, "Authenticated access is required for the audit export")
+    token = _request_token(request, authorization)
+    me = await asyncio.to_thread(sessions.touch, token, _client_ip(request), request.headers.get("user-agent"))
+    await asyncio.to_thread(
+        sessions.act, "action", _client_ip(request), me or None,
+        ua=sessions.ua_short(request.headers.get("user-agent")), method="GET", path="/api/audit/export", do={"do": "export"}, code=200,
+    )
+    document = await asyncio.to_thread(sessions.export)
+    name = time.strftime("board-audit-%Y-%m-%d.json")
+    return JSONResponse(content=document, headers={"Content-Disposition": f'attachment; filename="{name}"'})
+
+
+@app.get("/api/visits/top")
+async def api_visits_top(request: Request, authorization: str | None = Header(default=None)):
+    if not _local_or_paired(request, authorization):
+        raise HTTPException(401, "Authenticated access is required for the visit stats")
+    return {"days": 7, "pages": await asyncio.to_thread(sessions.top_pages)}
+
+
+@app.post("/api/audit/visits")
+async def api_audit_visits(request: Request, body: dict[str, Any] = Body(default={}), authorization: str | None = Header(default=None)):
+    if not _local_or_paired(request, authorization):
+        raise HTTPException(401, "Authenticated access is required to record visits")
+    token = _request_token(request, authorization)
+    me = await asyncio.to_thread(sessions.touch, token, _client_ip(request), request.headers.get("user-agent"))
+    kept = await asyncio.to_thread(
+        sessions.visits, _client_ip(request), me or None, request.headers.get("user-agent"), body.get("routes") if isinstance(body, dict) else None
+    )
+    return {"kept": kept}
+
+
+@app.post("/api/audit/logout")
+async def api_audit_logout(request: Request, body: dict[str, Any] = Body(default={}), authorization: str | None = Header(default=None)):
+    if not _local_or_paired(request, authorization):
+        raise HTTPException(401, "Authenticated access is required to log a device out")
+    device = str(body.get("id") or "") if isinstance(body, dict) else ""
+    if not re.fullmatch(r"[0-9a-f]{12}", device):
+        raise HTTPException(400, "send {id}")
+    token = _request_token(request, authorization)
+    me = await asyncio.to_thread(sessions.touch, token, _client_ip(request), request.headers.get("user-agent"))
+    count = await asyncio.to_thread(sessions.revoke, device, _client_ip(request), me)
+    return {"ok": True, "n": count}
+
+
+@app.post("/api/audit/logout-all")
+async def api_audit_logout_all(request: Request, response: Response, authorization: str | None = Header(default=None)):
+    if not _local_or_paired(request, authorization):
+        raise HTTPException(401, "Authenticated access is required to log every device out")
+    ip = _client_ip(request)
+    token = _request_token(request, authorization)
+    me = await asyncio.to_thread(sessions.touch, token, ip, request.headers.get("user-agent"))
+    result = await asyncio.to_thread(sessions.revoke_all, ip, me)
+    # This device stays in: issue a fresh pass and hand it back once.
+    fresh = await asyncio.to_thread(remote_pairing.issue, "Browser device", ip, request.headers.get("user-agent", ""))
+    await asyncio.to_thread(sessions.register, str(fresh["token"]), ip, request.headers.get("user-agent", ""), "after log-out-all")
+    response.set_cookie(
+        "command_centre_remote_token", str(fresh["token"]), max_age=30 * 24 * 60 * 60,
+        httponly=True, samesite="lax", secure=False, path="/",
+    )
+    return {"ok": True, "token": fresh["token"], **result}
+
+
+@app.get("/api/pair")
+async def api_pair_list(request: Request, authorization: str | None = Header(default=None)):
+    if not _local_or_paired(request, authorization):
+        raise HTTPException(401, "Authenticated access is required to see sign-in requests")
+    requests = await asyncio.to_thread(remote_pairing.pending)
+    return {"requests": [{**item, "device": sessions.ua_short(item.get("ua"))} for item in requests]}
+
+
+@app.post("/api/pair/decide")
+async def api_pair_decide(request: Request, body: dict[str, Any] = Body(default={}), authorization: str | None = Header(default=None)):
+    if not _local_or_paired(request, authorization):
+        raise HTTPException(401, "Authenticated access is required to approve a sign-in")
+    code = str(body.get("code") or "").strip() if isinstance(body, dict) else ""
+    ok = bool(body.get("ok")) if isinstance(body, dict) else False
+    if not re.fullmatch(r"[0-9]{6}", code):
+        raise HTTPException(400, "send a 6-digit code")
+    ip = _client_ip(request)
+    result = await asyncio.to_thread(remote_pairing.approve if ok else remote_pairing.deny, code)
+    if result.get("state") == "not_found":
+        raise HTTPException(404, "That code ran out or was already used")
+    await asyncio.to_thread(sessions.audit, "pair-approve" if ok else "pair-deny", ip, code=code, by="audit-page", device_name=result.get("device_name"))
+    return {"ok": True, "state": result.get("state"), "device_name": result.get("device_name")}
+
+
+# -- Live changes feed (rows other chats post about live systems) --
+
+def _review_authorized(request: Request, authorization: str | None) -> bool:
+    supplied = (authorization or "")[7:].strip() if (authorization or "").lower().startswith("bearer ") else ""
+    expected = os.getenv("COMMAND_CENTRE_REVIEW_TOKEN", "").strip()
+    if supplied and expected and hmac.compare_digest(supplied.encode(), expected.encode()):
+        return True
+    if supplied and work.api_token_matches(supplied):
+        return True
+    return _client_ip(request) in {"127.0.0.1", "::1", "localhost"}
+
+
+@app.post("/changes/rows")
+async def api_changes_rows(request: Request, authorization: str | None = Header(default=None)):
+    if not _review_authorized(request, authorization):
+        return JSONResponse(status_code=401, content={"error": "needs Authorization: Bearer <review token>"}, headers={"WWW-Authenticate": "Bearer"})
+    raw = await request.body()
+    if len(raw) > changes.MAX_BODY:
+        return JSONResponse(status_code=413, content={"error": "over 8 KB"})
+    try:
+        body = json.loads(raw or b"{}")
+    except ValueError:
+        return JSONResponse(status_code=400, content={"error": "send JSON"})
+    code, answer = await asyncio.to_thread(changes.upsert, body)
+    await publish(Event(type="changes.row", task_id="system", payload={"rev": changes.rev()}))
+    return JSONResponse(status_code=code, content=answer)
+
+
+@app.get("/api/changes")
+async def api_changes(
+    request: Request,
+    project: str = "",
+    limit: int = 300,
+    authorization: str | None = Header(default=None),
+):
+    if not _local_or_paired(request, authorization):
+        raise HTTPException(401, "Authenticated access is required for the changes feed")
+    return await asyncio.to_thread(changes.listing, project[:40], limit)
+
+
+@app.get("/api/changes/archive.json")
+async def api_changes_archive(request: Request, authorization: str | None = Header(default=None)):
+    if not _local_or_paired(request, authorization):
+        raise HTTPException(401, "Authenticated access is required for the changes archive")
+    document = await asyncio.to_thread(changes.archive_doc)
+    name = f"live-changes-{changes.today()}.json"
+    return JSONResponse(content=document, headers={"Content-Disposition": f'attachment; filename="{name}"'})
+
+
+@app.post("/api/machines/{machine_id}/input")
+async def api_machine_virtual_input(
+    machine_id: str,
+    request: Request,
+    body: dict[str, Any] = Body(default={}),
+    authorization: str | None = Header(default=None),
+    x_command_centre_token: str | None = Header(default=None),
+):
+    """Inject virtual input only for an explicitly authenticated remote client."""
+    if machine_id != "local":
+        raise HTTPException(404, "Only the local machine is available right now")
+    if not remote_access_authorized(authorization, x_command_centre_token, request.cookies.get("command_centre_remote_token")):
+        raise HTTPException(401, "Authenticated remote access is required for virtual input")
+    action = str(body.get("action") or "")
+    try:
+        result = await asyncio.to_thread(input_control.send, action, x=body.get("x"), y=body.get("y"), button=str(body.get("button") or "left"), delta=int(body.get("delta") or 0), key=str(body.get("key") or ""), keys=body.get("keys") if isinstance(body.get("keys"), list) else None)
+        await publish(Event(type="remote.virtual_input", task_id="system", payload={"action": action, "virtual": True}))
+        return result
+    except (WorkerError, ValueError, TypeError) as exc:
+        raise HTTPException(400, str(exc))
+
+
+@app.websocket("/ws/machines/{machine_id}/screen")
+async def machine_screen_stream(websocket: WebSocket, machine_id: str):
+    await websocket.accept()
+    if machine_id != "local":
+        await websocket.send_text(json.dumps({"type": "error", "error": "Only the local machine is available right now"}))
+        await websocket.close(code=1008)
+        return
+    try:
+        try:
+            quality = max(40, min(int(websocket.query_params.get("quality", "78")), 90))
+        except ValueError:
+            quality = 78
+        try:
+            width = max(800, min(int(websocket.query_params.get("width", "1920")), 1920))
+        except ValueError:
+            width = 1920
+        try:
+            fps = max(1.0, min(float(websocket.query_params.get("fps", "4")), 8.0))
+        except ValueError:
+            fps = 4.0
+        frame_delay = 1.0 / fps
+        logger.info("screen stream connected: machine=%s quality=%s width=%s fps=%s", machine_id, quality, width, fps)
+        # first frame quickly
+        while True:
+            try:
+                frame = await asyncio.to_thread(machine_control.capture_screen_base64, quality, width)
+                await websocket.send_text(json.dumps({"type": "frame", "ts": int(asyncio.get_event_loop().time() * 1000), "jpeg_b64": frame}))
+            except WorkerError as exc:
+                await websocket.send_text(json.dumps({"type": "error", "error": str(exc)}))
+                await asyncio.sleep(2)
+                continue
+            except Exception as exc:
+                await websocket.send_text(json.dumps({"type": "error", "error": f"Capture failed: {exc}"}))
+                await asyncio.sleep(2)
+                continue
+            await asyncio.sleep(frame_delay)
+    except WebSocketDisconnect:
+        logger.info("screen stream disconnected: machine=%s", machine_id)
+    except Exception:
+        pass
+    finally:
+        try:
+            await websocket.close()
+        except Exception:
+            pass
 
 
 @app.websocket("/ws/tasks/{task_id}")

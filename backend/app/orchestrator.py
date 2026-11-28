@@ -49,6 +49,18 @@ def is_web_request(prompt: str) -> bool:
     return any(term in lowered for term in WEB_INTENT_TERMS)
 
 
+DOCKER_INTENT_TERMS = (
+    "docker", "container", "compose", "image", "podman", "kubernetes", "kubectl",
+    "restart the container", "start the container", "stop the container",
+)
+
+
+def is_docker_request(prompt: str) -> bool:
+    """Recognise container/engine requests that should stay on the docker route."""
+    lowered = " ".join(prompt.lower().split())
+    return any(term in lowered for term in DOCKER_INTENT_TERMS)
+
+
 def _looks_like_local_action(prompt: str) -> bool:
     """Conservative parser fallback when a local model emits broken JSON."""
     lowered = " ".join(prompt.lower().split())

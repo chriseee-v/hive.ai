@@ -1,0 +1,29 @@
+# Synced music for the Command Centre: snapserver + the URL player (deploy/music/player.py).
+#   docker compose -f deploy/music/docker-compose.yml up -d --build
+# Then open the browser player at http://<this-pc>:1780 and point a snapclient at
+# tcp://<this-pc>:1704. The deck's Music tab controls the queue through the player API.
+name: chill-music
+services:
+  music:
+    build: .
+    image: chill-music
+    container_name: chill-music
+    restart: unless-stopped
+    # No cap_drop/read_only here: the player runs snapserver as a child and writes
+    # its fifo + state under /data/music and /tmp.
+    environment:
+      - TZ=UTC
+      - MUSIC_DATA=/data/music
+      - MUSIC_API_HOST=0.0.0.0
+      - MUSIC_API_PORT=1791
+      - MUSIC_PROXY=${COMMAND_CENTRE_MUSIC_PROXY:-}
+    ports:
+      # Player control API: host loopback only (the backend reads the token from the same folder).
+      - "127.0.0.1:1791:1791"
+      # Browser player (snapweb) and the synced audio stream.
+      - "1780:1780"
+      - "1704:1704"
+    volumes:
+      - ./data:/data/music
+    tmpfs:
+      - /tmp:size=256m,mode=1777

@@ -1,0 +1,310 @@
+{
+  "format": 2,
+  "key": "todo-key",
+  "title": "TODO: name this system",
+  "summary": "TODO: one or two plain lines on what the whole thing is and who it is for.",
+  "banner": "Plan only. Nothing here is approved or built yet.",
+  "legend": [
+    {
+      "tone": "accent",
+      "label": "Ours: the thing being built"
+    },
+    {
+      "tone": "data",
+      "label": "Data moving between our parts"
+    },
+    {
+      "tone": "admin",
+      "label": "A person: taps, sign-in"
+    },
+    {
+      "tone": "out",
+      "label": "Someone else's service"
+    }
+  ],
+  "layout": {
+    "dir": "row"
+  },
+  "nodes": [
+    {
+      "id": "people",
+      "kind": "zone",
+      "name": "People",
+      "tone": "admin",
+      "phase": 1,
+      "sub": [
+        "who uses it"
+      ]
+    },
+    {
+      "id": "user",
+      "kind": "box",
+      "parent": "people",
+      "name": "The user",
+      "tone": "admin",
+      "state": "existing",
+      "phase": 1,
+      "does": "TODO: who opens this and what they want to get done."
+    },
+    {
+      "id": "admin-person",
+      "kind": "box",
+      "parent": "people",
+      "name": "An operator",
+      "tone": "admin",
+      "state": "existing",
+      "phase": 2,
+      "does": "TODO: who runs or supports the system day to day."
+    },
+    {
+      "id": "ours",
+      "kind": "zone",
+      "name": "Our system",
+      "tone": "accent",
+      "phase": 1,
+      "sub": [
+        "the parts we build"
+      ]
+    },
+    {
+      "id": "app",
+      "kind": "box",
+      "parent": "ours",
+      "name": "The app",
+      "tone": "accent",
+      "state": "new",
+      "status": "planned",
+      "phase": 1,
+      "does": "TODO: the front the user sees and taps.",
+      "cost": "TODO",
+      "risk": "TODO"
+    },
+    {
+      "id": "api",
+      "kind": "box",
+      "parent": "ours",
+      "name": "The service",
+      "tone": "accent",
+      "state": "new",
+      "status": "planned",
+      "phase": 1,
+      "does": "TODO: the part that does the work and holds the rules.",
+      "cost": "TODO"
+    },
+    {
+      "id": "store",
+      "kind": "box",
+      "parent": "ours",
+      "name": "The store",
+      "tone": "accent",
+      "state": "new",
+      "status": "planned",
+      "phase": 2,
+      "does": "TODO: where data is kept."
+    },
+    {
+      "id": "outside",
+      "kind": "zone",
+      "name": "Outside (not ours)",
+      "tone": "out",
+      "phase": 2,
+      "sub": [
+        "services we call"
+      ]
+    },
+    {
+      "id": "vendor",
+      "kind": "box",
+      "parent": "outside",
+      "name": "A provider",
+      "tone": "out",
+      "state": "existing",
+      "phase": 2,
+      "does": "TODO: the outside service you depend on."
+    },
+    {
+      "id": "pay",
+      "kind": "box",
+      "parent": "outside",
+      "name": "Payments",
+      "tone": "out",
+      "state": "existing",
+      "phase": 2,
+      "does": "TODO: who takes the money, if any."
+    }
+  ],
+  "flows": [
+    {
+      "id": "f1",
+      "from": "user",
+      "to": "app",
+      "kind": "admin",
+      "label": "opens and taps",
+      "n": 1,
+      "phase": 1
+    },
+    {
+      "id": "f2",
+      "from": "app",
+      "to": "api",
+      "kind": "data",
+      "label": "sends requests",
+      "n": 2,
+      "phase": 1,
+      "animated": true
+    },
+    {
+      "id": "f3",
+      "from": "api",
+      "to": "store",
+      "kind": "data",
+      "label": "reads and writes",
+      "n": 3,
+      "phase": 2
+    },
+    {
+      "id": "f4",
+      "from": "api",
+      "to": "vendor",
+      "kind": "out",
+      "label": "calls the provider",
+      "n": 4,
+      "phase": 2
+    },
+    {
+      "id": "f5",
+      "from": "admin-person",
+      "to": "api",
+      "kind": "admin",
+      "label": "runs and checks",
+      "n": 5,
+      "phase": 2
+    },
+    {
+      "id": "f6",
+      "from": "api",
+      "to": "pay",
+      "kind": "out",
+      "label": "takes payment",
+      "n": 6,
+      "phase": 2
+    }
+  ],
+  "phases": [
+    {
+      "n": 1,
+      "name": "First slice",
+      "caption": "TODO: what exists after the first slice — the user can open the app and it answers.",
+      "hours": 40
+    },
+    {
+      "n": 2,
+      "name": "The rest",
+      "caption": "TODO: what the second phase adds — the store, the provider and payments.",
+      "hours": 60
+    }
+  ],
+  "decisions": [
+    {
+      "id": "d1",
+      "q": "TODO: the first open question?",
+      "options": [
+        "TODO option A",
+        "TODO option B"
+      ],
+      "rec": "TODO option A"
+    }
+  ],
+  "views": [
+    {
+      "id": "map",
+      "type": "map",
+      "title": "The system"
+    },
+    {
+      "id": "plan",
+      "type": "plan",
+      "title": "Build plan"
+    },
+    {
+      "id": "conns",
+      "type": "table",
+      "title": "Connections",
+      "note": "Numbers match the badges on the map.",
+      "head": [
+        "#",
+        "From",
+        "To",
+        "What travels",
+        "Who can read it"
+      ],
+      "rows": [
+        [
+          "1",
+          "The user",
+          "The app",
+          "Taps and answers",
+          "TODO"
+        ],
+        [
+          "2",
+          "The app",
+          "The service",
+          "Requests",
+          "TODO"
+        ],
+        [
+          "3",
+          "The service",
+          "The store",
+          "Data",
+          "TODO"
+        ],
+        [
+          "4",
+          "The service",
+          "A provider",
+          "TODO",
+          "TODO"
+        ],
+        [
+          "5",
+          "An operator",
+          "The service",
+          "Admin actions",
+          "TODO"
+        ],
+        [
+          "6",
+          "The service",
+          "Payments",
+          "TODO",
+          "TODO"
+        ]
+      ]
+    },
+    {
+      "id": "cost",
+      "type": "cards",
+      "title": "Cost and risks",
+      "decisions": true,
+      "cards": [
+        {
+          "title": "Cost",
+          "items": [
+            "TODO: what it costs to run",
+            "TODO: what a user costs us"
+          ]
+        },
+        {
+          "title": "Risks",
+          "tone": "warn",
+          "items": [
+            "TODO: the main risk",
+            "TODO: a second risk"
+          ]
+        }
+      ]
+    }
+  ]
+}

@@ -167,3 +167,60 @@ def status() -> dict[str, Any]:
         "dataset": DATASET,
         "cognee_installed": __import__("importlib.util").util.find_spec("cognee") is not None,
     }
+
+
+# --- Procedural memory ------------------------------------------------------
+# SQLite-backed, dependency-free implementation. Cognee can enrich this later;
+# procedures are always available locally and are never required for a task.
+
+_PROCEDURAL_TERMS = (
+    "how did", "how do i", "steps", "procedure", "walkthrough", "recipe",
+    "last time", "the way we", "runbook", "guide me",
+)
+_PROCEDURE_SEED = (
+    "To start the Hivedeck command centre, run .\\start-command-centre.ps1 from the "
+    "project root; stop it with .\\stop-command-centre.ps1. The dashboard is on port "
+    "3001 and the API on port 8001."
+)
+
+
+def should_recall_procedural(query: str) -> bool:
+    lowered = " ".join(query.lower().split())
+    return any(term in lowered for term in _PROCEDURAL_TERMS)
+
+
+def ensure_procedural_seed() -> None:
+    """Idempotently store a small starter procedure so recall is useful on a fresh DB."""
+    if not _enabled():
+        return
+    with _connect() as connection:
+        exists = connection.execute(
+            "SELECT 1 FROM memory_items WHERE kind = 'procedure' AND content = ? LIMIT 1",
+            (_PROCEDURE_SEED,),
+        ).fetchone()
+        if not exists:
+            connection.execute(
+                "INSERT INTO memory_items(kind, content, verified, created_at, updated_at) "
+                "VALUES('procedure', ?, 1, ?, ?)",
+                (_PROCEDURE_SEED, _now(), _now()),
+            )
+            connection.commit()
+
+
+async def learn_procedure_from_success(prompt: str, result: str, tool: str | None = None) -> None:
+    """Remember a successful task as a reusable procedure."""
+    if not _enabled():
+        return
+    content = json.dumps(
+        {"request": prompt[:2000], "confirmed_result": result[:4000], "tool": tool},
+        ensure_ascii=False,
+    )
+    _remember_sqlite("procedure", content, True)
+
+
+async def recall_procedural(query: str, limit: int = 3) -> list[dict[str, Any]]:
+    """Return only procedure-shaped memories, newest first."""
+    if not _enabled():
+        return []
+    items = await recall(query, limit=max(limit * 4, 10))
+    return [item for item in items if item.get("kind") == "procedure"][:limit]

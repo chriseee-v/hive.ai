@@ -1,0 +1,29 @@
+﻿# Docker-based T3 for Hivedeck.
+# All chats, context, provider sessions and agent state live in the named volume
+# t3_home, NOT on the Windows host. Hivedeck connects to port 3773.
+# The docker socket is mounted so agents in this container can run commands on
+# the machine where Hivedeck runs (via helper containers with host mounts).
+name: hivedeck-t3
+services:
+  t3:
+    image: ghcr.io/hambn/t3code:latest
+    container_name: hivedeck-t3
+    restart: unless-stopped
+    ports:
+      - "3773:3773"
+    volumes:
+      - t3_home:/home/sysadmin
+      - /var/run/docker.sock:/var/run/docker.sock
+      - C:/projects/hivedeck.ai:/workspace
+    working_dir: /workspace
+    command:
+      - --auto-bootstrap-project-from-cwd
+    environment:
+      T3CODE_HOME: /home/sysadmin/.t3
+      T3CODE_DOCKER_SOCKET: /var/run/docker.sock
+    # Docker Desktop mounts the socket as root:root (0660), so the agent needs
+    # root in the container to reach it and run host commands via helper containers.
+    user: "0:0"
+
+volumes:
+  t3_home:

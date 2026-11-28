@@ -1,0 +1,245 @@
+﻿#!/usr/bin/env python3
+"""work: add and update tasks on the Command Centre work tracker from any chat.
+
+  work add "title" -p hivedeck.ai [--due 2026-11-04] [--high|--low] [--waiting-on Bob] [--ref "ADO 5959"] [--note ...]
+  work list [-p hivedeck.ai] [--all] [-s doing,waiting] [-q text]
+  work done <id or unique title words>
+  work set <id or words> status=doing [due=2026-11-04 ...]
+  work note <id or words> "text"
+  work projects
+  work today                          # today's list: what is planned and how many are done
+  work today add "title" [-p hivedeck.ai]     # add a to-do for today
+  work today <id or words>            # plan an existing task for today
+  work today drop <id or words>       # take it off today's list (the task stays in Work)
+  (any of them with -d tomorrow, or -d 2026-11-06, for another day)
+
+Calls the board's /api/v1 with the token written to .run/admin/work-api-token
+(the Work tab shows it). Set WORK_API_URL to point at another host, and
+WORK_API_TOKEN_FILE to use a different token file.
+"""
+from __future__ import annotations
+
+import argparse
+import datetime
+import json
+import os
+import re
+import sys
+import urllib.error
+import urllib.parse
+import urllib.request
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+URL = (os.environ.get("WORK_API_URL") or f"http://127.0.0.1:{os.environ.get('COMMAND_CENTRE_API_PORT') or '8001'}").rstrip("/")
+TOKEN = os.path.expanduser(os.environ.get("WORK_API_TOKEN_FILE") or str(ROOT / ".run" / "admin" / "work-api-token"))
+
+
+def die(msg: str) -> None:
+    print(f"work: {msg}", file=sys.stderr)
+    sys.exit(1)
+
+
+def call(method: str, path: str, body=None):
+    try:
+        token = Path(TOKEN).read_text(encoding="utf-8").strip()
+    except OSError:
+        die(f"no token at {TOKEN} (open the Work tab once to create it)")
+    data = json.dumps(body).encode() if body is not None else None
+    request = urllib.request.Request(
+        URL + "/api/v1" + path,
+        data=data,
+        method=method,
+        headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=15) as response:
+            return json.load(response)
+    except urllib.error.HTTPError as exc:
+        try:
+            message = json.load(exc).get("error")
+        except ValueError:
+            message = ""
+        die(f"{exc.code} {message or exc.reason}")
+    except OSError as exc:
+        die(f"board not reachable at {URL} ({exc})")
+    return {}
+
+
+def source() -> str:
+    if os.environ.get("WORK_SOURCE"):
+        return os.environ["WORK_SOURCE"]
+    return Path.cwd().name
+
+
+def resolve(words, on_day=None) -> str:
+    """A task id as given, or the one open task whose title has all these words."""
+    if len(words) == 1 and re.fullmatch(r"t[0-9a-f]{10}", words[0]):
+        return words[0]
+    wanted = [word.lower() for word in " ".join(words).split()]
+    query = {"open": "1"}
+    if on_day:
+        query["today"] = on_day
+    tasks = call("GET", "/tasks?" + urllib.parse.urlencode(query))["tasks"]
+    hits = [task for task in tasks if all(word in task["title"].lower() for word in wanted)]
+    if len(hits) == 1:
+        return hits[0]["id"]
+    if not hits:
+        die(f"no open task matches '{' '.join(words)}'")
+    die("more than one task matches:\n" + "\n".join(line(task) for task in hits))
+    return ""
+
+
+def line(task) -> str:
+    bits = [task["id"], f"[{task['status']}]", task.get("project_name") or "-", task["title"]]
+    if task.get("priority") == "high":
+        bits.insert(2, "!")
+    if task.get("due"):
+        bits.append(f"(due {task['due']})")
+    if task.get("waiting_on"):
+        bits.append(f"(waiting on {task['waiting_on']})")
+    if task.get("ref"):
+        bits.append(f"[{task['ref']}]")
+    return "  ".join(bits)
+
+
+def day_words(value: str):
+    value = (value or "today").lower()
+    if value in ("today", "tomorrow"):
+        day = datetime.date.today() + datetime.timedelta(days=1 if value == "tomorrow" else 0)
+    elif re.fullmatch(r"\d{4}-\d\d-\d\d", value):
+        try:
+            day = datetime.date.fromisoformat(value)
+        except ValueError:
+            die(f"'{value}' is not a date")
+    else:
+        die("the day is today, tomorrow or YYYY-MM-DD")
+    label = day.strftime("%a ") + str(day.day) + day.strftime(" %b")
+    return value, ("Today" if value == "today" else "Tomorrow" if value == "tomorrow" else "") + (" " if value in ("today", "tomorrow") else "") + label
+
+
+def today_cmd(options, src: str) -> None:
+    day, label = day_words(options.date)
+    words = list(options.words)
+    if words and words[0] == "add":
+        if len(words) < 2:
+            die('work today add "title" [-p hivedeck.ai]')
+        body = {"title": " ".join(words[1:]), "source": src, "today": day}
+        for key in ("project", "note", "ref"):
+            if getattr(options, key) is not None:
+                body[key] = getattr(options, key)
+        if options.high or options.low:
+            body["priority"] = "high" if options.high else "low"
+        out = call("POST", "/tasks", body)
+        if options.json:
+            return print(json.dumps(out, indent=1))
+        print(("added to " if out["created"] else "planned for (already in Work)  ") + label.lower() + "  " + line(out["task"]))
+    elif words and words[0] in ("drop", "remove"):
+        if len(words) < 2:
+            die("work today drop <task id or title words>")
+        out = call("PATCH", f"/tasks/{resolve(words[1:], day)}", {"today": "", "source": src})
+        print(json.dumps(out, indent=1) if options.json else "off the list  " + line(out["task"]))
+    elif words:
+        out = call("PATCH", f"/tasks/{resolve(words)}", {"today": day, "source": src})
+        print(json.dumps(out, indent=1) if options.json else f"planned for {label.lower()}  " + line(out["task"]))
+    else:
+        out = call("GET", "/tasks?" + urllib.parse.urlencode({"today": day}))
+        if options.json:
+            return print(json.dumps(out, indent=1))
+        tasks = out["tasks"]
+        done = sum(1 for task in tasks if task["status"] == "done")
+        print(f"{label}: {done} of {len(tasks)} done" if tasks else f'{label}: nothing planned yet  (work today add "title")')
+        for task in tasks:
+            print(("  [x] " if task["status"] == "done" else "  [ ] ") + line(task))
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(prog="work", description=__doc__.split("\n")[0])
+    parser.add_argument("--source", default=None, help="which chat is making the change")
+    parser.add_argument("--json", action="store_true", help="print the raw JSON answer")
+    sub = parser.add_subparsers(dest="cmd", required=True)
+    add = sub.add_parser("add")
+    add.add_argument("title")
+    add.add_argument("-p", "--project")
+    add.add_argument("--due")
+    add.add_argument("--waiting-on")
+    add.add_argument("--ref")
+    add.add_argument("--note")
+    add.add_argument("--link")
+    add.add_argument("--status")
+    group = add.add_mutually_exclusive_group()
+    group.add_argument("--high", action="store_true")
+    group.add_argument("--low", action="store_true")
+    listing = sub.add_parser("list")
+    listing.add_argument("-p", "--project")
+    listing.add_argument("--all", action="store_true", help="include done tasks")
+    listing.add_argument("-s", "--status")
+    listing.add_argument("-q", "--query")
+    done = sub.add_parser("done")
+    done.add_argument("task", nargs="+")
+    update = sub.add_parser("set")
+    update.add_argument("task")
+    update.add_argument("changes", nargs="+", metavar="field=value")
+    note = sub.add_parser("note")
+    note.add_argument("task", nargs="+")
+    note.add_argument("text")
+    sub.add_parser("projects")
+    today = sub.add_parser("today", help="today's list")
+    today.add_argument("words", nargs="*", help='add "title" | drop <task> | <task>')
+    today.add_argument("-p", "--project")
+    today.add_argument("-d", "--date", default="today", help="today (default), tomorrow or YYYY-MM-DD")
+    today.add_argument("--note")
+    today.add_argument("--ref")
+    day_group = today.add_mutually_exclusive_group()
+    day_group.add_argument("--high", action="store_true")
+    day_group.add_argument("--low", action="store_true")
+    options = parser.parse_args()
+    src = options.source or source()
+
+    if options.cmd == "add":
+        body = {"title": options.title, "source": src}
+        for key in ("project", "due", "waiting_on", "ref", "note", "link", "status"):
+            if getattr(options, key) is not None:
+                body[key] = getattr(options, key)
+        if options.high or options.low:
+            body["priority"] = "high" if options.high else "low"
+        out = call("POST", "/tasks", body)
+        if options.json:
+            return print(json.dumps(out, indent=1))
+        print(("added  " if out["created"] else "updated (already there)  ") + line(out["task"]))
+    elif options.cmd == "list":
+        query = {key: value for key, value in (("project", options.project), ("status", options.status), ("q", options.query)) if value}
+        if not options.all and not options.status:
+            query["open"] = "1"
+        out = call("GET", "/tasks?" + urllib.parse.urlencode(query))
+        if options.json:
+            return print(json.dumps(out, indent=1))
+        print("\n".join(line(task) for task in out["tasks"]) or "no tasks")
+    elif options.cmd == "done":
+        out = call("POST", f"/tasks/{resolve(options.task)}/done", {"source": src})
+        print(json.dumps(out, indent=1) if options.json else "done  " + line(out["task"]))
+    elif options.cmd == "set":
+        body = {"source": src}
+        for change in options.changes:
+            if "=" not in change:
+                die(f"'{change}' is not field=value")
+            key, value = change.split("=", 1)
+            body[key.strip().replace("-", "_")] = value
+        out = call("PATCH", f"/tasks/{resolve([options.task])}", body)
+        print(json.dumps(out, indent=1) if options.json else "updated  " + line(out["task"]))
+    elif options.cmd == "note":
+        out = call("POST", f"/tasks/{resolve(options.task)}/note", {"text": options.text, "source": src})
+        print(json.dumps(out, indent=1) if options.json else "noted  " + line(out["task"]))
+    elif options.cmd == "today":
+        today_cmd(options, src)
+    elif options.cmd == "projects":
+        out = call("GET", "/projects")
+        if options.json:
+            return print(json.dumps(out, indent=1))
+        for project in out["projects"]:
+            if not project["archived"]:
+                print(f"{project['id']}  {project['name']}  ({project['open_tasks']} open)  {project['client']}")
+
+
+if __name__ == "__main__":
+    main()
