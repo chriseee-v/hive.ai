@@ -1,14 +1,30 @@
-"""Hivedeck hive agent: connects out to the hub, reports status, runs allowed actions."""
+"""Hivedeck hive agent — fast, resilient bridge between the EC2 hub and this Windows machine.
+
+Design goals:
+  * Fast: one pooled HTTP client, commands handled concurrently, status cached.
+  * Break-proof: auto-reconnect with backoff+jitter, per-command timeout, no
+    single failing command can kill the loop, graceful shutdown.
+  * Observable: structured logs to file + console, connection state events.
+
+Protocol: WebSocket to /ws/agent?token=...; hello -> command -> command_result.
+Actions: status, shell, ps5, api.
+"""
 from __future__ import annotations
 
 import asyncio
 import json
 import os
 import platform
+import random
+import signal
 import socket
 import subprocess
+import sys
+import time
 import traceback
+from datetime import datetime, timezone
 from pathlib import Path
+from typing import Any
 
 import httpx
 import psutil
@@ -17,21 +33,41 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
+# --- configuration -----------------------------------------------------------
 HUB_URL = os.getenv("HUB_URL", "http://127.0.0.1:8787").rstrip("/")
 DEVICE_TOKEN = os.getenv("DEVICE_TOKEN", "").strip()
 PAIRING_CODE = os.getenv("PAIRING_CODE", "").strip()
 DEVICE_NAME = os.getenv("DEVICE_NAME", socket.gethostname())
 DEVICE_DESCRIPTION = os.getenv("DEVICE_DESCRIPTION", "")
-CAPABILITIES = [c.strip() for c in os.getenv("DEVICE_CAPABILITIES", "status,shell,windows").split(",") if c.strip()]
+CAPABILITIES = [c.strip() for c in os.getenv(
+    "DEVICE_CAPABILITIES", "status,shell,windows,hivedeck,ps5,music,lights"
+).split(",") if c.strip()]
 SHELL_TIMEOUT = int(os.getenv("SHELL_TIMEOUT", "120"))
-HEARTBEAT = int(os.getenv("AGENT_HEARTBEAT_SECONDS", "20"))
+HEARTBEAT = max(5, int(os.getenv("AGENT_HEARTBEAT_SECONDS", "15")))
+COMMAND_TIMEOUT = max(10, int(os.getenv("AGENT_COMMAND_TIMEOUT", "150")))
+RECONNECT_MIN = float(os.getenv("AGENT_RECONNECT_MIN", "1"))
+RECONNECT_MAX = float(os.getenv("AGENT_RECONNECT_MAX", "30"))
+LOCAL_URL = os.getenv("LOCAL_HIVEDECK_URL", "http://127.0.0.1:8001").rstrip("/")
 TOKEN_FILE = Path(os.getenv("DEVICE_TOKEN_FILE", ".device_token"))
+LOG_FILE = Path(os.getenv("AGENT_LOG_FILE", "logs/hive-agent.log"))
+
+_stop = asyncio.Event()
+_http: httpx.AsyncClient | None = None
+_status_cache: dict[str, Any] = {"t": 0.0, "v": None}
 
 
-def save_token(token: str) -> None:
-    TOKEN_FILE.write_text(token, encoding="utf-8")
+def log(level: str, message: str) -> None:
+    line = f"{datetime.now(timezone.utc).isoformat()} [{level}] {message}"
+    print(line, flush=True)
+    try:
+        LOG_FILE.parent.mkdir(parents=True, exist_ok=True)
+        with LOG_FILE.open("a", encoding="utf-8") as fh:
+            fh.write(line + "\n")
+    except OSError:
+        pass
 
 
+# --- token / pairing ---------------------------------------------------------
 def load_token() -> str:
     global DEVICE_TOKEN
     if DEVICE_TOKEN:
@@ -41,90 +77,97 @@ def load_token() -> str:
     return DEVICE_TOKEN
 
 
-async def pair_if_needed() -> str:
+async def pair_if_needed(client: httpx.AsyncClient) -> str:
     token = load_token()
     if token:
         return token
     if not PAIRING_CODE:
         raise RuntimeError("DEVICE_TOKEN missing and PAIRING_CODE not set")
-    async with httpx.AsyncClient(timeout=30) as client:
-        response = await client.post(f"{HUB_URL}/api/pairing/use", json={
-            "code": PAIRING_CODE,
-            "name": DEVICE_NAME,
-            "description": DEVICE_DESCRIPTION,
-            "capabilities": CAPABILITIES,
-        })
-        response.raise_for_status()
-        token = str(response.json()["device_token"])
-        save_token(token)
-        print(f"Paired as {DEVICE_NAME}", flush=True)
-        return token
+    response = await client.post(f"{HUB_URL}/api/pairing/use", json={
+        "code": PAIRING_CODE,
+        "name": DEVICE_NAME,
+        "description": DEVICE_DESCRIPTION,
+        "capabilities": CAPABILITIES,
+    })
+    response.raise_for_status()
+    token = str(response.json()["device_token"])
+    TOKEN_FILE.write_text(token, encoding="utf-8")
+    DEVICE_TOKEN = token
+    log("INFO", f"Paired as {DEVICE_NAME}")
+    return token
 
 
-def system_status() -> dict:
+# --- action handlers ---------------------------------------------------------
+def _system_status() -> dict:
+    now = time.monotonic()
+    if _status_cache["v"] and now - _status_cache["t"] < 5:
+        return _status_cache["v"]
     vm = psutil.virtual_memory()
     disk = psutil.disk_usage(str(Path.home().anchor or "/"))
-    return {
+    result = {
         "hostname": socket.gethostname(),
         "platform": platform.platform(),
-        "cpu_percent": psutil.cpu_percent(interval=0.2),
+        "cpu_percent": psutil.cpu_percent(interval=0.1),
         "memory": {"total": vm.total, "used": vm.used, "percent": vm.percent},
         "disk": {"total": disk.total, "used": disk.used, "percent": disk.percent},
         "capabilities": CAPABILITIES,
+        "agent_version": "2.0.0",
     }
+    _status_cache.update(t=now, v=result)
+    return result
 
 
-def run_shell(command: str, cwd: str | None = None, timeout: int = SHELL_TIMEOUT) -> dict:
+def _run_shell(command: str, cwd: str | None = None, timeout: int = SHELL_TIMEOUT) -> dict:
     if platform.system().lower().startswith("win"):
         cmd = ["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", command]
     else:
         cmd = ["bash", "-lc", command]
     try:
-        proc = subprocess.run(cmd, cwd=cwd or None, capture_output=True, text=True,
-                              timeout=max(1, min(timeout, 600)), shell=False)
+        proc = subprocess.run(
+            cmd, cwd=cwd or None, capture_output=True, text=True,
+            timeout=max(1, min(timeout, 600)), shell=False,
+            stdin=subprocess.DEVNULL,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0,
+        )
         return {"exit_code": proc.returncode, "stdout": proc.stdout[-20000:],
                 "stderr": proc.stderr[-20000:], "timed_out": False}
     except subprocess.TimeoutExpired as exc:
-        out = (exc.stdout or b"") if isinstance(exc.stdout, bytes) else (exc.stdout or "").encode()
-        err = (exc.stderr or b"") if isinstance(exc.stderr, bytes) else (exc.stderr or "").encode()
-        return {"exit_code": None, "stdout": out.decode(errors="replace")[-20000:],
-                "stderr": (err.decode(errors="replace") + "\n[TIMED OUT]")[-20000:], "timed_out": True}
+        out = exc.stdout if isinstance(exc.stdout, str) else (exc.stdout or b"").decode(errors="replace")
+        err = exc.stderr if isinstance(exc.stderr, str) else (exc.stderr or b"").decode(errors="replace")
+        return {"exit_code": None, "stdout": out[-20000:],
+                "stderr": (err + "\n[TIMED OUT]")[-20000:], "timed_out": True}
     except Exception as exc:
         return {"exit_code": None, "stdout": "", "stderr": str(exc), "timed_out": False}
 
 
-def _ps5(payload: dict) -> dict:
-    """Proxy PS5 actions to the local Hivedeck backend on this Windows machine."""
-    base = os.getenv("LOCAL_HIVEDECK_URL", "http://127.0.0.1:8001").rstrip("/")
+async def _ps5(payload: dict, client: httpx.AsyncClient) -> dict:
     op = str(payload.get("op") or "refresh").strip() or "refresh"
     try:
-        with httpx.Client(timeout=90) as client:
-            if op in {"refresh", "view", "status"}:
-                response = client.get(f"{base}/api/ps5", params={"force": "true"})
-            else:
-                # Game/UI actions need the Remote Play bridge; start it if down.
-                if op in {"launch", "play_selected", "play_library_game", "close_game", "go_home", "close_selected"}:
-                    for port in (8765, 8766):
-                        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
-                            if probe.connect_ex(("127.0.0.1", port)) != 0:
-                                script = Path(__file__).resolve().parents[2] / "start-ps5-games.ps1"
-                                subprocess.run(
-                                    ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass",
-                                     "-File", str(script), "-NoBrowser"],
-                                    capture_output=True, text=True, timeout=60,
-                                )
-                                break
-                response = client.post(f"{base}/api/ps5/action", json={"op": op, **{
-                    k: v for k, v in payload.items() if k != "op"
-                }})
-            return response.json()
+        if op in {"refresh", "view", "status"}:
+            response = await client.get(f"{LOCAL_URL}/api/ps5", params={"force": "true"})
+        else:
+            if op in {"launch", "play_selected", "play_library_game", "close_game", "go_home", "close_selected"}:
+                down = False
+                for port in (8765, 8766):
+                    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+                        probe.settimeout(0.5)
+                        if probe.connect_ex(("127.0.0.1", port)) != 0:
+                            down = True
+                            break
+                if down:
+                    script = Path(__file__).resolve().parents[2] / "start-ps5-games.ps1"
+                    await asyncio.to_thread(subprocess.run, [
+                        "powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass",
+                        "-File", str(script), "-NoBrowser",
+                    ], capture_output=True, text=True, timeout=60)
+            extra = {k: v for k, v in payload.items() if k != "op"}
+            response = await client.post(f"{LOCAL_URL}/api/ps5/action", json={"op": op, **extra})
+        return response.json()
     except Exception as exc:
         return {"error": f"PS5 proxy failed: {exc}"}
 
 
-def _api_action(payload: dict) -> dict:
-    """Relay a deck API request to the local Hivedeck backend on this machine."""
-    base = os.getenv("LOCAL_HIVEDECK_URL", "http://127.0.0.1:8001").rstrip("/")
+async def _api_action(payload: dict, client: httpx.AsyncClient) -> dict:
     method = str(payload.get("method") or "GET").upper()
     path = str(payload.get("path") or "/")
     if not path.startswith("/"):
@@ -132,13 +175,12 @@ def _api_action(payload: dict) -> dict:
     query = payload.get("query") or {}
     body = payload.get("body")
     try:
-        with httpx.Client(timeout=120) as client:
-            response = client.request(
-                method, f"{base}{path}", params=query,
-                json=body if isinstance(body, (dict, list)) else None,
-                content=None if isinstance(body, (dict, list)) else (str(body).encode() if body is not None else None),
-                headers={"Content-Type": "application/json"} if body is not None else None,
-            )
+        response = await client.request(
+            method, f"{LOCAL_URL}{path}", params=query,
+            json=body if isinstance(body, (dict, list)) else None,
+            content=None if isinstance(body, (dict, list)) else (str(body).encode() if body is not None else None),
+            headers={"Content-Type": "application/json"} if body is not None else None,
+        )
         try:
             parsed = response.json()
         except Exception:
@@ -148,60 +190,126 @@ def _api_action(payload: dict) -> dict:
         return {"status": 502, "body": {"error": f"Local API relay failed: {exc}"}}
 
 
-def handle(msg: dict) -> dict:
+async def handle(msg: dict, client: httpx.AsyncClient) -> dict:
     action = msg.get("action")
-    if action == "status":
-        return system_status()
-    if action == "shell":
-        return run_shell(str(msg.get("command") or ""), cwd=msg.get("cwd"),
-                         timeout=int(msg.get("timeout", SHELL_TIMEOUT)))
-    if action == "ps5":
-        return _ps5(msg.get("payload") or {})
-    if action == "api":
-        return _api_action(msg.get("payload") or {})
-    return {"error": f"Unknown action: {action}"}
+    try:
+        if action == "status":
+            return _system_status()
+        if action == "shell":
+            return await asyncio.wait_for(asyncio.to_thread(
+                _run_shell, str(msg.get("command") or ""), msg.get("cwd"),
+                int(msg.get("timeout", SHELL_TIMEOUT))
+            ), timeout=COMMAND_TIMEOUT + 10)
+        if action == "ps5":
+            return await _ps5(msg.get("payload") or {}, client)
+        if action == "api":
+            return await _api_action(msg.get("payload") or {}, client)
+        if action == "ping":
+            return {"ok": True, "time": time.time()}
+        return {"error": f"Unknown action: {action}"}
+    except asyncio.TimeoutError:
+        return {"error": f"Action '{action}' timed out"}
+    except Exception as exc:
+        return {"error": str(exc), "traceback": traceback.format_exc()[-2000:]}
+
+
+# --- main loop ---------------------------------------------------------------
+async def _command_handler(ws, msg: dict, client: httpx.AsyncClient) -> None:
+    command_id = msg.get("command_id")
+    started = time.monotonic()
+    try:
+        result = await asyncio.wait_for(handle(msg, client), timeout=COMMAND_TIMEOUT)
+    except asyncio.TimeoutError:
+        result = {"error": f"Command timed out after {COMMAND_TIMEOUT}s"}
+    except Exception as exc:
+        result = {"error": str(exc), "traceback": traceback.format_exc()[-2000:]}
+    try:
+        await ws.send(json.dumps({
+            "type": "command_result",
+            "command_id": command_id,
+            "result": result,
+        }))
+        log("INFO", f"command {command_id} done in {time.monotonic() - started:.2f}s")
+    except Exception as exc:
+        log("ERROR", f"failed to send result for {command_id}: {exc}")
 
 
 async def agent_loop() -> None:
-    token = await pair_if_needed()
-    ws_url = HUB_URL.replace("https://", "wss://").replace("http://", "ws://") + f"/ws/agent?token={token}"
-    backoff = 2
-    while True:
-        try:
-            async with websockets.connect(ws_url, ping_interval=20, ping_timeout=20) as ws:
-                backoff = 2
-                await ws.send(json.dumps({"type": "hello", "capabilities": CAPABILITIES, "name": DEVICE_NAME}))
-                print("Connected to hub", flush=True)
+    global _http
+    async with httpx.AsyncClient(timeout=httpx.Timeout(120, connect=10), limits=httpx.Limits(max_connections=40)) as client:
+        _http = client
+        token = await pair_if_needed(client)
+        ws_url = HUB_URL.replace("https://", "wss://").replace("http://", "ws://") + f"/ws/agent?token={token}"
+        backoff = RECONNECT_MIN
+        while not _stop.is_set():
+            try:
+                async with websockets.connect(
+                    ws_url, ping_interval=20, ping_timeout=20,
+                    open_timeout=10, close_timeout=5, max_size=8 * 1024 * 1024,
+                ) as ws:
+                    backoff = RECONNECT_MIN
+                    await ws.send(json.dumps({
+                        "type": "hello", "capabilities": CAPABILITIES,
+                        "name": DEVICE_NAME, "version": "2.0.0",
+                    }))
+                    log("INFO", f"Connected to hub at {HUB_URL}")
 
-                async def heartbeat() -> None:
-                    while True:
-                        await asyncio.sleep(HEARTBEAT)
-                        await ws.send(json.dumps({"type": "heartbeat"}))
-
-                hb = asyncio.create_task(heartbeat())
-                try:
-                    async for raw in ws:
-                        msg = json.loads(raw)
-                        if msg.get("type") == "command":
+                    async def heartbeat() -> None:
+                        while not _stop.is_set():
+                            await asyncio.sleep(HEARTBEAT)
                             try:
-                                result = await asyncio.to_thread(handle, msg)
-                            except Exception as exc:
-                                result = {"error": str(exc), "traceback": traceback.format_exc()[-4000:]}
-                            await ws.send(json.dumps({
-                                "type": "command_result",
-                                "command_id": msg.get("command_id"),
-                                "result": result,
-                            }))
-                finally:
-                    hb.cancel()
-        except Exception as exc:
-            print(f"Connection error: {exc}; retrying in {backoff}s", flush=True)
-            await asyncio.sleep(backoff)
-            backoff = min(backoff * 2, 30)
+                                await ws.send(json.dumps({"type": "heartbeat", "status": _system_status()}))
+                            except Exception:
+                                break
+
+                    hb = asyncio.create_task(heartbeat())
+                    try:
+                        async for raw in ws:
+                            if _stop.is_set():
+                                break
+                            try:
+                                msg = json.loads(raw)
+                            except json.JSONDecodeError:
+                                continue
+                            if msg.get("type") == "command":
+                                asyncio.create_task(_command_handler(ws, msg, client))
+                            elif msg.get("type") == "ping":
+                                await ws.send(json.dumps({"type": "pong"}))
+                    finally:
+                        hb.cancel()
+                        try:
+                            await hb
+                        except asyncio.CancelledError:
+                            pass
+            except asyncio.CancelledError:
+                break
+            except Exception as exc:
+                log("WARN", f"Connection error: {exc}; retrying in {backoff:.1f}s")
+                jitter = random.uniform(0, backoff * 0.3)
+                try:
+                    await asyncio.wait_for(_stop.wait(), timeout=backoff + jitter)
+                except asyncio.TimeoutError:
+                    pass
+                backoff = min(backoff * 2, RECONNECT_MAX)
+        log("INFO", "Agent stopped")
+
+
+def _signal_handler() -> None:
+    log("INFO", "Shutdown signal received")
+    _stop.set()
 
 
 if __name__ == "__main__":
+    loop = asyncio.new_event_loop()
+    asyncio.set_event_loop(loop)
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        try:
+            loop.add_signal_handler(sig, _signal_handler)
+        except NotImplementedError:
+            pass
     try:
-        asyncio.run(agent_loop())
+        loop.run_until_complete(agent_loop())
     except KeyboardInterrupt:
-        pass
+        _stop.set()
+    finally:
+        loop.close()

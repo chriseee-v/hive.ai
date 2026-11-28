@@ -67,9 +67,11 @@ def status(host: str | None = None, scheme: str = "http") -> dict[str, Any]:
     if configured_url:
         url = configured_url.rstrip("/")
     else:
-        # The browser may be an iPad or another LAN device. Returning
-        # 127.0.0.1 here would point that device at itself, not at Windows.
-        url = f"{scheme}://{host or '127.0.0.1'}:3773"
+        # T3 Code runs on Windows loopback. Browsers block an HTTP iframe
+        # inside the HTTPS deck, so expose T3 over Tailscale Serve on this
+        # machine (https://<host>:3774) and point the iframe there.
+        tailnet = os.getenv("COMMAND_CENTRE_T3_TAILNET", "chris.perch-kingsnake.ts.net:3774").strip()
+        url = f"https://{tailnet}" if tailnet else f"{scheme}://{host or '127.0.0.1'}:3773"
     cached_t3 = os.path.join(os.path.expanduser("~"), ".t3", "runtime", "versions", "0.1.9", "t3.exe")
     t3_command = shutil.which("t3") or (cached_t3 if os.path.isfile(cached_t3) else None)
     providers = {
@@ -88,6 +90,8 @@ def status(host: str | None = None, scheme: str = "http") -> dict[str, Any]:
 
 _pair_cache = {"t": 0.0, "url": None}
 _HOST_BASE = str(Path(__file__).resolve().parents[2] / ".run" / "t3-code-command-centre")
+_T3_PUBLIC_URL = os.getenv("COMMAND_CENTRE_T3_TAILNET", "chris.perch-kingsnake.ts.net:3774").strip()
+_T3_BASE_URL = f"https://{_T3_PUBLIC_URL}" if _T3_PUBLIC_URL else "http://127.0.0.1:3773"
 
 
 def _host_pairing_url() -> str | None:
@@ -103,7 +107,7 @@ def _host_pairing_url() -> str | None:
                 "auth", "pairing", "create",
                 "--base-dir", _HOST_BASE,
                 "--ttl", "30d",
-                "--base-url", "http://127.0.0.1:3773",
+                "--base-url", _T3_BASE_URL,
             ],
             capture_output=True,
             text=True,
@@ -132,7 +136,7 @@ def _docker_pairing_url() -> str | None:
                 "docker", "exec", "hivedeck-t3",
                 "t3", "auth", "pairing", "create",
                 "--ttl", "30d",
-                "--base-url", "http://127.0.0.1:3773",
+                "--base-url", _T3_BASE_URL,
             ],
             capture_output=True,
             text=True,
@@ -171,13 +175,11 @@ def pairing_url(local: bool = False) -> str | None:
             if matches:
                 chosen = matches[-1].strip()
                 if local:
-                    # The deck's iframe uses the loopback origin. A LAN-IP
-                    # pairing URL would create a different browser origin, so
-                    # the client session would be lost on the next load.
+                    # Rewrite to the HTTPS Tailscale origin so the iframe can
+                    # load it (mixed-content would block http:// inside https://).
                     parsed = urlparse(chosen)
-                    port = parsed.port or 3773
                     fragment = "#" + parsed.fragment if parsed.fragment else ""
-                    return f"http://127.0.0.1:{port}{parsed.path}{fragment}"
+                    return f"{_T3_BASE_URL}{parsed.path}{fragment}"
                 return chosen
     except (OSError, ValueError):
         return None

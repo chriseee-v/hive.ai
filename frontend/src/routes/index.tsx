@@ -160,9 +160,26 @@ function Deck() {
   const [inputFor, setInputFor] = useState<string | null>(null);
   const [box, setBox] = useState<string | null>(null);
   const [stoppingAll, setStoppingAll] = useState(false);
+  const [swarmPaused, setSwarmPaused] = useState(false);
   const [backendAgents, setBackendAgents] = useState<BackendAgent[]>([]);
   const [t3State, setT3State] = useState<T3State | null>(null);
   const [t3Telemetry, setT3Telemetry] = useState<T3Telemetry | null>(null);
+  const toggleSwarmPause = async () => {
+    setStoppingAll(true);
+    try {
+      const response = await fetch(`${API}/api/swarm/${swarmPaused ? "resume" : "pause"}`, {
+        method: "POST",
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(data?.detail || "Could not toggle swarm pause");
+      setSwarmPaused(!swarmPaused);
+      toast(swarmPaused ? "Swarm resumed" : `Swarm paused · ${data.cancelled ?? 0} tasks stopped`);
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Could not toggle swarm pause");
+    } finally {
+      setStoppingAll(false);
+    }
+  };
   const stopAllTasks = async () => {
     setStoppingAll(true);
     try {
@@ -301,7 +318,8 @@ function Deck() {
       setTab={setTab}
       sel={sel}
       onDispatch={() => setDispatchOpen(true)}
-      onStopAll={() => void stopAllTasks()}
+      onStopAll={() => void toggleSwarmPause()}
+      swarmPaused={swarmPaused}
       dockerStatus={dockerStatus}
       backendAgents={backendAgents}
     >
@@ -314,21 +332,20 @@ function Deck() {
             + Dispatch task
           </button>
           <button
-            aria-label="Stop all running tasks"
-            onClick={() => void stopAllTasks()}
+            aria-label={swarmPaused ? "Resume all tasks" : "Pause all running tasks"}
+            onClick={() => void toggleSwarmPause()}
             disabled={stoppingAll}
             className={cn(
               "grid h-11 w-11 rounded-full active:scale-95 disabled:opacity-40",
-              stoppingAll ? "bg-destructive text-destructive-foreground" : "bg-card-2",
+              stoppingAll ? "bg-destructive text-destructive-foreground" : swarmPaused ? "bg-primary text-primary-foreground" : "bg-card-2",
             )}
           >
             {stoppingAll ? (
               "…"
+            ) : swarmPaused ? (
+              <svg width="18" height="18" fill="currentColor"><path d="M6 4l10 7-10 7z" /></svg>
             ) : (
-              <svg width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.8">
-                <rect x="4" y="3" width="3.5" height="12" />
-                <rect x="10.5" y="3" width="3.5" height="12" />
-              </svg>
+              <svg width="18" height="18" fill="currentColor"><rect x="5" y="4" width="4" height="12" /><rect x="11" y="4" width="4" height="12" /></svg>
             )}
           </button>
         </div>

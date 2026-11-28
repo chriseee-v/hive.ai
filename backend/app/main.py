@@ -106,6 +106,7 @@ agents = {
 # running desktop tasks, but T3 is the public coding-agent control plane.
 PUBLIC_AGENT_IDS = {"ollama", "proxy", "langsearch"}
 tasks: dict[str, Task] = {}
+swarm_paused = False
 subscribers: dict[str, set[asyncio.Queue[str]]] = defaultdict(set)
 global_event_subscribers: set[asyncio.Queue[tuple[int, str]]] = set()
 global_event_history: deque[tuple[int, str]] = deque(maxlen=1000)
@@ -1525,8 +1526,44 @@ async def stop_agent(agent_id: str):
     return agents[agent_id]
 
 
+@app.get("/api/swarm/status")
+async def swarm_status():
+    """Return whether the whole swarm is paused."""
+    active = [t for t in tasks.values() if t.status in {"routing", "queued", "running", "awaiting_approval"}]
+    return {"paused": swarm_paused, "active_tasks": len(active)}
+
+
+@app.post("/api/swarm/pause")
+async def swarm_pause():
+    """Pause the swarm: block new dispatches and stop active jobs."""
+    global swarm_paused
+    swarm_paused = True
+    cancelled = 0
+    for task in list(tasks.values()):
+        if task.status in {"routing", "queued", "running", "awaiting_approval"}:
+            job = running_jobs.get(task.id)
+            if job and not job.done():
+                job.cancel()
+            task.status = "cancelled"
+            task.error = "Paused by operator"
+            cancelled += 1
+            await publish(Event(type="task.cancelled", task_id=task.id))
+    return {"paused": True, "cancelled": cancelled}
+
+
+@app.post("/api/swarm/resume")
+async def swarm_resume():
+    """Resume the swarm so new tasks can be dispatched again."""
+    global swarm_paused
+    swarm_paused = False
+    return {"paused": False}
+
+
 @app.post("/api/tasks", response_model=Task, status_code=202)
 async def create_task(body: TaskCreate):
+    global swarm_paused
+    if swarm_paused:
+        raise HTTPException(409, "Swarm is paused — resume it before dispatching tasks")
     if body.agent_id not in agents:
         raise HTTPException(404, "Unknown agent")
     agent = agents[body.agent_id]

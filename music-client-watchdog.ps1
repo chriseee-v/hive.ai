@@ -4,9 +4,12 @@ $ErrorActionPreference = 'Stop'
 $exe = Join-Path $PSScriptRoot '.run\music\snapclient\snapclient.exe'
 if (-not (Test-Path -LiteralPath $exe)) { exit 0 }
 
-$ip = Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue |
-    Where-Object { $_.IPAddress -notlike '169.254.*' -and $_.IPAddress -ne '127.0.0.1' -and $_.SkipAsSource -eq $false } |
-    Select-Object -First 1 -ExpandProperty IPAddress
+$ip = $env:COMMAND_CENTRE_MUSIC_SERVER
+if (-not $ip) {
+    $ip = Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue |
+        Where-Object { $_.IPAddress -notlike '169.254.*' -and $_.IPAddress -ne '127.0.0.1' -and $_.SkipAsSource -eq $false } |
+        Select-Object -First 1 -ExpandProperty IPAddress
+}
 if (-not $ip) { $ip = '127.0.0.1' }
 
 # The Music tab writes the chosen output here; fall back to the env override,

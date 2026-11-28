@@ -13,6 +13,8 @@ if (-not (Test-Path -LiteralPath $logs)) { New-Item -ItemType Directory -Path $l
 $env:COMMAND_CENTRE_PROJECT_ROOT = $root
 $env:COMMAND_CENTRE_API_HOST = '0.0.0.0'
 $env:COMMAND_CENTRE_API_PORT = '8001'
+$env:COMMAND_CENTRE_MUSIC_API = 'http://100.100.248.8:1791'
+$env:COMMAND_CENTRE_MUSIC_SERVER = '100.100.248.8'
 
 # --headless prevents a console window flashing on every restart.
 Start-Process -FilePath 'conhost.exe' `
