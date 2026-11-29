@@ -167,8 +167,7 @@ def _flush():
 
 def _flush_batch(batch):
     try:
-        status, _ = _request("POST", "/rest/v1/hivedeck_logs", batch,
-                             params={"columns": "ts,source,level,message,metadata,user_id"})
+        status, _ = _request("POST", "/rest/v1/hivedeck_logs", batch)
         if status < 400:
             return
     except Exception:
