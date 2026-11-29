@@ -131,47 +131,8 @@ export function T3ChatPanel() {
   }, []);
 
   return (
-    <section className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-md border border-border bg-background">
-      <header className="flex flex-wrap items-center justify-between gap-3 border-b border-border px-4 py-3">
-        <div>
-          <p className="text-xs font-medium uppercase tracking-[0.18em] text-muted-foreground">T3 Code</p>
-          <p className="text-sm text-foreground">Coding-agent workspace on EC2 · embedded in the deck</p>
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
-          {providerNames.map((name) => {
-            const provider = status?.providers?.[name];
-            return (
-              <span key={name} className={`rounded-full border px-2.5 py-1 text-xs ${provider?.installed ? "border-success/40 text-success" : "border-border text-muted-foreground"}`}>
-                {name} · {provider?.installed ? "installed" : "not found"}
-              </span>
-            );
-          })}
-          <a href={t3DirectUrl} target="_blank" rel="noreferrer" className="rounded-full border border-border px-2.5 py-1 text-xs text-muted-foreground hover:bg-muted">Open in new tab ↗</a>
-        </div>
-      </header>
-
-      <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-border px-4 py-2" aria-label="Agent workspace context">
-        <span className="font-mono text-[10px] uppercase text-muted-foreground">Open views</span>
-        {workspaceContext.open_tabs.map((item) => <span key={item.tab} className="font-mono text-[11px]">{item.label}</span>)}
-        <span className="w-full text-[11px] text-muted-foreground">{contextLinked ? "T3 context connected" : "Local requests include these views · T3 context not connected"}</span>
-      </div>
-      <form onSubmit={runOnWindows} className="flex shrink-0 items-center gap-2 border-b border-border bg-card px-4 py-3">
-        <span className="hidden font-mono text-[10px] uppercase tracking-widest text-foreground sm:inline">Windows action</span>
-        <input value={localPrompt} onChange={(e) => setLocalPrompt(e.target.value)}
-          aria-label="Ask agent about open views"
-          placeholder="Monitor or change the open views…"
-          className="min-w-0 flex-1 bg-transparent px-2 py-2 text-sm outline-none placeholder:text-muted-foreground" />
-        <Button type="submit" disabled={!localPrompt.trim() || localBusy}
-          className="h-11 shrink-0 px-3 text-xs">
-          {localBusy ? "Running…" : "Run locally"}
-        </Button>
-      </form>
-      {localResult && (
-        <div className="max-h-20 shrink-0 overflow-auto border-b border-border bg-muted/10 px-4 py-2 font-mono text-xs text-muted-foreground">{localResult}</div>
-      )}
-      {!frameReady && (
-        <div className="border-b border-border bg-muted/10 px-4 py-2 text-xs text-muted-foreground">Loading T3 Code…</div>
-      )}
+    <section className="relative flex min-h-0 flex-1 flex-col overflow-hidden bg-background">
+      {!frameReady && <div className="absolute inset-0 z-10 grid place-items-center bg-background text-xs text-muted-foreground">Loading T3 Code…</div>}
       {frameUrl && (
         <iframe
           ref={frame}
@@ -179,10 +140,12 @@ export function T3ChatPanel() {
           key={frameUrl}
           src={frameUrl}
           onLoad={() => { setFrameReady(true); setContextLinked(false); if (frameUrl) frame.current?.contentWindow?.postMessage({ type: "hivedeck.workspace.hello", schema_version: 1 }, new URL(frameUrl).origin); }}
-          className="min-h-0 w-full flex-1 border-0 bg-background grayscale"
+          className="h-full w-full flex-1 border-0 bg-background"
           allow="clipboard-read; clipboard-write; microphone"
         />
       )}
+      <a href={t3DirectUrl} target="_blank" rel="noreferrer"
+        className="absolute bottom-3 right-3 z-20 rounded-full border border-border bg-background/90 px-3 py-1 text-[10px] text-muted-foreground backdrop-blur hover:text-foreground">Open in new tab ↗</a>
     </section>
   );
 }
