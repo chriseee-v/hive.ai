@@ -23,6 +23,7 @@ class Agent(BaseModel):
     state: AgentState = AgentState.stopped
     enabled: bool = True
     requires_approval: bool = False
+    deck_context: dict[str, Any] | None = None
 
 
 class TaskCreate(BaseModel):
