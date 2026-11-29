@@ -19,3 +19,5 @@ reference/admin-dashboard-share/
 reference/t3code/
 tools/WindowsAutomationTool/
 dist/
+
+*.tsbuildinfo
