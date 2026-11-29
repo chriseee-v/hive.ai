@@ -1067,7 +1067,10 @@ async def api_account_signup(body: dict[str, Any] = Body(default={})):
     password = str(body.get("password") or "")
     if "@" not in email or len(password) < 6:
         raise HTTPException(422, "A valid email and a password of at least 6 characters are required")
-    status, data = await asyncio.to_thread(cloud_db.signup, email, password, str(body.get("display_name") or ""))
+    try:
+        status, data = await asyncio.to_thread(cloud_db.signup, email, password, str(body.get("display_name") or ""))
+    except Exception as exc:
+        return JSONResponse(status_code=503, content={"error": f"Account storage unavailable: {str(exc)[:160]}"})
     if status >= 400:
         return JSONResponse(status_code=status, content={"error": data.get("msg") or data.get("message") or "Signup failed"})
     return data
@@ -1077,7 +1080,10 @@ async def api_account_signup(body: dict[str, Any] = Body(default={})):
 async def api_account_login(body: dict[str, Any] = Body(default={})):
     email = str(body.get("email") or "").strip()
     password = str(body.get("password") or "")
-    status, data = await asyncio.to_thread(cloud_db.login, email, password)
+    try:
+        status, data = await asyncio.to_thread(cloud_db.login, email, password)
+    except Exception as exc:
+        return JSONResponse(status_code=503, content={"error": f"Account storage unavailable: {str(exc)[:160]}"})
     if status >= 400:
         return JSONResponse(status_code=status, content={"error": data.get("msg") or data.get("message") or "Sign in failed"})
     return data
@@ -1088,7 +1094,10 @@ async def api_account(authorization: str | None = Header(default=None)):
     token = (authorization or "").removeprefix("Bearer ").strip()
     if not token:
         raise HTTPException(401, "Not signed in")
-    status, data = await asyncio.to_thread(cloud_db.user, token)
+    try:
+        status, data = await asyncio.to_thread(cloud_db.user, token)
+    except Exception:
+        raise HTTPException(503, "Account storage is not available")
     if status != 200:
         raise HTTPException(401, "Session expired")
     return data
@@ -1096,9 +1105,12 @@ async def api_account(authorization: str | None = Header(default=None)):
 
 @app.get("/api/logs")
 async def api_logs(limit: int = 100):
-    status, rows = await asyncio.to_thread(
-        cloud_db._request, "GET", "/rest/v1/hivedeck_logs",
-        None, True, {"select": "ts,source,level,message,metadata", "order": "ts.desc", "limit": str(max(1, min(limit, 500)))})
+    try:
+        status, rows = await asyncio.to_thread(
+            cloud_db._request, "GET", "/rest/v1/hivedeck_logs",
+            None, True, {"select": "ts,source,level,message,metadata", "order": "ts.desc", "limit": str(max(1, min(limit, 500)))})
+    except Exception as exc:
+        return {"logs": [], "error": f"Cloud logs unavailable: {str(exc)[:160]}"}
     if status != 200:
         return {"logs": [], "error": "Log table is not available yet"}
     return {"logs": rows}
