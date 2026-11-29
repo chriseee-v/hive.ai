@@ -179,7 +179,8 @@ export function ConnectView() {
               <div className="mt-3 max-h-64 space-y-1 overflow-y-auto">
                 {scan.hosts.map((host) => (
                   <div key={host.ip} className="flex flex-wrap items-center gap-2 border border-border bg-background px-3 py-2 font-mono text-[11px]">
-                    <span className="text-foreground">{host.ip}</span>
+                    <span className="text-foreground">{host.name || host.ip}</span>
+                    {host.name && <span className="text-muted-foreground">{host.ip}</span>}
                     {host.mac && <span className="text-muted-foreground">{host.mac}</span>}
                     <button onClick={() => { setMinutes(1440); void createInvite(); }} className="ml-auto border border-border px-2 py-1 text-[10px]">invite</button>
                   </div>

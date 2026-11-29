@@ -190,6 +190,29 @@ async def _api_action(payload: dict, client: httpx.AsyncClient) -> dict:
         return {"status": 502, "body": {"error": f"Local API relay failed: {exc}"}}
 
 
+def _resolve_device_name(host: str) -> str:
+    """Best-effort name for a LAN host: NetBIOS (Windows) then reverse DNS."""
+    if os.name == "nt":
+        try:
+            result = subprocess.run(["nbtstat", "-A", host], capture_output=True,
+                                    text=True, timeout=3,
+                                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            for line in (result.stdout or "").splitlines():
+                if "<00>" in line and "UNIQUE" in line.upper():
+                    name = line.split()[0].strip()
+                    if name:
+                        return name[:64]
+        except Exception:
+            pass
+    try:
+        name, _, _ = socket.gethostbyaddr(host)
+        if name and name != host:
+            return name.split(".")[0][:64]
+    except Exception:
+        pass
+    return ""
+
+
 def _scan_network() -> dict:
     """Discover live hosts on the local WiFi/LAN subnets (Windows agent)."""
     import ipaddress
@@ -254,12 +277,23 @@ def _scan_network() -> dict:
     except Exception:
         pass
 
+    names = {}
+    if alive:
+        from concurrent.futures import ThreadPoolExecutor as _Pool
+        with _Pool(max_workers=min(16, len(alive))) as pool:
+            futures = {pool.submit(_resolve_device_name, host): host for host in alive}
+            for future, host in futures.items():
+                try:
+                    names[host] = future.result(timeout=6)
+                except Exception:
+                    names[host] = ""
+
     hosts = []
     for host in sorted(alive, key=lambda h: ipaddress.ip_address(h)):
         hosts.append({
             "ip": host,
             "mac": macs.get(host, ""),
-            "name": "",
+            "name": names.get(host, ""),
             "type": "device",
         })
     return {
