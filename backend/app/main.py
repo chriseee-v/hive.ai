@@ -572,7 +572,7 @@ async def cancel_task(task_id: str):
 async def list_agents():
     # The deterministic demo worker is retained only for legacy API tests; it
     # is not a real agent and must never appear in the live dashboard.
-    return [agent for agent_id, agent in agents.items() if agent_id in PUBLIC_AGENT_IDS]
+    return [agent for agent_id, agent in agents.items() if agent_id in PUBLIC_AGENT_IDS or agent_id.startswith("built-")]
 
 
 @app.get("/api/t3/status")
