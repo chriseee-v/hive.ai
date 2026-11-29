@@ -351,7 +351,7 @@ function MachinePanel({ machine }: { machine: Machine }) {
   const [view, setView] = useState<"windows" | "processes" | "browser" | "workspace" | "screen">(
     "windows",
   );
-  const online = machine.online && machine.id === "local";
+  const online = machine.online;
   return (
     <div className="flex min-h-0 flex-1 flex-col border border-border bg-card">
       <div className="flex flex-wrap items-center gap-3 border-b border-border p-4">
