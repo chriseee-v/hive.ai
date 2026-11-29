@@ -6,6 +6,7 @@ import logging
 import os
 import time
 import uuid
+import urllib.error
 import re
 from collections import defaultdict, deque
 from contextlib import asynccontextmanager
@@ -93,6 +94,7 @@ from . import github_repos
 from . import workspace as workspace_ctx
 from . import task_logs
 from . import mail_provider
+from . import share
 from . import service_catalog
 from . import snapclient_control
 from . import lights
@@ -1005,6 +1007,32 @@ async def api_mail_send(body: dict[str, Any] = Body(default={})):
         raise HTTPException(404, "Mail account not found")
     except RuntimeError as exc:
         return JSONResponse(status_code=502, content={"error": str(exc)})
+
+
+# -- share / QR / device invites --
+
+@app.get("/api/share/info")
+async def api_share_info():
+    return share.info()
+
+
+@app.get("/api/share/qr")
+async def api_share_qr(text: str = ""):
+    if not text:
+        raise HTTPException(400, "text is required")
+    if len(text) > 2048:
+        raise HTTPException(413, "text too long")
+    return {"qr": share.qr_data_url(text)}
+
+
+@app.post("/api/invite/create")
+async def api_invite_create(body: dict[str, Any] = Body(default={})):
+    try:
+        return await asyncio.to_thread(share.create_invite, int(body.get("expires_minutes", 1440)))
+    except (ValueError, RuntimeError) as exc:
+        raise HTTPException(400, str(exc))
+    except urllib.error.URLError as exc:
+        raise HTTPException(502, f"Hub unavailable: {exc}")
 
 
 @app.get("/api/system/services")

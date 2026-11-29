@@ -229,6 +229,15 @@ export function ConsoleShell({
         { label: "Read", value: "Full source" },
       ],
     },
+    Connect: {
+      kicker: "SHARE & ONBOARD",
+      title: "Connect",
+      stats: [
+        { label: "Share", value: "QR code" },
+        { label: "Discover", value: "WiFi / LAN" },
+        { label: "Invite", value: "One-time code" },
+      ],
+    },
   };
   const m = meta[tab];
   const content = (

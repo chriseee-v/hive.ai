@@ -24,6 +24,7 @@ _HARDWARE_PREFIXES = (
     "/api/devices/action",
     "/api/hardware/status",
     "/api/handy/",
+    "/api/network/scan",
 )
 
 
@@ -79,6 +80,9 @@ async def api_gateway(path: str, request: Request, db: AsyncSession = Depends(ge
     chosen = next((d for d in online if str(d.id) == preferred), None) or (online[0] if online else None)
     if not chosen:
         raise HTTPException(status_code=503, detail="No hive agent is online")
+    # LAN device discovery runs on the Windows agent itself (EC2 cannot see the WiFi).
+    if api_path == "/api/network/scan":
+        return JSONResponse(await _send_command(chosen.id, {"action": "scan"}, timeout=100))
     # Deck labels the primary agent as hive-<id>; on the agent it is "local".
     api_path = api_path.replace(f"/api/machines/hive-{chosen.id}/", "/api/machines/local/", 1)
     if api_path == f"/api/machines/hive-{chosen.id}":
@@ -116,7 +120,7 @@ def main():
         raise SystemExit("gateway end marker not found")
 
     block = src[start:end]
-    if "_local_backend_call" in block and "hive-" in block:
+    if "_local_backend_call" in block and "hive-" in block and "/api/network/scan" in block:
         print("already patched")
         return
 

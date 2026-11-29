@@ -190,6 +190,86 @@ async def _api_action(payload: dict, client: httpx.AsyncClient) -> dict:
         return {"status": 502, "body": {"error": f"Local API relay failed: {exc}"}}
 
 
+def _scan_network() -> dict:
+    """Discover live hosts on the local WiFi/LAN subnets (Windows agent)."""
+    import ipaddress
+    from concurrent.futures import ThreadPoolExecutor
+
+    nets = []
+    try:
+        import psutil
+        for _iface, addrs in psutil.net_if_addrs().items():
+            for addr in addrs:
+                if addr.family != socket.AF_INET:
+                    continue
+                ip = ipaddress.ip_address(addr.address)
+                if not ip.is_private or ip.is_loopback or ip.is_link_local:
+                    continue
+                try:
+                    net = ipaddress.ip_network(f"{addr.address}/{addr.netmask}", strict=False)
+                except ValueError:
+                    continue
+                if net.prefixlen < 16 or net.num_addresses > 65536:
+                    continue
+                if not any(net == existing for existing in nets):
+                    nets.append(net)
+    except Exception as exc:
+        return {"hosts": [], "error": str(exc)[:300], "scanned": 0}
+
+    nets = nets[:2]
+    targets = []
+    for net in nets:
+        hosts = list(net.hosts())
+        if len(hosts) > 256:
+            hosts = hosts[:256]
+        targets.extend(str(host) for host in hosts)
+    targets = list(dict.fromkeys(targets))
+
+    def ping(host: str):
+        try:
+            args = ["ping", "-n", "1", "-w", "300", host]
+            if os.name != "nt":
+                args = ["ping", "-c", "1", "-W", "1", host]
+            result = subprocess.run(args, capture_output=True, text=True,
+                                    timeout=2, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0)
+            return host if result.returncode == 0 else None
+        except Exception:
+            return None
+
+    alive = []
+    with ThreadPoolExecutor(max_workers=96) as pool:
+        for host in pool.map(ping, targets):
+            if host:
+                alive.append(host)
+
+    # MAC addresses from the ARP cache (already refreshed by the pings)
+    macs = {}
+    try:
+        arp = subprocess.run(["arp", "-a"], capture_output=True, text=True, timeout=8,
+                             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0)
+        for line in (arp.stdout or "").splitlines():
+            parts = line.split()
+            if len(parts) >= 2 and parts[0].count(".") == 3:
+                macs[parts[0]] = parts[1]
+    except Exception:
+        pass
+
+    hosts = []
+    for host in sorted(alive, key=lambda h: ipaddress.ip_address(h)):
+        hosts.append({
+            "ip": host,
+            "mac": macs.get(host, ""),
+            "name": "",
+            "type": "device",
+        })
+    return {
+        "hosts": hosts,
+        "subnets": [str(net) for net in nets],
+        "scanned": len(targets),
+        "at": time.time(),
+    }
+
+
 async def handle(msg: dict, client: httpx.AsyncClient) -> dict:
     action = msg.get("action")
     try:
@@ -206,6 +286,8 @@ async def handle(msg: dict, client: httpx.AsyncClient) -> dict:
             return await _api_action(msg.get("payload") or {}, client)
         if action == "ping":
             return {"ok": True, "time": time.time()}
+        if action == "scan":
+            return await asyncio.wait_for(asyncio.to_thread(_scan_network), timeout=90)
         return {"error": f"Unknown action: {action}"}
     except asyncio.TimeoutError:
         return {"error": f"Action '{action}' timed out"}
