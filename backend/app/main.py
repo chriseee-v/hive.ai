@@ -328,6 +328,7 @@ async def execute(task_id: str) -> None:
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
+    _load_built_agents()
     async def warm_ollama() -> None:
         try:
             await OllamaClient().chat(
@@ -917,6 +918,37 @@ async def api_task_events(task_id: str, after: int = 0):
 _AGENT_SPECS: dict[str, dict[str, Any]] = {}
 
 
+def _built_agents_file():
+    return store.data_dir() / "built-agents.json"
+
+
+def _save_built_agents():
+    try:
+        path = _built_agents_file()
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(_AGENT_SPECS, ensure_ascii=False, indent=2), encoding="utf-8")
+        os.replace(tmp, path)
+    except Exception as exc:
+        logger.warning("could not persist built agents: %s", exc)
+
+
+def _load_built_agents():
+    try:
+        rows = json.loads(_built_agents_file().read_text(encoding="utf-8"))
+    except Exception:
+        return
+    for aid, spec in rows.items():
+        if not isinstance(spec, dict) or not aid.startswith("built-"):
+            continue
+        _AGENT_SPECS[aid] = spec
+        agents[aid] = Agent(
+            id=aid, name=str(spec.get("name") or aid), kind=str(spec.get("kind") or "opencode"),
+            description=str(spec.get("description") or ""),
+            state=AgentState.idle if spec.get("enabled") else AgentState.stopped,
+            enabled=bool(spec.get("enabled")), requires_approval=True,
+        )
+
+
 @app.post("/api/agents/build", status_code=202)
 async def api_agents_build(body: dict[str, Any] = Body(default={}), authorization: str | None = Header(default=None)):
     spec = body.get("agent") if isinstance(body.get("agent"), dict) else {}
@@ -949,6 +981,7 @@ async def api_agents_build(body: dict[str, Any] = Body(default={}), authorizatio
         "created_at": time.time(),
     }
     _AGENT_SPECS[agent_id] = record
+    _save_built_agents()
     agents[agent_id] = Agent(
         id=agent_id, name=record["name"], kind=record["kind"],
         description=record["description"], state=AgentState.stopped,
@@ -1836,6 +1869,8 @@ async def start_agent(agent_id: str):
     agents[agent_id].state = AgentState.idle
     if spec.get("built"):
         agents[agent_id].enabled = True
+        spec["enabled"] = True
+        _save_built_agents()
         prompt = (
             f"You are agent {spec.get('name')}. Follow these instructions:\n"
             f"{spec.get('instructions', '')}\n\n"
