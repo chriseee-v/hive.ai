@@ -39,6 +39,8 @@ def info() -> dict[str, Any]:
         "public_url": PUBLIC_URL + "/",
         "tailnet_url": "https://" + TAILNET_URL + "/",
         "password_configured": bool(password()),
+        "login_user": os.getenv("PUBLIC_DECK_USER", "chris.hive").strip(),
+        "login_url": PUBLIC_URL + "/login",
         "share_url": PUBLIC_URL + "/?tab=Connect",
     }
 

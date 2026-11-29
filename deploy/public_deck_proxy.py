@@ -1,22 +1,37 @@
 #!/usr/bin/env python3
-"""Public deck auth gate - HTTP Basic auth in front of deck + hub API.
+"""Public deck gate: email/password login page + session cookies.
 
-Tailscale Funnel terminates TLS publicly and forwards to this process on
-127.0.0.1:3443. This proxy requires a password, then forwards:
+Tailscale Funnel terminates public TLS and forwards to this process. It serves
+a real login screen, validates credentials, sets a signed HttpOnly session
+cookie, and forwards authenticated requests to the deck/hub API.
+
+Routes handled here:
+  GET  /login            login form
+  POST /login            validate + set cookie
+  GET  /logout           clear cookie
+  GET  /healthz          unauthenticated health check
+
+Everything else requires a valid session cookie and is forwarded to:
   /      -> 127.0.0.1:3002  (deck frontend)
   /api   -> 127.0.0.1:8787/api (hub gateway)
-  /ws    -> raw TCP tunnel to 127.0.0.1:8787 (WebSocket upgrades work)
+  /ws    -> raw TCP tunnel to 127.0.0.1:8787 (WebSocket upgrades)
 """
 from __future__ import annotations
 
 import base64
+import hashlib
 import hmac
+import html
+import json
 import os
 import secrets
 import socket
 import threading
+import time
+import urllib.parse
 import urllib.request
 import urllib.error
+from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 PORT = int(os.getenv("PUBLIC_DECK_PORT", "3443"))
@@ -24,8 +39,44 @@ DECK = os.getenv("PUBLIC_DECK_BACKEND", "http://127.0.0.1:3002").rstrip("/")
 HUB = os.getenv("PUBLIC_HUB_BACKEND", "http://127.0.0.1:8787").rstrip("/")
 HUB_HOST = "127.0.0.1"
 HUB_PORT = 8787
-USER = os.getenv("PUBLIC_DECK_USER", "chris.hive")
+USERNAME = os.getenv("PUBLIC_DECK_USER", "chris.hive").strip()
 PASSWORD_FILE = os.getenv("PUBLIC_DECK_PASSWORD_FILE", "/home/ubuntu/hivedeck-public-password")
+SECRET_FILE = os.getenv("PUBLIC_DECK_SECRET_FILE", "/home/ubuntu/hivedeck-public-secret")
+COOKIE = "hivedeck_session"
+SESSION_DAYS = 30
+
+LOGIN_PAGE = """<!doctype html>
+<html lang="en" class="dark"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Sign in · Hivedeck</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:dark;--bg:#08090b;--card:#0e1014;--border:#22252c;--fg:#f3f1eb;--muted:#8a8f98;--accent:#ff9f1c}
+*{box-sizing:border-box}body{margin:0;min-height:100vh;display:grid;place-items:center;background:var(--bg);color:var(--fg);font-family:'Space Grotesk',system-ui,sans-serif;padding:20px}
+body:before{content:'';position:fixed;inset:0;pointer-events:none;background-image:radial-gradient(circle,#252830 1px,transparent 1px);background-size:22px 22px;opacity:.35}
+.card{position:relative;width:100%;max-width:420px;border:1px solid var(--border);background:var(--card);padding:32px}
+.kicker{font:11px 'JetBrains Mono',monospace;letter-spacing:.2em;text-transform:uppercase;color:var(--muted)}
+h1{font-size:30px;margin:12px 0 4px;font-weight:600}p.sub{margin:0 0 26px;color:var(--muted);font-size:13px}
+label{display:block;font:10px 'JetBrains Mono',monospace;letter-spacing:.16em;text-transform:uppercase;color:var(--muted);margin:16px 0 6px}
+input{width:100%;height:46px;background:#08090b;border:1px solid var(--border);color:var(--fg);padding:0 14px;font:14px 'JetBrains Mono',monospace;outline:none}
+input:focus{border-color:var(--accent)}button{width:100%;height:46px;margin-top:24px;border:0;background:var(--accent);color:#08090b;font:600 13px 'Space Grotesk',sans-serif;letter-spacing:.08em;text-transform:uppercase;cursor:pointer}
+button:hover{filter:brightness(1.08)}.err{margin-top:14px;border:1px solid #7f2b2b;background:#2a1113;color:#ffb4b4;padding:10px;font:12px 'JetBrains Mono',monospace}
+.foot{margin-top:22px;font:10px 'JetBrains Mono',monospace;color:var(--muted);text-align:center;letter-spacing:.1em}
+</style></head><body>
+<form class="card" method="post" action="/login">
+  <div class="kicker">HIVEDECK · CONTROL CENTRE</div>
+  <h1>Welcome back</h1>
+  <p class="sub">Sign in to open your command centre.</p>
+  <label for="email">Email or username</label>
+  <input id="email" name="email" type="text" autocomplete="username" value="{email}" required autofocus>
+  <label for="password">Password</label>
+  <input id="password" name="password" type="password" autocomplete="current-password" required>
+  {error}
+  <input type="hidden" name="next" value="{next}">
+  <button type="submit">Sign in</button>
+  <div class="foot">PRIVATE · TAILNET + PUBLIC GATE</div>
+</form></body></html>"""
 
 
 def password() -> str:
@@ -35,20 +86,61 @@ def password() -> str:
         return ""
 
 
-def authorized(handler: BaseHTTPRequestHandler) -> bool:
-    header = handler.headers.get("Authorization", "")
-    if not header.lower().startswith("basic "):
-        return False
+def secret() -> bytes:
     try:
-        raw = base64.b64decode(header[6:].strip()).decode("utf-8")
-        user, pwd = raw.split(":", 1)
+        value = open(SECRET_FILE, "rb").read().strip()
+        if value:
+            return value
+    except OSError:
+        pass
+    value = secrets.token_bytes(32)
+    with open(SECRET_FILE, "wb") as fh:
+        fh.write(value)
+    try:
+        os.chmod(SECRET_FILE, 0o600)
+    except OSError:
+        pass
+    return value
+
+
+def sign(payload: str) -> str:
+    digest = hmac.new(secret(), payload.encode(), hashlib.sha256).hexdigest()
+    return payload + "." + digest
+
+
+def valid_cookie(header: str) -> bool:
+    try:
+        jar = SimpleCookie()
+        jar.load(header)
+        morsel = jar.get(COOKIE)
+        if not morsel:
+            return False
+        raw = urllib.parse.unquote(morsel.value)
+        payload, digest = raw.rsplit(".", 1)
+        expected = hmac.new(secret(), payload.encode(), hashlib.sha256).hexdigest()
+        if not hmac.compare_digest(digest, expected):
+            return False
+        data = json.loads(base64.urlsafe_b64decode(payload + "==="))
+        return data.get("user") == USERNAME and float(data.get("exp", 0)) > time.time()
     except Exception:
         return False
-    return hmac.compare_digest(user, USER) and hmac.compare_digest(pwd, password())
+
+
+def make_cookie() -> str:
+    payload = base64.urlsafe_b64encode(json.dumps({
+        "user": USERNAME,
+        "exp": time.time() + SESSION_DAYS * 86400,
+    }).encode()).decode().rstrip("=")
+    return f"{COOKIE}={urllib.parse.quote(sign(payload))}; Path=/; HttpOnly; SameSite=Lax; Secure; Max-Age={SESSION_DAYS * 86400}"
+
+
+def safe_next(value: str) -> str:
+    if not value or not value.startswith("/") or value.startswith("//"):
+        return "/"
+    return value
 
 
 def tunnel(client: socket.socket, request_head: bytes) -> None:
-    """Raw bidirectional tunnel for WebSocket upgrades."""
     try:
         upstream = socket.create_connection((HUB_HOST, HUB_PORT), timeout=10)
     except OSError:
@@ -86,42 +178,47 @@ class Proxy(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
         pass
 
-    def _reject(self):
-        body = b"Hivedeck - authentication required"
-        self.send_response(401)
-        self.send_header("WWW-Authenticate", 'Basic realm="Hivedeck"')
-        self.send_header("Content-Type", "text/plain; charset=utf-8")
+    def _send(self, code, body=b"", ctype="text/plain; charset=utf-8", headers=None):
+        if isinstance(body, str):
+            body = body.encode()
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
+        for key, value in (headers or {}).items():
+            self.send_header(key, value)
         self.end_headers()
-        self.wfile.write(body)
+        if self.command != "HEAD":
+            self.wfile.write(body)
 
-    def _target(self):
-        path = self.path
-        if path.startswith("/api/"):
-            return HUB + path
-        if path == "/api":
-            return HUB + "/api"
-        return DECK + path
+    def _form(self):
+        length = int(self.headers.get("Content-Length") or 0)
+        if not 0 < length <= 8192:
+            return {}
+        try:
+            return dict(urllib.parse.parse_qsl(self.rfile.read(length).decode("utf-8", errors="replace")))
+        except Exception:
+            return {}
+
+    def _login(self, error="", email="", next_path="/"):
+        body = LOGIN_PAGE.format(
+            email=html.escape(email),
+            next=html.escape(safe_next(next_path)),
+            error=f'<div class="err">{html.escape(error)}</div>' if error else "",
+        )
+        self._send(200, body, "text/html; charset=utf-8", {"Cache-Control": "no-store"})
 
     def _forward(self):
-        if not authorized(self):
-            self._reject()
+        # raw WebSocket upgrade after cookie check
+        if self.path.startswith("/ws") and (self.headers.get("Upgrade") or "").lower() == "websocket":
+            head = f"{self.command} {self.path} HTTP/1.1\r\n".encode()
+            for key, value in self.headers.items():
+                if key.lower() in {"authorization", "host"}:
+                    continue
+                head += f"{key}: {value}\r\n".encode()
+            head += b"\r\n"
+            tunnel(self.connection, head)
+            self.close_connection = True
             return
-
-        # WebSocket upgrade: pass the raw request through to the hub.
-        if self.path.startswith("/ws"):
-            upgrade = (self.headers.get("Upgrade") or "").lower()
-            if upgrade == "websocket":
-                head = f"{self.command} {self.path} HTTP/1.1\r\n".encode()
-                for key, value in self.headers.items():
-                    if key.lower() == "authorization":
-                        continue  # auth already checked; don't leak it upstream
-                    head += f"{key}: {value}\r\n".encode()
-                head += b"\r\n"
-                self.connection.setblocking(True)
-                tunnel(self.connection, head)
-                self.close_connection = True
-                return
 
         length = int(self.headers.get("Content-Length") or 0)
         data = self.rfile.read(length) if length else None
@@ -130,7 +227,7 @@ class Proxy(BaseHTTPRequestHandler):
             value = self.headers.get(key)
             if value:
                 headers[key] = value
-        url = self._target()
+        url = DECK + self.path if not self.path.startswith("/api") else HUB + self.path
         try:
             req = urllib.request.Request(url, data=data, headers=headers, method=self.command)
             with urllib.request.urlopen(req, timeout=120) as resp:
@@ -146,34 +243,69 @@ class Proxy(BaseHTTPRequestHandler):
                     self.wfile.write(payload)
         except urllib.error.HTTPError as exc:
             payload = exc.read()
-            self.send_response(exc.code)
-            self.send_header("Content-Type", exc.headers.get("Content-Type", "text/plain"))
-            self.send_header("Content-Length", str(len(payload)))
-            self.end_headers()
-            self.wfile.write(payload)
+            self._send(exc.code, payload, exc.headers.get("Content-Type", "text/plain"))
         except Exception as exc:
-            payload = str(exc).encode()
-            self.send_response(502)
-            self.send_header("Content-Type", "text/plain")
-            self.send_header("Content-Length", str(len(payload)))
-            self.end_headers()
-            self.wfile.write(payload)
+            self._send(502, str(exc))
 
-    do_GET = _forward
-    do_POST = _forward
-    do_PUT = _forward
-    do_PATCH = _forward
-    do_DELETE = _forward
-    do_HEAD = _forward
+    def do_GET(self):
+        parsed = urllib.parse.urlparse(self.path)
+        path = parsed.path
+        query = urllib.parse.parse_qs(parsed.query)
+
+        if path == "/healthz":
+            return self._send(200, '{"ok":true}', "application/json")
+        if path == "/login":
+            return self._login(next_path=query.get("next", ["/"])[0])
+        if path == "/logout":
+            self._send(302, b"", headers={"Set-Cookie": f"{COOKIE}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax; Secure", "Location": "/login"})
+            return
+        if not valid_cookie(self.headers.get("Cookie", "")):
+            if path.startswith("/api/"):
+                return self._send(401, '{"error":"Sign in to Hivedeck"}', "application/json")
+            target = "/login?next=" + urllib.parse.quote(self.path)
+            self.send_response(302)
+            self.send_header("Location", target)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        self._forward()
+
+    def do_POST(self):
+        path = urllib.parse.urlparse(self.path).path
+        if path == "/login":
+            form = self._form()
+            email = form.get("email", "").strip()
+            pwd = form.get("password", "")
+            nxt = safe_next(form.get("next", "/"))
+            allowed = {USERNAME, USERNAME + "@hivedeck.ai", USERNAME + "@hivedeck.local"}
+            if email not in allowed or not hmac.compare_digest(pwd, password()):
+                return self._login("Incorrect email or password.", email, nxt)
+            self.send_response(303)
+            self.send_header("Set-Cookie", make_cookie())
+            self.send_header("Location", nxt)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        if not valid_cookie(self.headers.get("Cookie", "")):
+            if path.startswith("/api/"):
+                return self._send(401, '{"error":"Sign in to Hivedeck"}', "application/json")
+            return self._send(302, b"", headers={"Location": "/login?next=" + urllib.parse.quote(self.path)})
+        self._forward()
+
+    do_PUT = do_POST
+    do_PATCH = do_POST
+    do_DELETE = do_POST
+    do_HEAD = do_GET
 
 
 if __name__ == "__main__":
     if not password():
-        secret = secrets.token_urlsafe(18)
+        value = secrets.token_urlsafe(18)
         with open(PASSWORD_FILE, "w", encoding="utf-8") as fh:
-            fh.write(secret + "\n")
+            fh.write(value + "\n")
         os.chmod(PASSWORD_FILE, 0o600)
         print("generated password at", PASSWORD_FILE)
+    secret()
     server = ThreadingHTTPServer(("127.0.0.1", PORT), Proxy)
-    print(f"public deck auth gate on 127.0.0.1:{PORT}")
+    print(f"public deck gate on 127.0.0.1:{PORT} (login: {USERNAME})")
     server.serve_forever()

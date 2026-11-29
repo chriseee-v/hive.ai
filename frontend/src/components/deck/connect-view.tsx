@@ -10,6 +10,8 @@ type ShareInfo = {
   public_url: string;
   tailnet_url: string;
   password_configured: boolean;
+  login_user: string;
+  login_url: string;
   share_url: string;
 };
 
@@ -151,7 +153,7 @@ export function ConnectView() {
               </div>
               <div>
                 <div className="font-mono text-[10px] uppercase tracking-widest text-muted-foreground">Login</div>
-                <code className="block text-xs">hivedeck · {info?.password_configured ? "password set" : "no password"}</code>
+                <code className="block text-xs">{info?.login_user || "chris.hive"} · {info?.password_configured ? "password set" : "no password"}</code>
                 <p className="mt-1 text-[11px] text-muted-foreground">The public link asks for the deck password set on EC2.</p>
               </div>
             </div>
