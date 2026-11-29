@@ -39,6 +39,10 @@ DECK = os.getenv("PUBLIC_DECK_BACKEND", "http://127.0.0.1:3002").rstrip("/")
 HUB = os.getenv("PUBLIC_HUB_BACKEND", "http://127.0.0.1:8787").rstrip("/")
 HUB_HOST = "127.0.0.1"
 HUB_PORT = 8787
+N8N = os.getenv("PUBLIC_N8N_BACKEND", "http://127.0.0.1:5678").rstrip("/")
+UPSTREAM = os.getenv("PUBLIC_UPSTREAM", "deck").strip().lower()
+TUNNEL_HOST = "127.0.0.1" if UPSTREAM == "deck" else "127.0.0.1"
+TUNNEL_PORT = 8787 if UPSTREAM == "deck" else 5678
 USERNAME = os.getenv("PUBLIC_DECK_USER", "chris.hive").strip()
 PASSWORD_FILE = os.getenv("PUBLIC_DECK_PASSWORD_FILE", "/home/ubuntu/hivedeck-public-password")
 SECRET_FILE = os.getenv("PUBLIC_DECK_SECRET_FILE", "/home/ubuntu/hivedeck-public-secret")
@@ -142,7 +146,7 @@ def safe_next(value: str) -> str:
 
 def tunnel(client: socket.socket, request_head: bytes) -> None:
     try:
-        upstream = socket.create_connection((HUB_HOST, HUB_PORT), timeout=10)
+        upstream = socket.create_connection((TUNNEL_HOST, TUNNEL_PORT), timeout=10)
     except OSError:
         client.close()
         return
@@ -226,14 +230,20 @@ class Proxy(BaseHTTPRequestHandler):
             value = self.headers.get(key)
             if value:
                 headers[key] = value
-        url = DECK + self.path if not self.path.startswith("/api") else HUB + self.path
+        if UPSTREAM == "n8n":
+            url = N8N + self.path
+        else:
+            url = DECK + self.path if not self.path.startswith("/api") else HUB + self.path
         try:
             req = urllib.request.Request(url, data=data, headers=headers, method=self.command)
             with urllib.request.urlopen(req, timeout=120) as resp:
                 payload = resp.read()
                 self.send_response(resp.status)
                 for key, value in resp.headers.items():
-                    if key.lower() in {"transfer-encoding", "connection", "content-length"}:
+                    low = key.lower()
+                    if low in {"transfer-encoding", "connection", "content-length"}:
+                        continue
+                    if UPSTREAM == "n8n" and low in {"x-frame-options", "content-security-policy"}:
                         continue
                     self.send_header(key, value)
                 self.send_header("Content-Length", str(len(payload)))

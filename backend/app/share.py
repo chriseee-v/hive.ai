@@ -41,6 +41,7 @@ def info() -> dict[str, Any]:
         "password_configured": bool(password()),
         "login_user": os.getenv("PUBLIC_DECK_USER", "chris.hive").strip(),
         "login_url": PUBLIC_URL + "/login",
+        "n8n_url": os.getenv("COMMAND_CENTRE_N8N_URL", "https://hivedeck.perch-kingsnake.ts.net:5680/").strip(),
         "share_url": PUBLIC_URL + "/?tab=Connect",
     }
 

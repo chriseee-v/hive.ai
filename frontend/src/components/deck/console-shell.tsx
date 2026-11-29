@@ -238,6 +238,7 @@ export function ConsoleShell({
         { label: "Invite", value: "One-time code" },
       ],
     },
+    Automations: { kicker: "WORKFLOW AUTOMATION", title: "Automations", stats: [] },
   };
   const m = meta[tab];
   const content = (

@@ -14,6 +14,7 @@ import { Ps5View } from "@/components/deck/ps5-view";
 import { LightsView } from "@/components/deck/lights-view";
 import { ReposView } from "@/components/deck/repos-view";
 import { ConnectView } from "@/components/deck/connect-view";
+import { AutomationsView } from "@/components/deck/automations-view";
 import { WorkTasks } from "@/components/deck/work-tasks";
 import { useHive, TABS, type Tab } from "@/components/deck/hive-provider";
 import { toast } from "sonner";
@@ -413,6 +414,7 @@ function DeckPane({ paneTab }: { paneTab: Tab }) {
       {tab === "Lights" && <LightsView />}
       {tab === "Repos" && <ReposView />}
       {tab === "Connect" && <ConnectView />}
+      {tab === "Automations" && <AutomationsView />}
       {tab === "Chat" && <T3ChatPanel />}
 
       <AgentBuilder api={API} open={buildOpen} onOpenChange={setBuildOpen} />
