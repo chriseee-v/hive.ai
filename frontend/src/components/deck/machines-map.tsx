@@ -144,9 +144,10 @@ export function MachinesMap() {
           credentials: "include",
           ...(token ? { headers: { Authorization: `Bearer ${token}` } } : {}),
         };
+        const stamp = Date.now();
         const [statusResponse, telemetryResponse] = await Promise.all([
-          fetch(`${API}/api/t3/status`),
-          fetch(`${API}/api/t3/telemetry`, telemetryInit),
+          fetch(`${API}/api/t3/status?_=${stamp}`, { cache: "no-store" }),
+          fetch(`${API}/api/t3/telemetry?_=${stamp}`, { ...telemetryInit, cache: "no-store" }),
         ]);
         const status = await statusResponse.json();
         const telemetry = telemetryResponse.ok ? await telemetryResponse.json() : null;

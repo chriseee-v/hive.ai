@@ -51,7 +51,9 @@ async def _local_backend_call(method: str, api_path: str, request: Request, body
         except Exception as exc:
             raise HTTPException(status_code=502, detail=f"Local backend unavailable: {exc}")
     content_type = resp.headers.get("content-type", "application/json")
-    return Response(content=resp.content, status_code=resp.status_code, media_type=content_type)
+    return Response(content=resp.content, status_code=resp.status_code,
+                    media_type=content_type,
+                    headers={"Cache-Control": "no-store, max-age=0"})
 
 
 @app.api_route("/api/{path:path}", methods=["GET", "POST", "PUT", "PATCH", "DELETE"])
