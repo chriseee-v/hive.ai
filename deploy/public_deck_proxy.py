@@ -56,31 +56,59 @@ LOGIN_PAGE = """<!doctype html>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
 <style>
-:root{color-scheme:dark;--bg:#08090b;--card:#0e1014;--border:#22252c;--fg:#f3f1eb;--muted:#8a8f98;--accent:#ff9f1c}
-*{box-sizing:border-box}body{margin:0;min-height:100vh;display:grid;place-items:center;background:var(--bg);color:var(--fg);font-family:'Space Grotesk',system-ui,sans-serif;padding:20px}
-body:before{content:'';position:fixed;inset:0;pointer-events:none;background-image:radial-gradient(circle,#252830 1px,transparent 1px);background-size:22px 22px;opacity:.35}
-.card{position:relative;width:100%;max-width:420px;border:1px solid var(--border);background:var(--card);padding:32px}
-.kicker{font:11px 'JetBrains Mono',monospace;letter-spacing:.2em;text-transform:uppercase;color:var(--muted)}
-h1{font-size:30px;margin:12px 0 4px;font-weight:600}p.sub{margin:0 0 26px;color:var(--muted);font-size:13px}
-label{display:block;font:10px 'JetBrains Mono',monospace;letter-spacing:.16em;text-transform:uppercase;color:var(--muted);margin:16px 0 6px}
-input{width:100%;height:46px;background:#08090b;border:1px solid var(--border);color:var(--fg);padding:0 14px;font:14px 'JetBrains Mono',monospace;outline:none}
-input:focus{border-color:var(--accent)}button{width:100%;height:46px;margin-top:24px;border:0;background:var(--accent);color:#08090b;font:600 13px 'Space Grotesk',sans-serif;letter-spacing:.08em;text-transform:uppercase;cursor:pointer}
-button:hover{filter:brightness(1.08)}.err{margin-top:14px;border:1px solid #7f2b2b;background:#2a1113;color:#ffb4b4;padding:10px;font:12px 'JetBrains Mono',monospace}
-.foot{margin-top:22px;font:10px 'JetBrains Mono',monospace;color:var(--muted);text-align:center;letter-spacing:.1em}
+:root{color-scheme:dark;--bg:#08090b;--card:#0e1014;--border:#252831;--fg:#f3f1eb;--muted:#8a8f98;--accent:#ff9f1c;--accent2:#ff5d8f}
+*{box-sizing:border-box}
+html,body{margin:0;min-height:100%}
+body{min-height:100vh;display:grid;place-items:center;background:var(--bg);color:var(--fg);font-family:'Space Grotesk',system-ui,sans-serif;padding:20px;overflow:hidden}
+.bg{position:fixed;inset:0;pointer-events:none;overflow:hidden}
+.bg:after{content:'';position:absolute;inset:0;background-image:radial-gradient(circle,#252830 1px,transparent 1px);background-size:22px 22px;opacity:.32;animation:drift 22s linear infinite}
+.orb{position:absolute;border-radius:50%;filter:blur(90px);opacity:.22;animation:float 12s ease-in-out infinite}
+.o1{width:340px;height:340px;background:var(--accent);top:-80px;left:-60px}
+.o2{width:300px;height:300px;background:var(--accent2);bottom:-100px;right:-60px;animation-delay:-6s}
+@keyframes float{0%,100%{transform:translate3d(0,0,0) scale(1)}50%{transform:translate3d(30px,-24px,0) scale(1.12)}}
+@keyframes drift{to{background-position:44px 44px}}
+.card{position:relative;width:100%;max-width:420px;border:1px solid var(--border);background:linear-gradient(160deg,rgba(20,22,28,.96),rgba(10,11,14,.98));padding:34px;box-shadow:0 30px 80px rgba(0,0,0,.55);animation:rise .55s cubic-bezier(.2,.8,.2,1) both}
+.card:before{content:'';position:absolute;left:-1px;top:-1px;width:60px;height:2px;background:var(--accent);animation:glow 2.6s ease-in-out infinite}
+@keyframes rise{from{opacity:0;transform:translateY(22px) scale(.98)}to{opacity:1;transform:none}}
+@keyframes glow{0%,100%{opacity:.4;width:40px}50%{opacity:1;width:90px}}
+.kicker{font:11px 'JetBrains Mono',monospace;letter-spacing:.22em;text-transform:uppercase;color:var(--muted);display:flex;align-items:center;gap:8px}
+.dot{width:6px;height:6px;border-radius:50%;background:var(--accent);box-shadow:0 0 12px var(--accent);animation:pulse 1.8s ease-in-out infinite}
+@keyframes pulse{0%,100%{opacity:1}50%{opacity:.25}}
+h1{font-size:32px;margin:14px 0 4px;font-weight:600;letter-spacing:-.02em}
+p.sub{margin:0 0 26px;color:var(--muted);font-size:13px}
+label{display:block;font:10px 'JetBrains Mono',monospace;letter-spacing:.16em;text-transform:uppercase;color:var(--muted);margin:16px 0 7px;transition:color .2s}
+.field{position:relative}
+input{width:100%;height:48px;background:#08090b;border:1px solid var(--border);color:var(--fg);padding:0 14px;font:14px 'JetBrains Mono',monospace;outline:none;transition:border-color .25s,box-shadow .25s,transform .25s}
+input:focus{border-color:var(--accent);box-shadow:0 0 0 3px rgba(255,159,28,.12);transform:translateY(-1px)}
+.field:focus-within label{color:var(--accent)}
+button{position:relative;width:100%;height:48px;margin-top:24px;border:0;background:linear-gradient(90deg,var(--accent),#ffbe5c);color:#08090b;font:600 13px 'Space Grotesk',sans-serif;letter-spacing:.1em;text-transform:uppercase;cursor:pointer;overflow:hidden;transition:transform .2s,filter .2s}
+button:hover{transform:translateY(-2px);filter:brightness(1.08)}
+button:after{content:'';position:absolute;top:0;left:-40%;width:35%;height:100%;background:linear-gradient(90deg,transparent,rgba(255,255,255,.45),transparent);transform:skewX(-22deg);animation:sheen 3.4s ease-in-out infinite}
+@keyframes sheen{0%,55%{left:-45%}80%,100%{left:120%}}
+.err{margin-top:14px;border:1px solid #7f2b2b;background:#2a1113;color:#ffb4b4;padding:10px;font:12px 'JetBrains Mono',monospace;animation:shake .35s ease}
+@keyframes shake{0%,100%{transform:translateX(0)}25%{transform:translateX(-5px)}75%{transform:translateX(5px)}}
+.foot{margin-top:22px;font:10px 'JetBrains Mono',monospace;color:var(--muted);text-align:center;letter-spacing:.12em}
+.loading{opacity:.7;pointer-events:none}
+@media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
 </style></head><body>
-<form class="card" method="post" action="/login">
-  <div class="kicker">HIVEDECK · CONTROL CENTRE</div>
+<div class="bg"><span class="orb o1"></span><span class="orb o2"></span></div>
+<form class="card" method="post" action="/login" id="form">
+  <div class="kicker"><span class="dot"></span>HIVEDECK · CONTROL CENTRE</div>
   <h1>Welcome back</h1>
   <p class="sub">Sign in to open your command centre.</p>
-  <label for="email">Email or username</label>
-  <input id="email" name="email" type="text" autocomplete="username" value="{email}" required autofocus>
-  <label for="password">Password</label>
-  <input id="password" name="password" type="password" autocomplete="current-password" required>
+  <div class="field"><label for="email">Email or username</label>
+    <input id="email" name="email" type="text" autocomplete="username" value="{email}" required autofocus></div>
+  <div class="field"><label for="password">Password</label>
+    <input id="password" name="password" type="password" autocomplete="current-password" required></div>
   {error}
   <input type="hidden" name="next" value="{next}">
-  <button type="submit">Sign in</button>
+  <button type="submit" id="btn">Sign in</button>
   <div class="foot">PRIVATE · TAILNET + PUBLIC GATE</div>
-</form></body></html>"""
+</form>
+<script>document.getElementById('form').addEventListener('submit',function(){var b=document.getElementById('btn');b.classList.add('loading');b.textContent='Signing in…';});</script>
+</body></html>"""
+
+
 
 
 def password() -> str:

@@ -1,6 +1,7 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useEffect, useState, type FormEvent } from "react";
 import { toast } from "sonner";
+import { supabase } from "@/integrations/supabase/client";
 
 export const Route = createFileRoute("/invite")({
   head: () => ({
@@ -39,11 +40,30 @@ function InvitePage() {
   const [error, setError] = useState("");
 
   useEffect(() => {
-    const token = localStorage.getItem(TOKEN_KEY);
-    if (!token) return;
-    call("/api/account", { headers: { Authorization: "Bearer " + token } })
-      .then(() => setAuthed(true))
-      .catch(() => localStorage.removeItem(TOKEN_KEY));
+    const params = new URLSearchParams(window.location.search);
+    const oauthError = params.get("error_description") || params.get("error");
+    if (oauthError) setError(oauthError);
+
+    const finishOAuth = async () => {
+      try {
+        const { data } = await supabase.auth.getSession();
+        const token = data.session?.access_token;
+        if (!token) return;
+        localStorage.setItem(TOKEN_KEY, token);
+        await call("/api/account", { headers: { Authorization: "Bearer " + token } });
+        setAuthed(true);
+      } catch (e) {
+        setError(e instanceof Error ? e.message : "Google sign-in failed");
+      }
+    };
+    void finishOAuth();
+    const { data: sub } = supabase.auth.onAuthStateChange((_event, session) => {
+      if (session?.access_token) {
+        localStorage.setItem(TOKEN_KEY, session.access_token);
+        setAuthed(true);
+      }
+    });
+    return () => sub.subscription.unsubscribe();
   }, []);
 
   useEffect(() => {
@@ -52,6 +72,15 @@ function InvitePage() {
       .then(setInvite)
       .catch((e) => setError(e instanceof Error ? e.message : "Invite unavailable"));
   }, [code]);
+
+  const google = async () => {
+    setError("");
+    const { error: oauthError } = await supabase.auth.signInWithOAuth({
+      provider: "google",
+      options: { redirectTo: window.location.origin + window.location.pathname + window.location.search },
+    });
+    if (oauthError) setError(oauthError.message);
+  };
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
@@ -88,7 +117,7 @@ function InvitePage() {
 
   return (
     <div className="flex min-h-screen items-center justify-center bg-background px-4 py-10 text-foreground">
-      <div className="w-full max-w-2xl border border-border bg-card p-6">
+      <div className="w-full max-w-2xl animate-[rise_.5s_ease-out_both] border border-border bg-card p-6 shadow-[0_24px_70px_rgba(0,0,0,.5)]">
         <div className="font-mono text-[11px] uppercase tracking-widest text-muted-foreground">HIVEDECK · DEVICE INVITE</div>
         <h1 className="mt-2 text-3xl font-semibold">Join this Hivedeck</h1>
         <p className="mt-2 text-sm text-muted-foreground">
@@ -100,6 +129,13 @@ function InvitePage() {
 
         {!authed && (
           <form onSubmit={submit} className="mt-5 space-y-3">
+            <button type="button" onClick={() => void google()}
+              className="w-full border border-border bg-card px-4 py-3 text-sm transition hover:border-primary hover:shadow-[0_0_24px_rgba(255,159,28,.15)]">
+              Continue with Google
+            </button>
+            <div className="flex items-center gap-3 text-[10px] text-muted-foreground">
+              <span className="h-px flex-1 bg-border"></span>or with email<span className="h-px flex-1 bg-border"></span>
+            </div>
             <div className="flex gap-2">
               {(["signup", "signin"] as const).map((m) => (
                 <button key={m} type="button" onClick={() => { setMode(m); setError(""); }}
