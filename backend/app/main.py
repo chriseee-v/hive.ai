@@ -95,6 +95,7 @@ from . import workspace as workspace_ctx
 from . import task_logs
 from . import mail_provider
 from . import share
+from . import store
 from . import cloud_db
 from . import service_catalog
 from . import snapclient_control
