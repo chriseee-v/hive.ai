@@ -263,5 +263,11 @@ export function ConsoleShell({
           (tab === "Chat" || tab === "Automations") ? "overflow-hidden" : "mt-5")}>{children}</main>
       </div>
   );
-  return embedded ? content : <DashboardFrame active={tab} contained={tab === "Chat" || tab === "Automations"} actions={{ onDispatch, onStopAll }}>{content}</DashboardFrame>;
+  if (embedded) {
+    if (tab === "Chat" || tab === "Automations") {
+      return <div className="flex h-dvh min-h-0 flex-col overflow-hidden bg-background">{content}</div>;
+    }
+    return content;
+  }
+  return <DashboardFrame active={tab} contained={tab === "Chat" || tab === "Automations"} actions={{ onDispatch, onStopAll }}>{content}</DashboardFrame>;
 }

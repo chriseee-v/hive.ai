@@ -363,7 +363,7 @@ function DeckPane({ paneTab }: { paneTab: Tab }) {
       dockerStatus={dockerStatus}
       backendAgents={backendAgents}
     >
-      {tab !== "Chat" && tab !== "Inbox" && (
+      {tab !== "Chat" && tab !== "Inbox" && tab !== "Automations" && (
         <div className="flex justify-end gap-2">
           {tab === "Swarm" && <Button variant="outline" className="h-11" onClick={() => setBuildOpen(true)}><Plus />Build an agent</Button>}
           <Button className="h-11" onClick={() => setDispatchOpen(true)}><Plus />Dispatch task</Button>
