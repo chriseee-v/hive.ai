@@ -2039,7 +2039,7 @@ async def api_machines():
     machines = machine_control.list_machines()
     # annotate with quick stats for the local machine
     for m in machines:
-        if m.get("id") == "local":
+        if m.get("kind") == "this_pc":
             try:
                 vm = psutil.virtual_memory()
                 m["cpu_percent"] = psutil.cpu_percent(interval=None)

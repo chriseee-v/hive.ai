@@ -124,13 +124,45 @@ def _hub_machines() -> list[dict[str, Any]]:
 
 
 def list_machines() -> list[dict[str, Any]]:
+    """Machines visible from this host.
+
+    The backend's own row and the hub agent row describe the same physical
+    machine, so collapse them into one record. Keep the hub agent id because
+    the gateway uses it to route hardware control.
+    """
+    local = machine_info()
+    hub_machines = _hub_machines()
     seen: set[str] = set()
     machines: list[dict[str, Any]] = []
-    for item in [machine_info(), *_configured_machines(), *_hub_machines()]:
-        if item["id"] in seen:
-            continue
-        seen.add(item["id"])
-        machines.append(item)
+
+    if hub_machines:
+        primary = os.getenv("COMMAND_CENTRE_PRIMARY_DEVICE_ID", "").strip()
+        main_agent = next((a for a in hub_machines if a["id"] == f"hive-{primary}"), None)
+        if main_agent is None:
+            main_agent = next((a for a in hub_machines if "shell" in (a.get("capabilities") or [])), hub_machines[0])
+        merged = {
+            **local,
+            **main_agent,
+            "id": main_agent["id"],
+            "name": main_agent.get("name") or local["name"],
+            "kind": "this_pc",
+            "source": "hive",
+            "online": bool(main_agent.get("online")) or bool(local.get("online")),
+        }
+        machines.append(merged)
+        seen.add(merged["id"])
+        for other in hub_machines:
+            if other["id"] not in seen:
+                seen.add(other["id"])
+                machines.append(other)
+    else:
+        machines.append(local)
+        seen.add(local["id"])
+
+    for item in _configured_machines():
+        if item["id"] not in seen:
+            seen.add(item["id"])
+            machines.append(item)
     return machines
 
 
