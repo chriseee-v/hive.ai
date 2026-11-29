@@ -35,7 +35,8 @@ ARCHIVE_KEEP = 20000
 IST = timezone(timedelta(hours=5, minutes=30))
 MAX_BODY = 8 * 1024
 RESULTS = ("verified", "rolled back", "in progress", "failed")
-LIMITS = {"id": 20, "what": 300, "backup": 80, "check_how": 200, "check_url": 500}
+ORIGINS = ("agent", "manual")
+LIMITS = {"id": 20, "what": 300, "backup": 80, "check_how": 200, "check_url": 500, "machine": 80}
 PROJECT = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?$")
 CTRL = re.compile(r"[\x00-\x1f\x7f]")
 _lock = threading.RLock()
@@ -125,6 +126,15 @@ def clean(body: Any) -> tuple[dict[str, Any] | None, str | None]:
         if parsed.scheme != "https" or not parsed.hostname:
             return None, "check_url: must start with https://"
         row["check_url"] = url
+    origin = body.get("origin", "agent")
+    if origin not in ORIGINS:
+        return None, "origin: one of " + ", ".join(ORIGINS)
+    row["origin"] = origin
+    machine = body.get("machine")
+    if machine not in (None, ""):
+        if not isinstance(machine, str) or len(machine) > LIMITS["machine"] or CTRL.search(machine):
+            return None, "machine: at most 80 characters"
+        row["machine"] = machine.strip()
     return row, None
 
 
@@ -228,7 +238,7 @@ def archived() -> list[dict[str, Any]]:
     return _archive_cache[1]
 
 
-KEYS = ("project", "id", "ts", "t", "what", "backup", "result", "check_url", "check_how")
+KEYS = ("project", "id", "ts", "t", "what", "backup", "result", "check_url", "check_how", "origin", "machine")
 
 
 def _public(row: dict[str, Any]) -> dict[str, Any]:

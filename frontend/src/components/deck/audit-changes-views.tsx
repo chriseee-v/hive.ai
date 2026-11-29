@@ -677,6 +677,8 @@ type ChangeRow = {
   result: string;
   check_url?: string;
   check_how?: string;
+  origin?: string;
+  machine?: string;
 };
 
 type ChangesPayload = {
@@ -705,6 +707,25 @@ export function ChangesView() {
   const [payload, setPayload] = useState<ChangesPayload | null>(null);
   const [project, setProject] = useState("");
   const [error, setError] = useState<string | null>(null);
+  const [form, setForm] = useState({ project: "hivedeck", id: "", what: "", result: "verified", machine: "", origin: "manual" });
+
+  const submit = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!form.id.trim() || !form.what.trim()) return;
+    try {
+      await post("/changes/rows", {
+        ...form,
+        id: form.id.trim(),
+        what: form.what.trim(),
+        ts: new Date().toISOString(),
+      });
+      setForm((f) => ({ ...f, id: "", what: "" }));
+      toast.success("Change recorded");
+      await load();
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "Could not record change");
+    }
+  };
 
   const load = useCallback(async () => {
     try {
@@ -732,6 +753,20 @@ export function ChangesView() {
   return (
     <section className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto">
       <ErrorBar message={error} />
+      <form onSubmit={submit} className={card}>
+        <div className={kicker}>ADD A MANUAL CHANGE</div>
+        <div className="mt-3 grid gap-2 sm:grid-cols-2 lg:grid-cols-5">
+          <input value={form.project} onChange={(e) => setForm({ ...form, project: e.target.value })} placeholder="project" className="border border-border bg-background px-2 py-2 font-mono text-xs outline-none" />
+          <input value={form.id} onChange={(e) => setForm({ ...form, id: e.target.value })} placeholder="change id" className="border border-border bg-background px-2 py-2 font-mono text-xs outline-none" />
+          <input value={form.what} onChange={(e) => setForm({ ...form, what: e.target.value })} placeholder="what changed" className="border border-border bg-background px-2 py-2 font-mono text-xs outline-none sm:col-span-2 lg:col-span-2" />
+          <select value={form.result} onChange={(e) => setForm({ ...form, result: e.target.value })} className="border border-border bg-background px-2 py-2 font-mono text-xs outline-none">
+            {["verified", "in progress", "rolled back", "failed"].map((r) => <option key={r}>{r}</option>)}
+          </select>
+          <input value={form.machine} onChange={(e) => setForm({ ...form, machine: e.target.value })} placeholder="machine (blank = auto-detect)" className="border border-border bg-background px-2 py-2 font-mono text-xs outline-none sm:col-span-2" />
+          <button type="submit" className={cn(pill, "bg-primary text-primary-foreground")}>Add change</button>
+        </div>
+      </form>
+
       <div className={card}>
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
@@ -799,6 +834,8 @@ export function ChangesView() {
                 <div className="flex flex-wrap items-center gap-2 font-mono text-[10px] text-muted-foreground">
                   <time dateTime={row.ts}>{istTime(row.t)}</time>
                   <span className="truncate text-foreground">{row.id}</span>
+                  {row.machine && <span className="border border-border px-1.5">{row.machine}</span>}
+                  {row.origin && <span className="text-muted-foreground">by {row.origin}</span>}
                   {projects.length > 1 && (
                     <span className="border border-border px-1.5 uppercase">{row.project}</span>
                   )}

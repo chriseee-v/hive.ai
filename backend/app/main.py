@@ -2221,6 +2221,15 @@ async def api_changes_rows(request: Request, authorization: str | None = Header(
         body = json.loads(raw or b"{}")
     except ValueError:
         return JSONResponse(status_code=400, content={"error": "send JSON"})
+    # Auto-detect the machine that made the change when the sender did not say.
+    if isinstance(body, dict) and not body.get("machine"):
+        sender = request.headers.get("x-hivedeck-machine", "").strip()
+        if not sender:
+            ip = _client_ip(request)
+            sender = "local / " + (os.getenv("COMMAND_CENTRE_LOCAL_MACHINE", "this machine"))
+            if ip not in {"127.0.0.1", "::1", "localhost"}:
+                sender = f"remote {ip}"
+        body["machine"] = sender[:80]
     code, answer = await asyncio.to_thread(changes.upsert, body)
     await publish(Event(type="changes.row", task_id="system", payload={"rev": changes.rev()}))
     return JSONResponse(status_code=code, content=answer)

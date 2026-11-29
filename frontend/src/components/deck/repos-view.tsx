@@ -26,6 +26,7 @@ type Analysis = {
 type Job = {
   id: string;
   url: string;
+  repo?: string;
   status: "queued" | "running" | "completed" | "failed";
   created: number;
   finished?: number;
