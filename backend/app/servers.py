@@ -11,6 +11,11 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
+import json
+import os
+import shutil
+import subprocess
+
 from . import store
 from .store import new_id, now_iso
 
@@ -38,12 +43,100 @@ def _probe(server: dict[str, Any]) -> dict[str, Any]:
         return {**server, "status": "down", "latency_ms": None, "checked_at": now_iso(), "error": str(exc)[:160]}
 
 
+POOL = {}  # id -> last row, so auto-discovered ports stay stable
+
+
+def _tailscale_peers() -> list[dict[str, Any]]:
+    ts = shutil.which("tailscale")
+    if not ts:
+        return []
+    try:
+        result = subprocess.run([ts, "status", "--json"], capture_output=True, text=True, timeout=8)
+        data = json.loads(result.stdout or "{}")
+    except Exception:
+        return []
+    rows = []
+    for peer in (data.get("Peer") or {}).values():
+        if not isinstance(peer, dict):
+            continue
+        addr = (peer.get("Addresses") or [None])[0]
+        if addr:
+            rows.append({"name": str(peer.get("HostName") or addr).split(".")[0], "host": addr, "port": 22, "kind": "tailnet"})
+    return rows
+
+
+def _machines() -> list[dict[str, Any]]:
+    try:
+        from . import machine_control
+        rows = machine_control.list_machines()
+    except Exception:
+        return []
+    out = []
+    for m in rows:
+        host = str(m.get("host") or "").strip()
+        if host in {"", "local", "127.0.0.1", "localhost"}:
+            host = "127.0.0.1"
+        if host:
+            out.append({"name": str(m.get("name") or host), "host": host, "port": 8001, "kind": "machine"})
+    return out
+
+
+def _containers() -> list[dict[str, Any]]:
+    docker = shutil.which("docker")
+    if not docker:
+        return []
+    try:
+        result = subprocess.run(
+            [docker, "ps", "--format", "{{.Names}}|{{.Ports}}"],
+            capture_output=True, text=True, timeout=10,
+        )
+    except Exception:
+        return []
+    out = []
+    for line in (result.stdout or "").splitlines():
+        if "|" not in line:
+            continue
+        name, ports = line.split("|", 1)
+        import re
+        found = re.findall(r"(?:0\.0\.0\.0|127\.0\.0\.1|::)?:?(\d+)->", ports)
+        for port in found[:2]:
+            out.append({"name": name, "host": "127.0.0.1", "port": int(port), "kind": "container"})
+    return out
+
+
+def _discovered() -> list[dict[str, Any]]:
+    rows = _machines() + _containers() + _tailscale_peers()
+    seen = set()
+    out = []
+    for row in rows:
+        key = (row.get("host"), row.get("port"))
+        if key in seen:
+            continue
+        seen.add(key)
+        prior = POOL.get(f"auto:{row['host']}:{row['port']}", {})
+        out.append({
+            "id": f"auto:{row['host']}:{row['port']}",
+            "name": row["name"],
+            "host": row["host"],
+            "port": row["port"],
+            "kind": row["kind"],
+            "group": "discovered",
+            "notes": "Auto-discovered",
+            "discovered": True,
+            "created_at": prior.get("created_at") or now_iso(),
+        })
+    return out
+
+
 def view() -> dict[str, Any]:
-    servers = _load()
+    servers = _load() + _discovered()
     if not servers:
         return {"servers": [], "live": 0, "down": 0, "checked_at": now_iso()}
     with ThreadPoolExecutor(max_workers=min(8, len(servers))) as pool:
         rows = list(pool.map(_probe, servers))
+    for row in rows:
+        if row.get("discovered"):
+            POOL[row["id"]] = row
     rows.sort(key=lambda row: (row.get("status") != "live", str(row.get("name") or "")))
     return {
         "servers": rows,
