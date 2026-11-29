@@ -2235,6 +2235,12 @@ async def api_changes_rows(request: Request, authorization: str | None = Header(
     return JSONResponse(status_code=code, content=answer)
 
 
+@app.post("/api/changes/rows")
+async def api_changes_rows_alias(request: Request, authorization: str | None = Header(default=None)):
+    """Same as /changes/rows but on the /api gateway prefix used by the deck."""
+    return await api_changes_rows(request, authorization)
+
+
 @app.get("/api/changes")
 async def api_changes(
     request: Request,

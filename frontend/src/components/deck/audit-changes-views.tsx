@@ -713,7 +713,7 @@ export function ChangesView() {
     event.preventDefault();
     if (!form.id.trim() || !form.what.trim()) return;
     try {
-      await post("/changes/rows", {
+      await post("/api/changes/rows", {
         ...form,
         id: form.id.trim(),
         what: form.what.trim(),
