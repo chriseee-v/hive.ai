@@ -1,0 +1,37 @@
+# Roadmap
+- [x] Add tap-to-open agent details with backend-ready live task/log streaming and honest connection states.
+- [x] Add a selectable set of agent icons and manual avatar image changes as presentation-only preferences.
+- [x] Write a detailed README covering changes, every tab, features, setup and backend integration boundaries.
+- [x] Verify authenticated task reads, event replay/streaming, demo logs, follow controls, saved icons/photos and mobile dialogs (controlled worker responses; 43 frontend and 14 backend tests passed).
+- [x] Add clearly labeled dummy Swarm agents to preview working, idle and stopped animations without backend registration.
+- [x] Refine Music and shared tab controls/icons without changing existing system actions.
+- [x] Redesign Inbox in a minimal mail layout and prepare a provider-neutral mail connection contract (real provider connection is not part of this frontend preparation).
+- [x] Add working, idle and stopped Swarm agent animations with reduced-motion support.
+- [x] Verify local-review approval, authenticated mail reply/send read-back with controlled provider responses, music controls, demo states and reduced motion; all 19 sections render without page overflow.
+- [x] Add multi-view with independently scrollable, selectable and closable section panes.
+- [x] Move Command Centre access beside search and send validated open-view context to local agents.
+- [x] Verify split-screen navigation and context handoff with authenticated controlled requests and an opt-in T3 receiver; document integration requirements.
+- [ ] Connect real embedded T3 to open-view context (external T3 receiver code is not in this repository; integration contract is provided).
+- [x] Remove sidebar, Jump to and duplicate Today search/deck links; make all top tabs scrollable.
+- [x] Center pause/resume symbols and refine hardware/audio/media controls.
+- [x] Add a touch color wheel with selected hex output and explicit LED apply.
+- [x] Add persisted per-machine icon editing and subtle motion.
+- [x] Add Swarm agent builder with a validated backend-ready request contract (backend implementation documented separately).
+- [x] Verify navigation, LED output, icon persistence and agent submission (controlled backend responses; missing-endpoint error verified).
+- [x] Add persistent light/dark mode with a visible top toggle; verified palette switching, reload persistence and navigation on iPad/mobile.
+- [x] Refresh all frontend surfaces to monochrome while preserving the dot-matrix identity.
+- [x] Add shared top search, icon-led side navigation, polished tabs and Jump to.
+- [x] Replace map circles with distinct machine/server/MCP icons, preserving real data and control flows.
+- [x] Incorporate the uploaded tab/data reference without changing backend routing or inventing live nodes.
+- [x] Verify tablet/mobile navigation and map selection (390, 890, 1133 and 1440 widths; controlled entity records).
+- [x] Prepare account-scoped memory and thread-scoped history contracts.
+- [x] Test conversation and account isolation (5 tests passed).
+- [x] Deliver the backend migration guide without changing the live database.
+- [x] Compact chat overview after sending and display backend-supplied titles.
+- [x] Verify chat transitions and title handling (controlled backend reply; live title generation is backend-owned).
+- [x] Clear sent text immediately and restore failed sends.
+- [x] Prevent the conversation heading from collapsing vertically during transitions.
+- [x] Add message queueing (FIFO, pause/resume/remove; pending queue is session-only).
+- [x] Apply the chat/account memory migration and wire authenticated persistence.
+- [ ] Verify real local-agent execution with authenticated account context (local Command Centre is not running in this sandbox).
+- [x] Make Stop visible beside Send and pause queued messages when stopping (verified with controlled task responses).

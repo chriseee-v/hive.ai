@@ -1,0 +1,17 @@
+{
+  "name": "hivedeck-workspace",
+  "private": true,
+  "type": "module",
+  "workspaces": ["frontend"],
+  "scripts": {
+    "dev": "VITE_COMMAND_CENTRE_FRONTEND_PORT=8080 bun run --cwd frontend dev",
+    "build": "bun run --cwd frontend build && bun scripts/stage-dist.ts",
+    "build:dev": "bun run --cwd frontend build:dev && bun scripts/stage-dist.ts",
+    "test": "bun run --cwd frontend test"
+  },
+  "devDependencies": {
+    "drizzle-kit": "0.x",
+    "drizzle-orm": "0.x",
+    "postgres": "^4.1.1"
+  }
+}

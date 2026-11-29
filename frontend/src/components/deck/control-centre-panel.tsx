@@ -1,3 +1,4 @@
+import { DeckButton } from "@/components/deck/deck-button";
 import { useCallback, useEffect, useState } from "react";
 
 const API =
@@ -147,13 +148,13 @@ export function ControlCentrePanel() {
       <div className={cell}>
         <div className="mb-3 flex items-center">
           <span className={tiny}>CONNECTED MACHINES · {machines.length}</span>
-          <button
+          <DeckButton
             type="button"
             onClick={() => void load()}
             className="ml-auto h-9 border border-border px-3 font-mono text-[11px] uppercase text-muted-foreground active:bg-foreground active:text-background"
           >
             Refresh
-          </button>
+          </DeckButton>
         </div>
         {error && <p className="mb-3 font-mono text-[11px] text-destructive">{error}</p>}
         {machines.length === 0 && (
@@ -196,13 +197,13 @@ export function ControlCentrePanel() {
                     <span className="w-8 text-right font-mono text-[11px]">
                       {Math.round(a.volume_percent ?? 0)}
                     </span>
-                    <button
+                    <DeckButton
                       type="button"
                       onClick={() => void toggleMute(machine)}
                       className="h-9 border border-border px-3 font-mono text-[11px] uppercase"
                     >
                       {a.muted ? "Unmute" : "Mute"}
-                    </button>
+                    </DeckButton>
                   </div>
                 ) : (
                   <p className="mt-2 font-mono text-[10px] text-muted-foreground">
@@ -222,7 +223,7 @@ export function ControlCentrePanel() {
           </span>
         </div>
         {docker && !docker.docker_running && (
-          <p className="font-mono text-[11px] text-amber-600">{docker.error ?? "Docker is not running"}</p>
+          <p className="font-mono text-[11px] text-foreground">{docker.error ?? "Docker is not running"}</p>
         )}
         {containers.length === 0 && docker?.docker_running && (
           <p className="font-mono text-xs text-muted-foreground">No containers on this system.</p>

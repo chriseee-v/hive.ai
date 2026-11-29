@@ -1,3 +1,4 @@
+import { DeckButton } from "@/components/deck/deck-button";
 import { useEffect, useRef, useState } from "react";
 import type { Container, State } from "@/lib/hive";
 import { cn } from "@/lib/utils";
@@ -19,7 +20,7 @@ export function HistoryChart({ s, className }: { s: State; className?: string })
   const path = (d: number[]) => d.map((v, i) => `${i === 0 ? "M" : "L"}${(i / Math.max(1, n - 1)) * W + (n - d.length) / Math.max(1, n - 1) * W},${H - (v / 100) * H}`).join(" ");
   const Seg = <T,>({ opts, val, set }: { opts: T[]; val: T; set: (v: T) => void }) => (
     <div className="flex gap-1 rounded-full bg-background p-1">
-      {opts.map((o) => <button key={String(o)} onClick={() => set(o)} className={cn("h-11 min-w-14 rounded-full px-4 text-sm", val === o ? "bg-foreground font-semibold text-background" : "text-muted-foreground")}>{String(o)}</button>)}
+      {opts.map((o) => <DeckButton key={String(o)} onClick={() => set(o)} className={cn("h-11 min-w-14 rounded-full px-4 text-sm", val === o ? "bg-foreground font-semibold text-background" : "text-muted-foreground")}>{String(o)}</DeckButton>)}
     </div>
   );
   return (
@@ -69,7 +70,7 @@ export function ContainerLog({ lines }: { lines: string[] }) {
     <div>
       <div className="mb-2 flex items-center justify-between font-mono text-[11px] text-muted-foreground">
         <span>LOGS · {lines.length} lines</span>
-        <button onClick={() => setFollow(!follow)} className={cn("h-11 rounded-full px-4", follow ? "bg-foreground text-background" : "bg-card-2")}>{follow ? "Following" : "Paused · follow"}</button>
+        <DeckButton onClick={() => setFollow(!follow)} className={cn("h-11 rounded-full px-4", follow ? "bg-foreground text-background" : "bg-card-2")}>{follow ? "Following" : "Paused · follow"}</DeckButton>
       </div>
       <div ref={ref} onTouchStart={() => setFollow(false)} onWheel={() => setFollow(false)} className="h-56 overflow-y-auto rounded-2xl bg-background p-3 font-mono text-xs leading-relaxed">
         {lines.map((l, i) => <div key={i} className={/restart|SIGTERM|pending/.test(l) ? "text-primary" : /healthy|started/.test(l) ? "text-success" : "text-muted-foreground"}>{l}</div>)}

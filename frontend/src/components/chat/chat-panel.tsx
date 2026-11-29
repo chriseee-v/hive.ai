@@ -6,8 +6,8 @@ import { cn } from "@/lib/utils";
 import { AgentWorkflow, type AgentPhase } from "@/components/ui/ai-thinking-and-tool-calls";
 
 const API = typeof window !== "undefined"
-  ? `${window.location.protocol}//${window.location.hostname}:${import.meta.env.VITE_COMMAND_CENTRE_API_PORT ?? "8001"}`
-  : (import.meta.env.VITE_COMMAND_CENTRE_API ?? "http://127.0.0.1:8001");
+  ? `${window.location.protocol}//${window.location.hostname}:${import.meta.env["VITE_COMMAND_CENTRE_API_PORT"] ?? "8001"}`
+  : (import.meta.env["VITE_COMMAND_CENTRE_API"] ?? "http://127.0.0.1:8001");
 
 type Task = { id: string; prompt: string; status: string; agent_id?: string; mode?: string; result?: string; error?: string; approval_required?: boolean; tool_proposal?: { tool: string; arguments: Record<string, unknown> } | null; plan?: string[]; reason?: string };
 type EventRow = { id: string; title: string; text: string; state: "running" | "completed" | "failed" };
@@ -115,21 +115,21 @@ export function ChatPanel({ threadId, setThread }: { threadId: string | undefine
       const event = JSON.parse(message.data) as { type: string; payload?: Record<string, unknown> };
       const p = event.payload ?? {};
       if (event.type === "task.snapshot") { setTask((t) => t?.id === task.id ? { ...t, ...(p as Partial<Task>) } : t); return; }
-      const snapshot = p.snapshot as Task | undefined;
+      const snapshot = p["snapshot"] as Task | undefined;
       if (snapshot) setTask((t) => t?.id === task.id ? { ...t, ...snapshot } : t);
       const failed = event.type === "task.failed";
-      setEvents((rows) => [...rows, { id: `${task.id}-${rows.length}`, title: event.type.replace("task.", "").replaceAll(".", " "), text: String(p.text ?? p.result ?? p.error ?? ""), state: failed || event.type === "task.cancelled" ? "failed" : event.type === "task.completed" ? "completed" : "running" }]);
+      setEvents((rows) => [...rows, { id: `${task.id}-${rows.length}`, title: event.type.replace("task.", "").replaceAll(".", " "), text: String(p["text"] ?? p["result"] ?? p["error"] ?? ""), state: failed || event.type === "task.cancelled" ? "failed" : event.type === "task.completed" ? "completed" : "running" }]);
       if (failed || event.type === "task.completed" || event.type === "task.cancelled") {
         setTask((t) => {
           if (!t || t.id !== task.id) return t;
           const next = { ...t, status: event.type === "task.cancelled" ? "cancelled" : failed ? "failed" : "completed" } as Task;
-          if (p.result) next.result = String(p.result);
-          if (p.error) next.error = String(p.error);
+          if (p["result"]) next.result = String(p["result"]);
+          if (p["error"]) next.error = String(p["error"]);
           return next;
         });
         if (event.type === "task.completed" && historyUser && persistedThread.current && persistedAssistant.current !== task.id) {
           persistedAssistant.current = task.id;
-          const content = p.result ? String(p.result) : "Task completed.";
+          const content = p["result"] ? String(p["result"]) : "Task completed.";
           void addMessage({ thread_id: persistedThread.current, role: "assistant", content, status: "completed", engine: "command-centre" })
             .then((saved) => { setHistory((rows) => [...rows, saved]); return touchThread(persistedThread.current!, task.prompt.slice(0, 60)); })
             .catch((reason) => setError(`Task completed, but history could not be saved: ${String(reason?.message ?? reason)}`));

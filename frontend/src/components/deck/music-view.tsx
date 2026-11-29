@@ -1,3 +1,6 @@
+import { DeckButton } from "@/components/deck/deck-button";
+import { Slider } from "@/components/ui/slider";
+import { Volume2, Speaker as SpeakerIcon, Music2 } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { cn } from "@/lib/utils";
 
@@ -224,32 +227,25 @@ export function MusicView() {
   // A range input fires onChange continuously while dragging. Sending a `seek`
   // each time restarts ffmpeg and looks like the player is doing nothing, so
   // hold the value locally and commit only when the drag/key press ends.
-  const commitSeek = () => {
-    if (seek == null) return;
-    const value = seek;
-    setSeek(null);
-    if (current != null && Math.abs(value - Math.round(current.pos ?? 0)) >= 1)
-      void act({ op: "seek", pos: value });
-  };
-
   const current = state?.current;
   const queue = state?.queue ?? [];
   const speakers = state?.speakers ?? [];
 
   return (
-    <section className="grid min-h-0 flex-1 gap-4 overflow-y-auto lg:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)]">
+    <section className="grid min-h-0 flex-1 gap-4 overflow-y-auto @5xl:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)]">
       <div className="flex min-w-0 flex-col gap-4">
         {!state?.available && (
-          <div className="border border-amber-500/40 bg-amber-500/10 p-4 text-sm text-amber-600">
+          <div className="border border-foreground/40 bg-secondary/10 p-4 text-sm text-foreground">
             {state?.error ?? "The music player is not set up yet."}
-            <div className="mt-1 font-mono text-[10px] text-amber-700/80">
+            <div className="mt-1 font-mono text-[10px] text-foreground/80">
               Run the stack with: docker compose -f deploy/music/docker-compose.yml up -d --build
             </div>
           </div>
         )}
 
         <div className="border border-border bg-card p-4">
-          <div className="font-mono text-[11px] tracking-widest text-muted-foreground">
+          <div className="flex items-center gap-2 font-mono text-[11px] text-muted-foreground">
+            <Music2 className="h-4 w-4" />
             {state?.server?.ok ? `SNAPSERVER ${state.server.version ?? ""}`.trim() : "NOW PLAYING"}
           </div>
           <div className="mt-2 min-h-6 truncate text-lg font-semibold">
@@ -257,19 +253,15 @@ export function MusicView() {
           </div>
           <div className="mt-2 flex items-center gap-3 font-mono text-xs text-muted-foreground">
             <span className="w-12">{fmt(smoothPos ?? current?.pos)}</span>
-            <input
+            <Slider
               aria-label="Position in the song"
-              type="range"
               min={0}
               max={Math.max(1, Math.round(current?.duration ?? 0))}
-              value={seek ?? Math.round(smoothPos ?? current?.pos ?? 0)}
+              value={[seek ?? Math.round(smoothPos ?? current?.pos ?? 0)]}
               disabled={!current}
-              onChange={(event) => setSeek(Number(event.target.value))}
-              onPointerUp={commitSeek}
-              onTouchEnd={commitSeek}
-              onKeyUp={commitSeek}
-              onBlur={commitSeek}
-              className="flex-1 accent-primary"
+              onValueChange={(values) => setSeek(values[0] ?? null)}
+              onValueCommit={(values) => { const value = values[0]; setSeek(null); if (value !== undefined && current && Math.abs(value - Math.round(current.pos ?? 0)) >= 1) void act({ op: "seek", pos: value }); }}
+              className="min-w-0 flex-1"
             />
             <span className="w-12 text-right">{fmt(current?.duration)}</span>
           </div>
@@ -279,15 +271,15 @@ export function MusicView() {
             </div>
           )}
           <div className="mt-3 flex flex-wrap items-center gap-2">
-            <button
+            <DeckButton
               type="button"
               disabled={busy || !state?.has_prev}
               onClick={() => void act({ op: "prev" })}
               className="h-11 rounded-full border border-border px-4 font-mono text-[11px] uppercase disabled:opacity-40"
             >
               Previous
-            </button>
-            <button
+            </DeckButton>
+            <DeckButton
               type="button"
               disabled={busy || !state?.available || state?.status === "loading"}
               title={state?.status === "loading" ? "The link is still being resolved" : undefined}
@@ -299,23 +291,23 @@ export function MusicView() {
                 : state?.status === "playing"
                   ? "Pause"
                   : "Play"}
-            </button>
-            <button
+            </DeckButton>
+            <DeckButton
               type="button"
               disabled={busy || !state?.available}
               onClick={() => void act({ op: "next" })}
               className="h-11 rounded-full border border-border px-4 font-mono text-[11px] uppercase disabled:opacity-40"
             >
               Next
-            </button>
-            <button
+            </DeckButton>
+            <DeckButton
               type="button"
               disabled={busy || !state?.available}
               onClick={() => void act({ op: "stop" })}
               className="h-11 rounded-full border border-border px-4 font-mono text-[11px] uppercase disabled:opacity-40"
             >
               Stop
-            </button>
+            </DeckButton>
             <span className="ml-auto font-mono text-xs text-muted-foreground">
               {state?.status ?? "—"}
             </span>
@@ -335,21 +327,21 @@ export function MusicView() {
               inputMode="text"
               className="h-11 min-w-0 flex-1 border border-border bg-background px-3 text-sm outline-none focus:border-primary"
             />
-            <button
+            <DeckButton
               type="submit"
               disabled={busy || !url.trim()}
               className="h-11 rounded-full bg-primary px-4 font-mono text-[11px] uppercase text-primary-foreground disabled:opacity-40"
             >
               Play now
-            </button>
-            <button
+            </DeckButton>
+            <DeckButton
               type="button"
               disabled={busy || !url.trim()}
               onClick={() => add(false)}
               className="h-11 rounded-full border border-border px-4 font-mono text-[11px] uppercase disabled:opacity-40"
             >
               Add to queue
-            </button>
+            </DeckButton>
           </form>
           {message && <div className="mt-2 font-mono text-xs text-muted-foreground">{message}</div>}
 
@@ -366,13 +358,13 @@ export function MusicView() {
               placeholder="Search a song name"
               className="h-11 min-w-0 flex-1 border border-border bg-background px-3 text-sm outline-none focus:border-primary"
             />
-            <button
+            <DeckButton
               type="submit"
               disabled={searching || !searchText.trim()}
               className="h-11 rounded-full border border-primary/50 px-5 font-mono text-[11px] uppercase text-primary disabled:opacity-40"
             >
               {searching ? "Searching…" : "Search"}
-            </button>
+            </DeckButton>
           </form>
           {results.length > 0 && (
             <div className="mt-2 max-h-56 space-y-1 overflow-y-auto">
@@ -384,7 +376,7 @@ export function MusicView() {
                   <span className="min-w-0 flex-1 truncate text-xs" title={track.url}>
                     {track.title}
                   </span>
-                  <button
+                  <DeckButton
                     type="button"
                     onClick={() =>
                       void act({ op: "add", url: track.url, now: true }, `Playing ${track.title}`)
@@ -392,8 +384,8 @@ export function MusicView() {
                     className="shrink-0 font-mono text-[10px] uppercase text-primary"
                   >
                     Play
-                  </button>
-                  <button
+                  </DeckButton>
+                  <DeckButton
                     type="button"
                     onClick={() =>
                       void act({ op: "add", url: track.url, now: false }, `Queued ${track.title}`)
@@ -401,7 +393,7 @@ export function MusicView() {
                     className="shrink-0 font-mono text-[10px] uppercase text-muted-foreground"
                   >
                     Queue
-                  </button>
+                  </DeckButton>
                 </div>
               ))}
             </div>
@@ -413,14 +405,14 @@ export function MusicView() {
             <div className="font-mono text-[11px] tracking-widest text-muted-foreground">
               QUEUE · {queue.length}
             </div>
-            <button
+            <DeckButton
               type="button"
               disabled={busy || !queue.length}
               onClick={() => void act({ op: "clear" }, "Queue cleared")}
               className="font-mono text-[10px] uppercase text-muted-foreground disabled:opacity-40"
             >
               Clear
-            </button>
+            </DeckButton>
           </div>
           <div className="mt-2 max-h-72 space-y-1 overflow-y-auto">
             {queue.map((track, index) => (
@@ -431,15 +423,15 @@ export function MusicView() {
                 <span className="w-6 shrink-0 font-mono text-[10px] text-muted-foreground">
                   {index + 1}
                 </span>
-                <button
+                <DeckButton
                   type="button"
                   onClick={() => void act({ op: "jump", id: track.id })}
                   className="min-w-0 flex-1 truncate text-left text-sm"
                   title={track.title}
                 >
                   {track.title || track.url || "Untitled"}
-                </button>
-                <button
+                </DeckButton>
+                <DeckButton
                   type="button"
                   disabled={busy || index === 0}
                   onClick={() => void act({ op: "move", id: track.id, to: index - 1 })}
@@ -447,8 +439,8 @@ export function MusicView() {
                   aria-label={`Move ${track.title || "track"} up`}
                 >
                   ↑
-                </button>
-                <button
+                </DeckButton>
+                <DeckButton
                   type="button"
                   disabled={busy || index === queue.length - 1}
                   onClick={() => void act({ op: "move", id: track.id, to: index + 1 })}
@@ -456,15 +448,15 @@ export function MusicView() {
                   aria-label={`Move ${track.title || "track"} down`}
                 >
                   ↓
-                </button>
-                <button
+                </DeckButton>
+                <DeckButton
                   type="button"
                   onClick={() => void act({ op: "remove", id: track.id })}
                   className="shrink-0 font-mono text-[10px] uppercase text-muted-foreground hover:text-destructive"
                   aria-label={`Remove ${track.title || "track"}`}
                 >
                   Remove
-                </button>
+                </DeckButton>
               </div>
             ))}
             {!queue.length && (
@@ -479,20 +471,20 @@ export function MusicView() {
       <div className="flex min-w-0 flex-col gap-4">
         <div className="border border-border bg-card p-4">
           <div className="flex items-center justify-between">
-            <div className="font-mono text-[11px] tracking-widest text-muted-foreground">
-              MASTER VOLUME
+            <div className="flex items-center gap-2 font-mono text-[11px] text-muted-foreground">
+              <Volume2 className="h-4 w-4" />MASTER VOLUME
             </div>
             <span className="font-mono text-sm">{state?.master ?? 0}%</span>
           </div>
-          <input
+          <Slider
             aria-label="Master volume"
-            type="range"
             min={0}
             max={100}
-            value={state?.master ?? 0}
+            value={[state?.master ?? 0]}
             disabled={!state?.available}
-            onChange={(event) => void act({ op: "master", value: Number(event.target.value) })}
-            className="mt-3 w-full accent-primary"
+            onValueChange={(values) => setState((previous) => previous ? { ...previous, master: values[0] ?? 0 } : previous)}
+            onValueCommit={(values) => void act({ op: "master", value: values[0] ?? 0 })}
+            className="mt-3 w-full"
           />
           {state?.snapweb && (
             <a
@@ -541,8 +533,8 @@ export function MusicView() {
         </div>
 
         <div className="border border-border bg-card p-4">
-          <div className="font-mono text-[11px] tracking-widest text-muted-foreground">
-            SPEAKERS · {speakers.length}
+          <div className="flex items-center gap-2 font-mono text-[11px] text-muted-foreground">
+            <SpeakerIcon className="h-4 w-4" />SPEAKERS · {speakers.length}
           </div>
           <div className="mt-2 space-y-2">
             {speakers.map((speaker) => (
@@ -551,13 +543,13 @@ export function MusicView() {
                   <span
                     className={cn(
                       "h-2 w-2 shrink-0 rounded-full",
-                      speaker.connected ? "bg-green-500" : "bg-zinc-500",
+                      speaker.connected ? "bg-success" : "bg-muted-foreground",
                     )}
                   />
                   <span className="min-w-0 flex-1 truncate text-sm font-medium">
                     {speaker.name}
                   </span>
-                  <button
+                  <DeckButton
                     type="button"
                     disabled={busy}
                     onClick={() => void act({ op: "on", id: speaker.id, value: !speaker.on })}
@@ -569,7 +561,7 @@ export function MusicView() {
                     )}
                   >
                     {speaker.on ? "On" : "Off"}
-                  </button>
+                  </DeckButton>
                 </div>
                 <div className="mt-1 font-mono text-[10px] text-muted-foreground">
                   {[speaker.host, speaker.os, speaker.connected ? "connected" : "away"]
@@ -577,17 +569,15 @@ export function MusicView() {
                     .join(" · ")}
                 </div>
                 <div className="mt-2 flex items-center gap-2">
-                  <input
+                  <Slider
                     aria-label={`Volume for ${speaker.name}`}
-                    type="range"
                     min={0}
                     max={100}
-                    value={speaker.level ?? 0}
+                    value={[speaker.level ?? 0]}
                     disabled={busy}
-                    onChange={(event) =>
-                      void act({ op: "level", id: speaker.id, value: Number(event.target.value) })
-                    }
-                    className="flex-1 accent-primary"
+                    onValueChange={(values) => setState((previous) => previous ? optimistic(previous, { op: "level", id: speaker.id, value: values[0] ?? 0 }) : previous)}
+                    onValueCommit={(values) => void act({ op: "level", id: speaker.id, value: values[0] ?? 0 })}
+                    className="min-w-0 flex-1"
                   />
                   <span className="w-10 text-right font-mono text-[10px] text-muted-foreground">
                     {speaker.level ?? 0}%

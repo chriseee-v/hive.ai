@@ -4,6 +4,10 @@ import { cn } from "@/lib/utils";
 import { useHive, TABS, type Tab } from "@/components/deck/hive-provider";
 import { ControlCentrePanel } from "@/components/deck/control-centre-panel";
 import { liveCount } from "@/lib/hive";
+import { DashboardFrame } from "@/components/deck/dashboard-frame";
+import { SECTION_META } from "@/components/deck/navigation-data";
+import { Button } from "@/components/ui/button";
+import { ArrowUpRight, Check, Clock3, Plus, Trash2, X } from "lucide-react";
 
 export const Route = createFileRoute("/today")({
   head: () => ({
@@ -53,15 +57,15 @@ function DotBoard({ live, gpu }: { live: number; gpu: number }) {
   useEffect(() => { setNow(new Date()); const t = setInterval(() => { setI((x) => x + 1); setNow(new Date()); }, 3500); return () => clearInterval(t); }, []);
   const hm = now ? `${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}` : "--:--";
   const words = ["HIVEDECK", ` ${hm} `, `${live} LIVE`, `GPU ${Math.min(99, Math.round(gpu))}`];
-  const word = words[i % words.length]!.slice(0, COLS).padEnd(COLS, " ").replace(/[^A-Z0-9: ]/g, " ");
-  const label = words[i % words.length]!.trim();
+  const word = (words[i % words.length] ?? "HIVEDECK").slice(0, COLS).padEnd(COLS, " ").replace(/[^A-Z0-9: ]/g, " ");
+  const label = (words[i % words.length] ?? "HIVEDECK").trim();
   return (
-    <div className="flex justify-center gap-[1.6vw]" aria-label={label} role="img">
+    <div className="flex w-full justify-between gap-2" aria-label={label} role="img">
       {word.split("").map((ch, k) => (
-        <div key={k} className="grid grid-cols-5 gap-[0.35vw]">
-          {(G[ch] ?? G[" "]!).join("").split("").map((b, j) => (
+        <div key={k} className="grid w-full grid-cols-5 gap-1">
+          {(G[ch] ?? G[" "] ?? []).join("").split("").map((b, j) => (
             <span key={j} style={{ transitionDelay: `${(k * 35 + (j % 5) * 25 + Math.floor(j / 5) * 15)}ms` }}
-              className={cn("h-[1.3vw] w-[1.3vw] rounded-[2px] transition-colors duration-300", b === "1" ? (i % words.length === 0 ? "bg-foreground" : "bg-primary") : "bg-card")} />
+              className={cn("aspect-square w-full rounded-[2px] transition-colors duration-300", b === "1" ? (i % words.length === 0 ? "bg-foreground" : "bg-primary") : "bg-card")} />
           ))}
         </div>
       ))}
@@ -107,7 +111,6 @@ function Today() {
   const [todos, setTodos] = useStored<Todo[]>("hd.todos", DEFAULT_TODOS);
   const [links, setLinks] = useStored<QL[]>("hd.links", DEFAULT_LINKS);
   const [todo, setTodo] = useState("");
-  const [q, setQ] = useState("");
   const [editing, setEditing] = useState(false);
   const [nl, setNl] = useState({ label: "", href: "" });
 
@@ -121,7 +124,7 @@ function Today() {
     { tab: "Hardware", title: "Hardware", sub: `CPU ${Math.round(s.cpu)}% · GPU ${Math.round(s.gpu)}%`, hint: "load history", glyph: "▦" },
     { tab: "Containers", title: "Containers", sub: `${online}/${s.containers.length} up`, hint: "health, logs, restart", glyph: "▣" },
     { tab: "Logs", title: "Logs", sub: `${s.agents.reduce((n, g) => n + g.logs.length, 0)} lines`, hint: "live terminal", glyph: "≡" },
-    { tab: "Map", title: "Constellation", sub: `${s.agents.length + 1} nodes`, hint: "agent topology", glyph: "✳" },
+    { tab: "Map", title: "Constellation", sub: "machine network", hint: "connected machines", glyph: "✳" },
     { tab: "Chat", title: "Command Centre", sub: "chat", hint: "talk to local agents", glyph: "✉" },
     ...TABS.filter((t) => !["Swarm", "Hardware", "Containers", "Logs", "Map", "Chat"].includes(t)).map((tab) => ({
       tab,
@@ -131,62 +134,44 @@ function Today() {
       glyph: "◇",
     })),
   ];
-  const ql = q.trim().toLowerCase();
-  const deckHits = DECK.filter((x) => !ql || x.label.toLowerCase().includes(ql));
-  const linkHits = links.filter((x) => !ql || x.label.toLowerCase().includes(ql));
-
-  const submit = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!ql) return;
-    if (deckHits[0]) { void navigate({ to: "/", search: { tab: deckHits[0].tab } }); return; }
-    if (linkHits[0]) { window.open(linkHits[0].href, "_blank", "noopener"); return; }
-    window.open(`https://duckduckgo.com/?q=${encodeURIComponent(q)}`, "_blank", "noopener");
-  };
+  const linkHits = links;
 
   return (
-    <div className="min-h-screen bg-background px-4 py-8 text-foreground sm:px-8">
-      <nav aria-label="Status" className="mx-auto mb-8 flex max-w-6xl items-center gap-2">
-        <span className={cn(btn, "grid place-items-center bg-foreground text-background")}>Today</span>
-        <span className="ml-auto font-mono text-[11px] text-muted-foreground">{live} agents live · {s.containers.filter((c) => c.state === "running").length} containers up</span>
-      </nav>
+    <DashboardFrame active="Today">
+    <div className="mx-auto max-w-[1440px] px-4 py-7 lg:px-7">
+      <div className="mb-7 flex flex-wrap items-center justify-between gap-3">
+        <div><p className="font-mono text-[10px] uppercase text-muted-foreground">YOUR COMMAND SYSTEM</p><h1 className="mt-1 text-2xl font-semibold">Today</h1></div>
+        <span className="font-mono text-[10px] text-muted-foreground">{live} agents live · {online} containers up</span>
+      </div>
+      <div className="mx-auto max-w-5xl border-y border-border py-7">
       <DotBoard live={live} gpu={s.gpu} />
+      </div>
       <section aria-label="Open a section" className="mx-auto mt-8 max-w-6xl">
-        <div className="mb-3 flex items-center font-mono text-[11px] text-muted-foreground">OPEN A SECTION<span className="ml-auto">swipe →</span></div>
+        <div className="mb-3 flex items-center font-mono text-[11px] text-muted-foreground">SECTIONS<span className="ml-auto">HIVEDECK / 01</span></div>
         <div className="-mx-4 no-scrollbar flex snap-x gap-3 overflow-x-auto px-4 pb-2 sm:mx-0 sm:px-0">
-          {cards.map((c) => (
-            <Link key={c.tab} to="/" search={{ tab: c.tab }} className="dotgrid group flex h-44 w-48 shrink-0 snap-start flex-col justify-between border border-border bg-background p-4 active:border-primary sm:w-56">
-              <span className="text-3xl text-primary">{c.glyph}</span>
+          {cards.map((c) => { const Icon = SECTION_META[c.tab].icon; return (
+            <Link key={c.tab} to="/" search={{ tab: c.tab }} className="dotgrid group flex h-40 w-44 shrink-0 snap-start flex-col justify-between rounded-md border border-border bg-card/30 p-4 transition-colors hover:border-foreground/50 active:border-primary sm:w-48">
+              <span className="flex items-center justify-between"><Icon className="h-6 w-6 text-foreground" strokeWidth={1.5} /><ArrowUpRight className="h-4 w-4 text-muted-foreground" /></span>
               <span>
                 <span className="block font-mono text-sm uppercase tracking-wider">{c.title}</span>
                 <span className="mt-1 block font-mono text-[11px] text-primary">{c.sub}</span>
                 <span className="mt-1 block font-mono text-[10px] text-muted-foreground">{c.hint}</span>
               </span>
             </Link>
-          ))}
+          ); })}
         </div>
       </section>
-      <main className="mx-auto mt-8 grid max-w-6xl gap-x-10 gap-y-8 border border-border bg-background p-6 sm:p-8 lg:grid-cols-2">
+      <main className="mx-auto mt-8 grid max-w-6xl gap-x-10 gap-y-8 border-t border-border bg-background pt-8 lg:grid-cols-2">
         <section>
-          <div className="font-mono text-5xl tracking-tight">{d ? `${String(d.getDate()).padStart(2, "0")}.${String(d.getMonth() + 1).padStart(2, "0")}.${String(d.getFullYear()).slice(2)}` : "--.--.--"}</div>
+          <div className="font-mono text-4xl">{d ? `${String(d.getDate()).padStart(2, "0")}.${String(d.getMonth() + 1).padStart(2, "0")}.${String(d.getFullYear()).slice(2)}` : "--.--.--"}</div>
           <div className="mt-4 space-y-1.5"><Bar label="DAY" value={dayPct} /><Bar label="MONTH" value={monthPct} /><Bar label="YEAR" value={yearPct} /></div>
         </section>
         <section>
-          <div className="font-mono text-5xl uppercase tracking-tight">{d ? d.toLocaleDateString("en", { weekday: "long" }) : "—"}</div>
+          <div className="font-mono text-3xl uppercase">{d ? d.toLocaleDateString("en", { weekday: "long" }) : "—"}</div>
           <div className="mt-4 flex items-center gap-3 font-mono text-[11px] uppercase text-muted-foreground">
-            <span className="grid h-11 w-11 place-items-center border border-border text-primary">◐</span>
+            <span className="grid h-11 w-11 place-items-center border border-border text-primary"><Clock3 className="h-5 w-5" /></span>
             <div>Local time: {d ? d.toLocaleTimeString() : "--:--:--"}<br />Timezone: {d ? Intl.DateTimeFormat().resolvedOptions().timeZone : "—"}<br />Deck: <Link to="/" search={{ tab: lastTab }} className="text-primary underline">resume {lastTab}</Link></div>
           </div>
-        </section>
-
-        <form onSubmit={submit} className="lg:col-span-1">
-          <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="TYPE TO SEARCH AND PRESS ENTER…"
-            className="h-12 w-full border border-border bg-background px-4 font-mono text-xs uppercase tracking-wider outline-none placeholder:text-muted-foreground focus:border-primary" />
-          <p className="mt-2 font-mono text-[10px] text-muted-foreground">Jumps to a deck view or link — otherwise searches the web.</p>
-        </form>
-        <section className="flex flex-wrap items-center gap-2">
-          <span className="w-10 font-mono text-[11px] text-muted-foreground">DECK</span>
-          {deckHits.map((x) => <Link key={x.tab} to="/" search={{ tab: x.tab }} className={cn(btn, "grid place-items-center")}>{x.label}</Link>)}
-          {!deckHits.length && <span className="font-mono text-[11px] text-muted-foreground">No deck views match.</span>}
         </section>
 
         <section className="grid gap-8 border-t border-border pt-6 sm:grid-cols-2">
@@ -198,13 +183,13 @@ function Today() {
             <div className="mb-3 font-mono text-[11px] text-muted-foreground">TODO</div>
             <form onSubmit={(e) => { e.preventDefault(); if (todo.trim()) { setTodos([...todos, { id: Date.now(), text: todo.trim(), done: false }]); setTodo(""); } }} className="flex gap-2">
               <input value={todo} onChange={(e) => setTodo(e.target.value)} placeholder="Enter a new todo" className="h-11 min-w-0 flex-1 border-b border-border bg-transparent font-mono text-xs outline-none focus:border-primary" />
-              <button className={btn}>Add</button>
+              <Button type="submit" variant="outline" className={btn} aria-label="Add todo"><Plus /></Button>
             </form>
             <ul className="mt-3 space-y-1">
               {todos.map((t) => (
                 <li key={t.id} className="flex items-center gap-2 font-mono text-xs">
-                  <button onClick={() => setTodos(todos.map((x) => x.id === t.id ? { ...x, done: !x.done } : x))} className={cn("min-h-11 flex-1 text-left", t.done && "text-muted-foreground line-through")}>{t.text}</button>
-                  <button onClick={() => setTodos(todos.filter((x) => x.id !== t.id))} className={btn}>Delete</button>
+                  <Button variant="ghost" onClick={() => setTodos(todos.map((x) => x.id === t.id ? { ...x, done: !x.done } : x))} className={cn("min-h-11 min-w-0 flex-1 justify-start whitespace-normal text-left", t.done && "text-muted-foreground line-through")}>{t.done && <Check />}<span>{t.text}</span></Button>
+                  <Button variant="ghost" size="icon" aria-label={`Delete ${t.text}`} onClick={() => setTodos(todos.filter((x) => x.id !== t.id))} className="h-11 w-11 shrink-0"><Trash2 /></Button>
                 </li>
               ))}
               {!todos.length && <li className="font-mono text-xs text-muted-foreground">Nothing to do. Nice.</li>}
@@ -214,21 +199,20 @@ function Today() {
 
         <section className="border-t border-border pt-6">
           <div className="mb-3 flex items-center font-mono text-[11px] text-muted-foreground">LINKS
-            <button onClick={() => setEditing(!editing)} className={cn(btn, "ml-auto")}>{editing ? "Done" : "Edit links"}</button></div>
+            <Button variant="outline" onClick={() => setEditing(!editing)} className={cn(btn, "ml-auto")}>{editing ? "Done" : "Edit links"}</Button></div>
           <div className="grid grid-cols-2 gap-x-6 font-mono text-xs sm:grid-cols-3">
             {linkHits.map((l) => (
               <div key={l.label + l.href} className="flex items-center">
                 <a href={l.href} target="_blank" rel="noopener noreferrer" className="flex min-h-11 flex-1 items-center hover:text-primary">{l.label}</a>
-                {editing && <button aria-label={`Remove ${l.label}`} onClick={() => setLinks(links.filter((x) => x !== l))} className="h-11 w-11 text-destructive">✕</button>}
+                {editing && <Button variant="ghost" size="icon" aria-label={`Remove ${l.label}`} onClick={() => setLinks(links.filter((x) => x !== l))} className="h-11 w-11"><X /></Button>}
               </div>
             ))}
           </div>
-          {!linkHits.length && <p className="font-mono text-xs text-muted-foreground">No links match “{q}”.</p>}
           {editing && (
             <form onSubmit={(e) => { e.preventDefault(); if (nl.label.trim() && /^https?:\/\//.test(nl.href)) { setLinks([...links, { label: nl.label.trim(), href: nl.href.trim() }]); setNl({ label: "", href: "" }); } }} className="mt-3 flex flex-wrap gap-2">
               <input value={nl.label} onChange={(e) => setNl({ ...nl, label: e.target.value })} placeholder="Name" className="h-11 w-28 border border-border bg-transparent px-3 font-mono text-xs outline-none" />
               <input value={nl.href} onChange={(e) => setNl({ ...nl, href: e.target.value })} placeholder="https://…" className="h-11 min-w-0 flex-1 border border-border bg-transparent px-3 font-mono text-xs outline-none" />
-              <button className={btn}>Add link</button>
+              <Button variant="outline" type="submit" className={btn}><Plus />Add link</Button>
             </form>
           )}
         </section>
@@ -240,5 +224,6 @@ function Today() {
         </footer>
       </main>
     </div>
+    </DashboardFrame>
   );
 }

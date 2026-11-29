@@ -1,5 +1,12 @@
+import { DeckButton } from "@/components/deck/deck-button";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { cn } from "@/lib/utils";
+import { Bot, Monitor, Pencil, Plug, RefreshCw, Server, Wifi, WifiOff } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { networkKind } from "@/components/deck/network-kind";
+import { MACHINE_ICONS, MachineIconEditor, isMachineIcon, type MachineIconKey } from "@/components/deck/machine-icon-editor";
+
+const NODE_ICONS = { machine: Monitor, server: Server, mcp: Plug };
 
 const API =
   typeof window !== "undefined"
@@ -78,6 +85,10 @@ function fmtMem(mb: number) {
 
 export function MachinesMap() {
   const [machines, setMachines] = useState<Machine[]>([]);
+  const [iconEdits, setIconEdits] = useState<Record<string, MachineIconKey>>({});
+  const [editingIcon, setEditingIcon] = useState<string | null>(null);
+  useEffect(() => { try { const raw = JSON.parse(localStorage.getItem("hd.machineIcons") ?? "{}"); const valid: Record<string, MachineIconKey> = {}; for (const [id, value] of Object.entries(raw)) { if (typeof value === "string" && isMachineIcon(value)) valid[id] = value; } setIconEdits(valid); } catch { /* No saved icons. */ } }, []);
+
   const [error, setError] = useState<string | null>(null);
   const [selected, setSelected] = useState<string>("local");
   const [network, setNetwork] = useState<{
@@ -184,9 +195,7 @@ export function MachinesMap() {
               Your machines, connection status, and remote control.
             </div>
           </div>
-          <button onClick={loadMachines} className={cn(pill, "bg-card-2")}>
-            Refresh
-          </button>
+          <Button variant="outline" onClick={loadMachines} className="h-11"><RefreshCw />Refresh</Button>
         </div>
         {error && (
           <div className="mt-3 border border-destructive/40 bg-destructive/10 p-3 font-mono text-xs text-destructive">
@@ -242,100 +251,27 @@ export function MachinesMap() {
             <p className="mt-2 text-sm text-muted-foreground">T3 agent presence is unavailable.</p>
           )}
         </div>
-        <div className="dotgrid relative mt-5 min-h-[14rem] overflow-hidden border border-border bg-background/40 p-4">
-          <svg viewBox="0 0 1000 260" className="h-full w-full">
-            {machines.map((m, i) => {
-              const cx = 140 + (i % 4) * 240;
-              const cy = 90 + Math.floor(i / 4) * 120;
-              const active = m.id === selected;
-              return (
-                <g key={m.id} onClick={() => setSelected(m.id)} className="cursor-pointer">
-                  {i > 0 && (
-                    <line
-                      x1={140}
-                      y1={90}
-                      x2={cx}
-                      y2={cy}
-                      stroke="var(--border)"
-                      strokeDasharray="4 6"
-                    />
-                  )}
-                  {m.online && (
-                    <line
-                      x1={140}
-                      y1={90}
-                      x2={cx}
-                      y2={cy}
-                      stroke="var(--primary)"
-                      strokeWidth="2"
-                      strokeDasharray="2 8"
-                      opacity={active ? 1 : 0.4}
-                    >
-                      <animate
-                        attributeName="stroke-dashoffset"
-                        from="0"
-                        to="-20"
-                        dur="2s"
-                        repeatCount="indefinite"
-                      />
-                    </line>
-                  )}
-                  <circle
-                    cx={cx}
-                    cy={cy}
-                    r={active ? 46 : 40}
-                    fill="var(--card)"
-                    stroke={
-                      active
-                        ? "var(--primary)"
-                        : m.online
-                          ? "var(--success, var(--primary))"
-                          : "var(--border)"
-                    }
-                    strokeWidth={active ? 4 : 2}
-                  />
-                  <circle cx={cx + 26} cy={cy - 26} r="7" fill={m.online ? "#22c55e" : "#71717a"} />
-                  <text
-                    x={cx}
-                    y={cy - 2}
-                    textAnchor="middle"
-                    fill="var(--foreground)"
-                    fontSize="14"
-                    fontWeight="600"
-                  >
-                    {m.name.length > 14 ? m.name.slice(0, 13) + "…" : m.name}
-                  </text>
-                  <text
-                    x={cx}
-                    y={cy + 16}
-                    textAnchor="middle"
-                    fill="var(--muted-foreground)"
-                    fontSize="10"
-                    fontFamily="monospace"
-                  >
-                    {m.online ? "ONLINE" : "OFFLINE"}
-                  </text>
-                </g>
-              );
+        <div className="mt-5 flex flex-wrap items-center justify-between gap-3 font-mono text-[10px] uppercase text-muted-foreground">
+          <span>TOPOLOGY / {machines.length} CONNECTED RECORDS</span>
+          <div className="flex flex-wrap gap-4" aria-label="Map legend"><span className="flex items-center gap-1.5"><Monitor size={14} />Machine</span><span className="flex items-center gap-1.5"><Server size={14} />Server</span><span className="flex items-center gap-1.5"><Plug size={14} />MCP</span></div>
+        </div>
+        <div className="dotgrid relative mt-3 min-h-48 border-y border-border py-6">
+          <div className="grid grid-cols-1 gap-4 @xl:grid-cols-2 @5xl:grid-cols-3 @7xl:grid-cols-4">
+            {machines.map((machine) => {
+              const active = machine.id === selected;
+              const kind = networkKind(machine.kind);
+              const Icon = MACHINE_ICONS[iconEdits[machine.id] ?? kind];
+              return <div key={machine.id} className="relative min-w-0 animate-in fade-in duration-300"><Button variant="ghost" aria-pressed={active} aria-label={`Select ${machine.name}`} onClick={() => setSelected(machine.id)} className={cn("group h-40 w-full min-w-0 flex-col items-start justify-between gap-3 whitespace-normal rounded-md border bg-background p-4 pb-9 text-left transition-all duration-200 motion-safe:hover:-translate-y-0.5 hover:bg-secondary hover:text-foreground", active ? "border-foreground" : "border-border")}>
+                <span className="flex w-full items-center justify-between gap-3"><span className={cn("grid h-11 w-11 shrink-0 place-items-center rounded-md border", active ? "border-foreground bg-foreground text-background" : "border-border bg-card text-foreground")}><Icon className="size-6!" strokeWidth={1.5} /></span><span className="flex items-center gap-1.5 font-mono text-[9px] uppercase text-muted-foreground">{machine.online ? <Wifi size={12} /> : <WifiOff size={12} />}{machine.online ? "Online" : "Offline"}</span></span>
+                <span className="w-full min-w-0"><span className="block truncate text-sm font-semibold">{machine.name}</span><span className="mt-1 block truncate font-mono text-[10px] uppercase text-muted-foreground">{kind} · {machine.host}</span></span>
+              </Button><Button variant="ghost" size="icon" className="absolute bottom-1 right-2 h-9 w-9" aria-label={`Edit icon for ${machine.name}`} title="Edit icon" onClick={() => setEditingIcon(machine.id)}><Pencil /></Button></div>;
             })}
-            {!machines.length && (
-              <text
-                x="500"
-                y="130"
-                textAnchor="middle"
-                fill="var(--muted-foreground)"
-                fontSize="14"
-              >
-                No machines found
-              </text>
-            )}
-          </svg>
-          <div className="pointer-events-none absolute bottom-3 right-3 font-mono text-[10px] text-muted-foreground">
-            Tap a machine to connect and manage it
           </div>
+          {!machines.length && <div className="grid min-h-36 place-items-center text-center"><div><Monitor className="mx-auto mb-3 h-7 w-7 text-muted-foreground" /><p className="font-mono text-xs text-muted-foreground">No machines found</p></div></div>}
         </div>
       </div>
 
+      <MachineIconEditor name={machines.find((m) => m.id === editingIcon)?.name ?? null} value={iconEdits[editingIcon ?? ""] ?? networkKind(machines.find((m) => m.id === editingIcon)?.kind)} onClose={() => setEditingIcon(null)} onSelect={(icon) => { if (!editingIcon) return; const next = { ...iconEdits, [editingIcon]: icon }; setIconEdits(next); try { localStorage.setItem("hd.machineIcons", JSON.stringify(next)); } catch { /* Keep session edit. */ } setEditingIcon(null); }} />
       {current ? (
         <MachinePanel machine={current} />
       ) : (
@@ -355,7 +291,7 @@ function MachinePanel({ machine }: { machine: Machine }) {
   return (
     <div className="flex min-h-0 flex-1 flex-col border border-border bg-card">
       <div className="flex flex-wrap items-center gap-3 border-b border-border p-4">
-        <span className={cn("h-2.5 w-2.5 rounded-full", online ? "bg-green-500" : "bg-zinc-500")} />
+        <span className={cn("h-2.5 w-2.5 rounded-full", online ? "bg-success" : "bg-muted-foreground")} />
         <div className="min-w-0">
           <div className="truncate font-semibold">{machine.name}</div>
           <div className="font-mono text-[11px] text-muted-foreground">
@@ -367,7 +303,7 @@ function MachinePanel({ machine }: { machine: Machine }) {
           {machine.memory_percent != null && <span>MEM {Math.round(machine.memory_percent)}%</span>}
         </div>
       </div>
-      <div className="flex gap-1 border-b border-border bg-background p-2">
+      <div className="no-scrollbar flex gap-1 overflow-x-auto border-b border-border bg-background p-2">
         {(
           [
             ["windows", "Windows"],
@@ -377,16 +313,16 @@ function MachinePanel({ machine }: { machine: Machine }) {
             ["screen", "Live Screen"],
           ] as const
         ).map(([k, label]) => (
-          <button
+          <DeckButton
             key={k}
             onClick={() => setView(k)}
             className={cn(
-              "h-11 flex-1 rounded-full px-3 text-sm",
+              "h-11 shrink-0 flex-1 rounded-md px-3 text-xs sm:text-sm",
               view === k ? "bg-foreground font-semibold text-background" : "text-muted-foreground",
             )}
           >
             {label}
-          </button>
+          </DeckButton>
         ))}
       </div>
       <div className="min-h-0 flex-1 p-4">
@@ -611,10 +547,10 @@ function WindowsView({ machineId }: { machineId: string }) {
   return (
     <div className="flex h-full min-h-[22rem] flex-col">
       <div className="mb-3 flex flex-wrap items-center gap-2">
-        <button onClick={() => void load()} className={cn(pill, "bg-card-2")}>
+        <DeckButton onClick={() => void load()} className={cn(pill, "bg-card-2")}>
           {loading ? "Reading…" : "Refresh windows"}
-        </button>
-        <button
+        </DeckButton>
+        <DeckButton
           onClick={() => setThumbs((value) => !value)}
           className={cn(
             pill,
@@ -622,7 +558,7 @@ function WindowsView({ machineId }: { machineId: string }) {
           )}
         >
           Thumbnails {thumbs ? "on" : "off"}
-        </button>
+        </DeckButton>
         <span className="font-mono text-[11px] text-muted-foreground">
           {windows.length} visible windows · live Win32 data
         </span>
@@ -634,21 +570,21 @@ function WindowsView({ machineId }: { machineId: string }) {
         </div>
       )}
 
-      <div className="mb-3 grid gap-2 border border-border bg-card p-3 lg:grid-cols-2">
+      <div className="mb-3 grid gap-2 border border-border bg-card p-3 @5xl:grid-cols-2">
         <div>
           <div className="font-mono text-[10px] uppercase tracking-widest text-muted-foreground">
             Saved layouts
           </div>
           <div className="mt-2 flex flex-wrap gap-1.5">
             {layouts.map((layout) => (
-              <button
+              <DeckButton
                 key={layout.name}
                 onClick={() => void applyLayout(layout.name)}
                 className="border border-border bg-background px-2.5 py-1.5 text-xs hover:border-primary"
                 title={`${layout.place.length} placements`}
               >
                 {layout.name}
-              </button>
+              </DeckButton>
             ))}
             {!layouts.length && <span className="text-xs text-muted-foreground">None yet.</span>}
           </div>
@@ -660,7 +596,7 @@ function WindowsView({ machineId }: { machineId: string }) {
           <div className="mt-2 flex flex-wrap items-center gap-1.5">
             {spaces.map((space) => (
               <span key={space.id} className="flex items-center border border-border bg-background">
-                <button
+                <DeckButton
                   onClick={() => void restoreSpace(space)}
                   className="px-2.5 py-1.5 text-xs hover:text-primary"
                 >
@@ -668,14 +604,14 @@ function WindowsView({ machineId }: { machineId: string }) {
                   <span className="ml-1 font-mono text-[9px] text-muted-foreground">
                     {space.window_count}
                   </span>
-                </button>
-                <button
+                </DeckButton>
+                <DeckButton
                   onClick={() => void forgetSpace(space)}
                   className="border-l border-border px-2 py-1.5 font-mono text-[10px] text-muted-foreground hover:text-destructive"
                   aria-label={`Delete ${space.name}`}
                 >
                   ×
-                </button>
+                </DeckButton>
               </span>
             ))}
             <input
@@ -684,12 +620,12 @@ function WindowsView({ machineId }: { machineId: string }) {
               placeholder="Name this Space"
               className="h-8 w-40 border border-border bg-background px-2 text-xs outline-none focus:border-primary"
             />
-            <button
+            <DeckButton
               onClick={() => void captureSpace()}
               className="border border-primary/50 px-2.5 py-1.5 font-mono text-[10px] uppercase text-primary"
             >
               Capture
-            </button>
+            </DeckButton>
           </div>
           <div className="mt-1 font-mono text-[9px] text-muted-foreground">
             Saves every open window's exact place and size; apply puts them back.
@@ -728,50 +664,50 @@ function WindowsView({ machineId }: { machineId: string }) {
                 </div>
                 <div className="mt-2 flex flex-wrap gap-1">
                   {["left", "right", "top", "bottom", "center", "full"].map((slot) => (
-                    <button
+                    <DeckButton
                       key={slot}
                       onClick={() => void moveTo(item, slot)}
                       className="border border-border px-2 py-1 font-mono text-[9px] uppercase text-muted-foreground hover:border-primary hover:text-primary"
                     >
                       {slot}
-                    </button>
+                    </DeckButton>
                   ))}
                 </div>
               </div>
               <div className="flex shrink-0 flex-wrap justify-end gap-1">
-                <button
+                <DeckButton
                   onClick={() => void act(item, "focus")}
                   className="h-9 rounded-full border border-border px-3 font-mono text-[10px] uppercase"
                 >
                   Focus
-                </button>
-                <button
+                </DeckButton>
+                <DeckButton
                   onClick={() => void inspectControls(item)}
                   className="h-9 rounded-full border border-primary/50 px-3 font-mono text-[10px] uppercase text-primary"
                 >
                   Inspect UI
-                </button>
+                </DeckButton>
                 {item.minimized ? (
-                  <button
+                  <DeckButton
                     onClick={() => void act(item, "restore")}
                     className="h-9 rounded-full border border-border px-3 font-mono text-[10px] uppercase"
                   >
                     Restore
-                  </button>
+                  </DeckButton>
                 ) : (
-                  <button
+                  <DeckButton
                     onClick={() => void act(item, "minimize")}
                     className="h-9 rounded-full border border-border px-3 font-mono text-[10px] uppercase"
                   >
                     Minimize
-                  </button>
+                  </DeckButton>
                 )}
-                <button
+                <DeckButton
                   onClick={() => void act(item, "close")}
                   className="h-9 rounded-full border border-destructive/50 px-3 font-mono text-[10px] uppercase text-destructive"
                 >
                   Close
-                </button>
+                </DeckButton>
               </div>
             </div>
           </article>
@@ -789,16 +725,16 @@ function WindowsView({ machineId }: { machineId: string }) {
             <span className="font-mono text-[11px] text-muted-foreground">
               UI AUTOMATION CONTROLS · {controls.length}
             </span>
-            <button
+            <DeckButton
               onClick={() => setControlWindow(null)}
               className="font-mono text-[10px] uppercase text-muted-foreground"
             >
               Hide
-            </button>
+            </DeckButton>
           </div>
           <div className="max-h-48 space-y-1 overflow-auto">
             {controls.map((control, i) => (
-              <button
+              <DeckButton
                 key={`${control.automation_id}-${i}`}
                 disabled={control.enabled === false || control.offscreen}
                 onClick={() => void invoke(control)}
@@ -808,7 +744,7 @@ function WindowsView({ machineId }: { machineId: string }) {
                 <span className="ml-2 shrink-0 font-mono text-[10px] text-muted-foreground">
                   {control.control_type?.replace("ControlType.", "")}
                 </span>
-              </button>
+              </DeckButton>
             ))}
             {!controls.length && (
               <div className="text-xs text-muted-foreground">
@@ -880,9 +816,9 @@ function ProcessesView({ machineId }: { machineId: string }) {
           placeholder="Search app or PID…"
           className="h-11 min-w-[12rem] flex-1 rounded-full border border-border bg-background px-4 font-mono text-sm outline-none focus:border-primary"
         />
-        <button onClick={() => void load()} className={cn(pill, "bg-card-2")}>
+        <DeckButton onClick={() => void load()} className={cn(pill, "bg-card-2")}>
           {loading ? "Loading…" : "Refresh"}
-        </button>
+        </DeckButton>
         <span className="font-mono text-[11px] text-muted-foreground">
           {procs.length} processes
         </span>
@@ -918,7 +854,7 @@ function ProcessesView({ machineId }: { machineId: string }) {
                 <td className="p-3">{(p.cpu_percent || 0).toFixed(1)}%</td>
                 <td className="p-3 text-muted-foreground">{p.status || "—"}</td>
                 <td className="p-3">
-                  <button
+                  <DeckButton
                     disabled={busy === p.pid}
                     onClick={() => void kill(p.pid, p.name)}
                     className={cn(
@@ -926,7 +862,7 @@ function ProcessesView({ machineId }: { machineId: string }) {
                     )}
                   >
                     {busy === p.pid ? "Closing…" : "Close"}
-                  </button>
+                  </DeckButton>
                 </td>
               </tr>
             ))}
@@ -1003,9 +939,9 @@ function BrowserView({ machineId }: { machineId: string }) {
   return (
     <div className="flex h-full min-h-[22rem] flex-col">
       <div className="mb-3 flex flex-wrap items-center gap-2">
-        <button onClick={() => void load()} className={cn(pill, "bg-card-2")}>
+        <DeckButton onClick={() => void load()} className={cn(pill, "bg-card-2")}>
           {loading ? "Loading…" : "Refresh tabs"}
-        </button>
+        </DeckButton>
         <span className="font-mono text-[11px] text-muted-foreground">
           {data?.available
             ? `${tabs.length} tab(s) via CDP port ${data.port}`
@@ -1041,7 +977,7 @@ function BrowserView({ machineId }: { machineId: string }) {
                 <div className="truncate font-medium">{t.title || "(untitled tab)"}</div>
                 <div className="truncate font-mono text-[11px] text-muted-foreground">{t.url}</div>
               </div>
-              <button
+              <DeckButton
                 disabled={busy === t.id}
                 onClick={() => void closeTab(t.id)}
                 className={cn(
@@ -1049,7 +985,7 @@ function BrowserView({ machineId }: { machineId: string }) {
                 )}
               >
                 {busy === t.id ? "Closing…" : "Close tab"}
-              </button>
+              </DeckButton>
             </div>
           ))}
           {!tabs.length && (
@@ -1398,7 +1334,7 @@ function ScreenView({ machineId }: { machineId: string }) {
           className={cn(
             "font-mono text-[11px] uppercase",
             status === "live"
-              ? "text-green-500"
+              ? "text-success"
               : status === "connecting"
                 ? "text-primary"
                 : "text-muted-foreground",
@@ -1406,9 +1342,9 @@ function ScreenView({ machineId }: { machineId: string }) {
         >
           {status === "live" ? "● live" : status}
         </span>
-        <button onClick={() => setRunning((r) => !r)} className={cn(pill, "bg-card-2")}>
+        <DeckButton onClick={() => setRunning((r) => !r)} className={cn(pill, "bg-card-2")}>
           {running ? "Stop stream" : "Start stream"}
-        </button>
+        </DeckButton>
         {remoteDesktop?.state === "interactive" && remoteDesktop.url && (
           <a
             href={remoteDesktop.url}
@@ -1424,7 +1360,7 @@ function ScreenView({ machineId }: { machineId: string }) {
       <div className="mb-3 flex flex-wrap items-center gap-2 border border-border bg-card p-2">
         <span className="font-mono text-[10px] uppercase text-muted-foreground">Virtual input</span>
         {paired ? (
-          <span className="flex h-9 items-center border border-green-500/40 bg-green-500/10 px-3 font-mono text-xs text-green-400">
+          <span className="flex h-9 items-center border border-success/40 bg-success/10 px-3 font-mono text-xs text-success">
             ● This device is paired
           </span>
         ) : (
@@ -1440,13 +1376,13 @@ function ScreenView({ machineId }: { machineId: string }) {
           />
         )}
         {!paired && (
-          <button
+          <DeckButton
             onClick={() => void startPairing()}
             disabled={Boolean(pairing)}
             className={cn(pill, "bg-primary text-primary-foreground disabled:opacity-50")}
           >
             {pairing ? `Code ${pairing.code}` : "Pair this device"}
-          </button>
+          </DeckButton>
         )}
         <span className="w-full font-mono text-[10px] text-muted-foreground">
           Pairing is remembered on this device. Preview clicks and the controls below are injected
@@ -1466,35 +1402,35 @@ function ScreenView({ machineId }: { machineId: string }) {
               placeholder="Type text into the focused Windows app"
               className="h-10 min-w-56 flex-1 border border-border bg-background px-3 text-sm outline-none focus:border-primary"
             />
-            <button
+            <DeckButton
               onClick={() => void sendVirtualText()}
               disabled={!virtualText}
               className={cn(pill, "bg-card-2 disabled:opacity-40")}
             >
               Send text
-            </button>
-            <button
+            </DeckButton>
+            <DeckButton
               onClick={() => void sendInput({ action: "key", key: "enter" })}
               className={cn(pill, "bg-card-2")}
             >
               Enter
-            </button>
-            <button
+            </DeckButton>
+            <DeckButton
               onClick={() => void sendInput({ action: "hotkey", keys: ["ctrl", "l"] })}
               className={cn(pill, "bg-card-2")}
             >
               Ctrl+L
-            </button>
-            <button
+            </DeckButton>
+            <DeckButton
               onClick={() => void sendInput({ action: "hotkey", keys: ["alt", "tab"] })}
               className={cn(pill, "bg-card-2")}
             >
               Alt+Tab
-            </button>
+            </DeckButton>
           </div>
         )}
       </div>
-      <div className="relative grid min-h-0 flex-1 place-items-center overflow-hidden border border-border bg-black/40">
+      <div className="relative grid min-h-0 flex-1 place-items-center overflow-hidden border border-border bg-background/40">
         {img ? (
           <img
             src={img}

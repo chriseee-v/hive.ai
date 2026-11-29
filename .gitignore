@@ -10,28 +10,12 @@ logs/
 *.pyc
 hive-orbit-command-deck.zip
 
-# Secrets and local-only runtime data
-hub/agent/.env
-hub/agent/.device_token
-credentials/
+
+# Branch-merged local artifacts (never commit)
 .opencode/
-bojia_device.json
+credentials/
 bojia_commands.txt
-*.log
-query
-start
-
-# Generated frontend output and vendored reference tree
-frontend/.output/
-frontend/.wrangler/
-frontend/.lovable/
-reference/
-
-
-# Installer binaries (distributed via GitHub Releases)
-installer/*.exe
-installer/go.sum
-
-deploy/music/data/snap/
+reference/admin-dashboard-share/
+reference/t3code/
 tools/WindowsAutomationTool/
-
+dist/

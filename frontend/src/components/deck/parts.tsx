@@ -1,15 +1,16 @@
+import { DeckButton } from "@/components/deck/deck-button";
 import { useEffect, useRef } from "react";
 import type { Agent, Container, LogLine, State } from "@/lib/hive";
 import { cn } from "@/lib/utils";
 
-export const pill = "h-11 min-w-11 rounded-full px-5 text-sm font-semibold transition active:scale-95 disabled:opacity-40";
+export const pill = "h-11 min-w-11 rounded-md px-5 text-sm font-semibold transition active:scale-95 disabled:opacity-40";
 
 export function Corner({ children, onClick, label }: { children: React.ReactNode; onClick?: () => void; label?: string }) {
   return (
-    <button aria-label={label} onClick={onClick}
+    <DeckButton aria-label={label} onClick={onClick}
       className="absolute right-1 top-0 grid h-11 w-11 place-items-center rounded-full bg-card-2 text-sm text-foreground active:scale-95">
       {children}
-    </button>
+    </DeckButton>
   );
 }
 
@@ -56,7 +57,7 @@ export function PodGrid({ containers, onPick }: { containers: Container[]; onPic
   return (
     <div className="flex flex-wrap gap-2">
       {containers.map((c) => (
-        <button key={c.id} aria-label={`${c.name} ${c.state}`} onClick={() => onPick(c)}
+        <DeckButton key={c.id} aria-label={`${c.name} ${c.state}`} onClick={() => onPick(c)}
           className={cn("h-7 w-7 rounded-[6px] transition active:scale-90",
             c.state === "running" && "bg-pod", c.state === "restarting" && "bg-primary animate-pulse", c.state === "stopped" && "bg-card-2 ring-1 ring-border")} />
       ))}

@@ -1,3 +1,4 @@
+import { DeckButton } from "@/components/deck/deck-button";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
 import { cn } from "@/lib/utils";
@@ -176,7 +177,7 @@ export function MoneyView() {
   return (
     <section className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto">
       <ErrorBar message={error} />
-      <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_22rem]">
+      <div className="grid gap-4 @5xl:grid-cols-[minmax(0,1fr)_22rem]">
         <div className={card}>
           <div className="mb-4 flex flex-wrap items-end justify-between gap-3">
             <div>
@@ -224,7 +225,7 @@ export function MoneyView() {
                   </div>
                 </div>
                 <span className="font-mono text-sm">{money(bill.amount, bill.currency)}</span>
-                <button
+                <DeckButton
                   disabled={busy}
                   onClick={() =>
                     void act({ op: "payment.paid", id: bill.id }, `${bill.label} marked paid`)
@@ -232,14 +233,14 @@ export function MoneyView() {
                   className={cn(pill, "bg-primary text-primary-foreground")}
                 >
                   Paid
-                </button>
-                <button
+                </DeckButton>
+                <DeckButton
                   disabled={busy}
                   onClick={() => void act({ op: "payment.delete", id: bill.id }, "Bill removed")}
                   className={cn(pill, "border border-border bg-background")}
                 >
                   Remove
-                </button>
+                </DeckButton>
               </div>
             ))}
             {!bills?.payments.length && (
@@ -299,12 +300,12 @@ export function MoneyView() {
                   </option>
                 ))}
               </select>
-              <button
+              <DeckButton
                 disabled={busy || !form.label.trim()}
                 className={cn(pill, "w-full bg-primary text-primary-foreground")}
               >
                 Save bill
-              </button>
+              </DeckButton>
             </div>
           </form>
 
@@ -342,12 +343,12 @@ export function MoneyView() {
                 className={cn(field, "w-24")}
               />
             </div>
-            <button
+            <DeckButton
               disabled={busy || !cardForm.label.trim()}
               className={cn(pill, "mt-2 w-full border border-border bg-background")}
             >
               Save card
-            </button>
+            </DeckButton>
           </form>
         </div>
       </div>
@@ -381,7 +382,7 @@ export function MoneyView() {
             />
           </label>
         </div>
-        <div className="mt-5 grid gap-4 md:grid-cols-2">
+        <div className="mt-5 grid gap-4 @3xl:grid-cols-2">
           <div>
             <div className={kicker}>BY CATEGORY</div>
             <div className="mt-2 space-y-2">
@@ -559,43 +560,43 @@ export function HoursView() {
             className={cn(field, "w-52")}
           />
           {!active && (
-            <button
+            <DeckButton
               disabled={busy || !project.trim()}
               onClick={() => void act({ action: "start", project, note }, "Timer started")}
               className={cn(pill, "bg-primary text-primary-foreground")}
             >
               Start
-            </button>
+            </DeckButton>
           )}
           {active?.status === "running" && (
-            <button
+            <DeckButton
               disabled={busy}
               onClick={() => void act({ action: "pause" }, "Timer paused")}
               className={cn(pill, "border border-border bg-background")}
             >
               Pause
-            </button>
+            </DeckButton>
           )}
           {active?.status === "paused" && (
-            <button
+            <DeckButton
               disabled={busy}
               onClick={() => void act({ action: "resume" }, "Timer resumed")}
               className={cn(pill, "bg-primary text-primary-foreground")}
             >
               Resume
-            </button>
+            </DeckButton>
           )}
           {active && (
-            <button
+            <DeckButton
               disabled={busy}
               onClick={() => void act({ action: "stop" }, "Timer stopped")}
               className={cn(pill, "bg-destructive text-destructive-foreground")}
             >
               Stop
-            </button>
+            </DeckButton>
           )}
           {active && (
-            <button
+            <DeckButton
               disabled={busy || !project.trim()}
               onClick={() =>
                 void act({ action: "switch", project, note }, `Switched to ${project}`)
@@ -603,7 +604,7 @@ export function HoursView() {
               className={cn(pill, "border border-border bg-background")}
             >
               Switch
-            </button>
+            </DeckButton>
           )}
         </div>
         <div className="flex w-full flex-wrap gap-8 border-t border-border pt-4">
@@ -626,7 +627,7 @@ export function HoursView() {
         </div>
       </div>
 
-      <div className="grid gap-4 lg:grid-cols-2">
+      <div className="grid gap-4 @5xl:grid-cols-2">
         <div className={card}>
           <div className={kicker}>BY PROJECT · 14 DAYS</div>
           <div className="mt-3 space-y-2">
@@ -672,12 +673,12 @@ export function HoursView() {
                     ? "active"
                     : `${(entry.minutes / 60).toFixed(2)} h`}
                 </span>
-                <button
+                <DeckButton
                   onClick={() => void act({ action: "delete", id: entry.id }, "Entry deleted")}
                   className="font-mono text-[10px] text-muted-foreground hover:text-destructive"
                 >
                   del
-                </button>
+                </DeckButton>
               </div>
             ))}
             {!view?.entries.length && (
@@ -820,7 +821,7 @@ export function DevicesView() {
   return (
     <section className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto">
       <ErrorBar message={error} />
-      <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_22rem]">
+      <div className="grid gap-4 @5xl:grid-cols-[minmax(0,1fr)_22rem]">
         <div className={card}>
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
@@ -858,7 +859,7 @@ export function DevicesView() {
                     {alarm.note ? ` · ${alarm.note}` : ""}
                   </div>
                 </div>
-                <button
+                <DeckButton
                   disabled={busy}
                   onClick={() =>
                     void act(
@@ -874,8 +875,8 @@ export function DevicesView() {
                   )}
                 >
                   {alarm.enabled ? "On" : "Off"}
-                </button>
-                <button
+                </DeckButton>
+                <DeckButton
                   disabled={busy}
                   onClick={() =>
                     void act({ op: "alarm.snooze", id: alarm.id, minutes: 9 }, "Snoozed 9 minutes")
@@ -883,14 +884,14 @@ export function DevicesView() {
                   className={cn(pill, "border border-border bg-background")}
                 >
                   Snooze
-                </button>
-                <button
+                </DeckButton>
+                <DeckButton
                   disabled={busy}
                   onClick={() => void act({ op: "alarm.delete", id: alarm.id }, "Alarm removed")}
                   className="font-mono text-[10px] text-muted-foreground hover:text-destructive"
                 >
                   del
-                </button>
+                </DeckButton>
               </div>
             ))}
             {!view?.alarms.length && (
@@ -905,17 +906,17 @@ export function DevicesView() {
             <div className="mt-2 flex items-center justify-between text-xs text-muted-foreground">
               <span>{view?.notifications.length ?? 0} recent</span>
               {(view?.unread ?? 0) > 0 && (
-                <button
+                <DeckButton
                   onClick={() => void act({ op: "notification.read_all" }, "All read")}
                   className="font-mono text-[10px] text-primary"
                 >
                   mark all read
-                </button>
+                </DeckButton>
               )}
             </div>
             <div className="mt-2 space-y-1">
               {(view?.notifications ?? []).slice(0, 10).map((item) => (
-                <button
+                <DeckButton
                   key={item.id}
                   onClick={() => !item.read && void act({ op: "notification.read", id: item.id })}
                   className={cn(
@@ -947,7 +948,7 @@ export function DevicesView() {
                       minute: "2-digit",
                     })}
                   </span>
-                </button>
+                </DeckButton>
               ))}
               {!view?.notifications.length && (
                 <div className="text-xs text-muted-foreground">Nothing here yet.</div>
@@ -974,7 +975,7 @@ export function DevicesView() {
               />
               <div className="flex flex-wrap gap-1">
                 {DAYS.map((day, index) => (
-                  <button
+                  <DeckButton
                     key={day}
                     type="button"
                     onClick={() => toggleDay(index)}
@@ -986,7 +987,7 @@ export function DevicesView() {
                     )}
                   >
                     {day}
-                  </button>
+                  </DeckButton>
                 ))}
               </div>
               <input
@@ -995,12 +996,12 @@ export function DevicesView() {
                 placeholder="Note (optional)"
                 className={field}
               />
-              <button
+              <DeckButton
                 disabled={busy || !form.label.trim()}
                 className={cn(pill, "w-full bg-primary text-primary-foreground")}
               >
                 Save alarm
-              </button>
+              </DeckButton>
             </div>
           </form>
 

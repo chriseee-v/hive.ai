@@ -30,6 +30,8 @@ class TaskCreate(BaseModel):
     agent_id: str = "demo"
     approved: bool = False
     context: str = Field(default="", max_length=12000)
+    thread_id: str | None = None
+    workspace_context: dict[str, Any] | None = None
 
 
 class Task(BaseModel):

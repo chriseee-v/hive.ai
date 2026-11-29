@@ -1,10 +1,12 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Slider } from "@/components/ui/slider";
 import { toast } from "sonner";
+import { LedColorPicker } from "@/components/deck/led-color-picker";
+import { ledColorRequest } from "@/lib/led-color";
 
 const API =
   typeof window !== "undefined"
@@ -49,14 +51,15 @@ const post = (body: unknown) =>
 export function LightsView() {
   const [state, setState] = useState<LightsState | null>(null);
   const [loading, setLoading] = useState(false);
-  const [colorInput, setColorInput] = useState("");
+  const [colorInput, setColorInput] = useState("FFFFFF");
+  const colorDirty = useRef(false);
   const [grb, setGrb] = useState(false);
 
   const refresh = useCallback(async () => {
     try {
       const data = await call<LightsState>("/api/lights");
       setState(data);
-      if (data.color) setColorInput(data.color);
+      if (data.color && !colorDirty.current) setColorInput(data.color.toUpperCase());
       if (typeof data.grb === "boolean") setGrb(data.grb);
     } catch (e) {
       setState({ available: false, error: (e as Error).message });
@@ -117,7 +120,7 @@ export function LightsView() {
             <p className="text-sm text-destructive">{state?.error || "Light controller not available."}</p>
           ) : null}
           {state?.reactiveError ? (
-            <p className="text-sm text-amber-400">Reactive: {state.reactiveError}</p>
+            <p className="text-sm text-foreground">Reactive: {state.reactiveError}</p>
           ) : null}
 
           <div className="flex items-center gap-3">
@@ -147,20 +150,7 @@ export function LightsView() {
             <span className="text-xs text-muted-foreground">{on ? "on" : "off"}</span>
           </div>
 
-          <div className="space-y-2">
-            <label className="text-xs text-muted-foreground">Colour wheel</label>
-            <input
-              type="color"
-              value={`#${color}`}
-              disabled={loading || !state?.available}
-              onChange={(e) => {
-                const c = e.target.value.replace("#", "");
-                setColorInput(c);
-                act({ op: "color", color: c }, "Colour set");
-              }}
-              className="h-24 w-full cursor-pointer rounded-lg border bg-transparent"
-            />
-          </div>
+          <LedColorPicker value={colorInput} onChange={(hex) => { colorDirty.current = true; setColorInput(hex); }} canApply={Boolean(state?.available)} busy={loading} onApply={() => { void act(ledColorRequest(colorInput, grb), "Color applied"); }} />
 
           <div className="space-y-2">
             <label className="text-xs text-muted-foreground">Presets</label>
@@ -171,7 +161,7 @@ export function LightsView() {
                   size="sm"
                   variant="outline"
                   disabled={loading || !state?.available}
-                  onClick={() => act({ op: "color", color: p.color }, p.label)}
+                  onClick={() => { colorDirty.current = true; setColorInput(p.color.toUpperCase()); }}
                   className="gap-2"
                 >
                   <span className="inline-block h-3 w-3 rounded-full border" style={{ backgroundColor: `#${p.color}` }} />
@@ -191,21 +181,7 @@ export function LightsView() {
                 Swap R/G (GRB strip) — turn on if red/green are swapped
               </label>
             </div>
-            <div className="flex gap-2">
-              <Input
-                value={colorInput}
-                onChange={(e) => setColorInput(e.target.value)}
-                placeholder="RRGGBB"
-                className="font-mono text-xs"
-              />
-              <Button
-                size="sm"
-                disabled={loading || !state?.available}
-                onClick={() => act({ op: "color", color: colorInput }, "Colour set")}
-              >
-                Set
-              </Button>
-            </div>
+
           </div>
 
           <div className="space-y-2">

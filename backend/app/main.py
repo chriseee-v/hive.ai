@@ -90,6 +90,9 @@ from . import workspace_items
 from . import windows_audio
 from . import music
 from . import github_repos
+from . import workspace as workspace_ctx
+from . import task_logs
+from . import mail_provider
 from . import service_catalog
 from . import snapclient_control
 from . import lights
@@ -115,6 +118,7 @@ global_event_sequence = 0
 tool_proposals: dict[str, ToolProposal] = {}
 running_jobs: dict[str, asyncio.Task[Any]] = {}
 logger = logging.getLogger(__name__)
+task_logs_store = task_logs.TaskLogStore()
 
 
 def windows_auto_approve() -> bool:
@@ -139,6 +143,10 @@ async def publish(event: Event) -> None:
     message = event.model_dump_json()
     global_event_sequence += 1
     global_event_history.append((global_event_sequence, message))
+    try:
+        task_logs_store.record(event.model_dump())
+    except Exception:
+        pass
     try:
         await asyncio.to_thread(audit.append, global_event_sequence, event.type, event.task_id, event.payload)
     except Exception as exc:
@@ -510,6 +518,12 @@ async def memory_remember(body: dict[str, Any]):
 @app.post("/api/orchestrate", response_model=Task, status_code=202)
 async def orchestrate(body: TaskCreate):
     requested_agent = body.agent_id
+    if getattr(body, "workspace_context", None):
+        try:
+            ws = workspace_ctx.WorkspaceContext.model_validate(body.workspace_context)
+            body.context = workspace_ctx.append_workspace_context(body.context or "", ws)
+        except Exception:
+            pass
     # Conversational prompts go directly to Ollama. They do not need a second
     # routing call, and the chat UI should not expose internal routing stages.
     # Windows, Docker, and web requests still enter the explicit execution
@@ -859,6 +873,138 @@ async def api_repos_job(job_id: str):
     if not record:
         raise HTTPException(404, "Job not found")
     return record
+
+
+# -- task event replay (agent-details streamed logs) --
+
+@app.get("/api/tasks/{task_id}/events")
+async def api_task_events(task_id: str, after: int = 0):
+    if task_id not in tasks:
+        raise HTTPException(404, "Task not found")
+    events = task_logs_store.after(task_id, after)
+    return {"events": events, "last_sequence": task_logs_store.sequence.get(task_id, 0), "retention": "session"}
+
+
+# -- agent builder (disabled registration, never auto-start) --
+
+_AGENT_SPECS: dict[str, dict[str, Any]] = {}
+
+
+@app.post("/api/agents/build", status_code=202)
+async def api_agents_build(body: dict[str, Any] = Body(default={}), authorization: str | None = Header(default=None)):
+    spec = body.get("agent") if isinstance(body.get("agent"), dict) else {}
+    name = str(spec.get("name") or "").strip()
+    if not name or len(name) > 80:
+        raise HTTPException(422, "agent.name: 1-80 characters")
+    if body.get("schema_version") != 1 or body.get("action") != "build_agent":
+        raise HTTPException(422, "schema_version 1 and action build_agent required")
+    provider = str(spec.get("provider") or "ollama")
+    if provider not in {"ollama", "codex", "claude", "opencode"}:
+        raise HTTPException(422, "unsupported provider")
+    instructions = str(spec.get("instructions") or "")[:8000]
+    agent_id = "built-" + uuid.uuid4().hex[:12]
+    if any(a.name == name for a in agents.values()):
+        raise HTTPException(409, "An agent with that name already exists")
+    record = {
+        "id": agent_id,
+        "name": name,
+        "kind": provider,
+        "description": str(spec.get("description") or "")[:500],
+        "instructions": instructions,
+        "model": str(spec.get("model") or "")[:120],
+        "machine_id": str(spec.get("machine_id") or "local")[:80],
+        "tools": spec.get("tools") if isinstance(spec.get("tools"), list) else [],
+        "provider": provider,
+        "state": AgentState.stopped,
+        "enabled": False,
+        "requires_approval": True,
+        "built": True,
+        "created_at": time.time(),
+    }
+    _AGENT_SPECS[agent_id] = record
+    agents[agent_id] = Agent(
+        id=agent_id, name=record["name"], kind=record["kind"],
+        description=record["description"], state=AgentState.stopped,
+        enabled=False, requires_approval=True,
+    )
+    await publish(Event(type="agent.built", task_id="system", payload={"id": agent_id}))
+    return {"id": agent_id, "status": "created" if not body.get("auto_start") else "queued"}
+
+
+# -- mail provider (Gmail OAuth; 501 when unconfigured) --
+
+@app.get("/api/mail/accounts")
+async def api_mail_accounts():
+    if not mail_provider.configured():
+        return JSONResponse(status_code=501, content={"error": "Mail provider is not configured"})
+    return {"accounts": mail_provider.accounts()}
+
+
+@app.post("/api/mail/connect")
+async def api_mail_connect(body: dict[str, Any] = Body(default={})):
+    if not mail_provider.configured():
+        return JSONResponse(status_code=501, content={"error": "Mail provider is not configured"})
+    try:
+        url = mail_provider.authorize_url(str(body.get("provider") or "gmail"), str(body.get("return_url") or ""))
+    except RuntimeError as exc:
+        return JSONResponse(status_code=422, content={"error": str(exc)})
+    return {"authorize_url": url}
+
+
+@app.get("/api/mail/callback")
+async def api_mail_callback(code: str = "", state: str = ""):
+    try:
+        target = await asyncio.to_thread(mail_provider.callback, code, state)
+    except Exception as exc:
+        return JSONResponse(status_code=400, content={"error": str(exc)})
+    from fastapi.responses import RedirectResponse
+    return RedirectResponse(target)
+
+
+@app.get("/api/mail/messages")
+async def api_mail_messages(account_id: str = "", folder: str = "inbox", cursor: str | None = None, limit: int = 30):
+    try:
+        return await asyncio.to_thread(mail_provider.messages, account_id, folder, cursor, limit)
+    except KeyError:
+        raise HTTPException(404, "Mail account not found")
+    except RuntimeError as exc:
+        return JSONResponse(status_code=502, content={"error": str(exc)})
+
+
+@app.post("/api/mail/messages/action")
+async def api_mail_action(body: dict[str, Any] = Body(default={})):
+    try:
+        return await asyncio.to_thread(mail_provider.action, str(body.get("account_id") or ""), str(body.get("message_id") or ""), str(body.get("op") or ""))
+    except (KeyError, ValueError) as exc:
+        raise HTTPException(400, str(exc))
+    except RuntimeError as exc:
+        return JSONResponse(status_code=502, content={"error": str(exc)})
+
+
+@app.get("/api/mail/messages/{message_id}/attachments/{attachment_id}")
+async def api_mail_attachment(message_id: str, attachment_id: str, account_id: str = ""):
+    try:
+        data, name = await asyncio.to_thread(mail_provider.attachment, account_id, message_id, attachment_id)
+    except (KeyError, RuntimeError) as exc:
+        raise HTTPException(404, str(exc))
+    import mimetypes
+    return Response(content=data, media_type=mimetypes.guess_type(name)[0] or "application/octet-stream",
+                    headers={"Content-Disposition": f'attachment; filename="{name.replace(chr(34), "")}"'})
+
+
+@app.post("/api/mail/send")
+async def api_mail_send(body: dict[str, Any] = Body(default={})):
+    try:
+        return await asyncio.to_thread(
+            mail_provider.send, str(body.get("account_id") or ""),
+            [str(x) for x in (body.get("to") or [])],
+            str(body.get("subject") or ""), str(body.get("body") or ""),
+            body.get("reply_to_id"),
+        )
+    except KeyError:
+        raise HTTPException(404, "Mail account not found")
+    except RuntimeError as exc:
+        return JSONResponse(status_code=502, content={"error": str(exc)})
 
 
 @app.get("/api/system/services")

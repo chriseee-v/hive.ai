@@ -1,3 +1,4 @@
+import { DeckButton } from "@/components/deck/deck-button";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
 import { cn } from "@/lib/utils";
@@ -73,7 +74,7 @@ const localDay = (offset = 0) => {
 const statusTone: Record<Status, string> = {
   doing: "bg-primary text-primary-foreground",
   todo: "border border-border bg-background",
-  waiting: "border border-amber-500/50 bg-amber-500/10 text-amber-600",
+  waiting: "border border-foreground/50 bg-secondary/10 text-foreground",
   done: "border border-border bg-background text-muted-foreground line-through",
 };
 
@@ -322,18 +323,18 @@ export function WorkTasks() {
             </div>
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            <button
+            <DeckButton
               onClick={() => void showToken()}
               className={cn(pill, "border border-border bg-background")}
             >
               API token
-            </button>
-            <button
+            </DeckButton>
+            <DeckButton
               onClick={() => setAdding((value) => !value)}
               className={cn(pill, "bg-primary text-primary-foreground")}
             >
               {adding ? "Close" : "+ New task"}
-            </button>
+            </DeckButton>
           </div>
         </div>
 
@@ -341,19 +342,19 @@ export function WorkTasks() {
           <div className="mt-4 border border-border bg-background p-3 text-sm">
             <div className="flex flex-wrap items-center gap-2">
               <span className={kicker}>TOKEN-SCOPED /api/v1</span>
-              <button
+              <DeckButton
                 onClick={() => setTokenOpen(false)}
                 className="ml-auto font-mono text-[10px] text-muted-foreground"
               >
                 close
-              </button>
+              </DeckButton>
             </div>
             {tokenError && <div className="mt-2 text-destructive">{tokenError}</div>}
             {token && (
               <>
                 <code className="mt-2 block break-all font-mono text-xs">{token.token}</code>
                 <div className="mt-2 flex flex-wrap items-center gap-2">
-                  <button
+                  <DeckButton
                     onClick={() =>
                       void navigator.clipboard
                         ?.writeText(token.token)
@@ -362,14 +363,14 @@ export function WorkTasks() {
                     className={cn(pill, "border border-border bg-card")}
                   >
                     Copy
-                  </button>
-                  <button
+                  </DeckButton>
+                  <DeckButton
                     onClick={() => void rotate()}
                     disabled={busy}
                     className={cn(pill, "border border-border bg-card")}
                   >
                     Rotate
-                  </button>
+                  </DeckButton>
                   <span className="font-mono text-[10px] text-muted-foreground">
                     {token.fingerprint} · {token.file}
                   </span>
@@ -385,7 +386,7 @@ export function WorkTasks() {
 
         {adding && (
           <form onSubmit={add} className="mt-4 border border-border bg-background p-4">
-            <div className="grid gap-2 md:grid-cols-2">
+            <div className="grid gap-2 @3xl:grid-cols-2">
               <input
                 autoFocus
                 value={draft.title}
@@ -408,7 +409,7 @@ export function WorkTasks() {
                   ))}
               </select>
             </div>
-            <div className="mt-2 grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
+            <div className="mt-2 grid gap-2 @xl:grid-cols-2 @5xl:grid-cols-4">
               <select
                 value={draft.priority}
                 onChange={(e) => setDraft({ ...draft, priority: e.target.value as Priority })}
@@ -448,19 +449,19 @@ export function WorkTasks() {
                 placeholder="Reference (e.g. ADO 5959)"
                 className={field}
               />
-              <button
+              <DeckButton
                 disabled={busy || !draft.title.trim()}
                 className={cn(pill, "shrink-0 bg-primary text-primary-foreground")}
               >
                 Add task
-              </button>
+              </DeckButton>
             </div>
           </form>
         )}
 
         <div className="mt-4 flex flex-wrap items-center gap-2">
           {(["open", "today", "done", "all"] as const).map((value) => (
-            <button
+            <DeckButton
               key={value}
               onClick={() => setScope(value)}
               className={cn(
@@ -478,7 +479,7 @@ export function WorkTasks() {
                   : value === "done"
                     ? ` · ${counts.done}`
                     : ""}
-            </button>
+            </DeckButton>
           ))}
           <select
             value={projectFilter}
@@ -500,7 +501,7 @@ export function WorkTasks() {
           />
         </div>
 
-        <div className="mt-3 grid gap-4 lg:grid-cols-[minmax(0,1fr)_21rem]">
+        <div className="mt-3 grid gap-4 @5xl:grid-cols-[minmax(0,1fr)_21rem]">
           <div className="space-y-1">
             {visible.map((task) => (
               <div
@@ -519,7 +520,7 @@ export function WorkTasks() {
                   disabled={busy}
                   title="Mark done"
                 />
-                <button
+                <DeckButton
                   onClick={() => setSelected(task.id === selected ? null : task.id)}
                   className="min-w-0 flex-1 text-left"
                 >
@@ -542,7 +543,7 @@ export function WorkTasks() {
                     {task.today ? ` · ${dayLabel(task.today)}` : ""}
                     {task.ref ? ` · ${task.ref}` : ""}
                   </span>
-                </button>
+                </DeckButton>
                 <span className={cn("font-mono text-[9px] uppercase", statusTone[task.status])}>
                   {task.status}
                 </span>
@@ -658,21 +659,21 @@ export function WorkTasks() {
                   />
                 </div>
                 <div className="mt-2 flex flex-wrap gap-1.5">
-                  <button
+                  <DeckButton
                     onClick={() => void saveSelected()}
                     disabled={busy || !draft.title.trim()}
                     className={cn(pill, "bg-primary text-primary-foreground")}
                   >
                     Save
-                  </button>
-                  <button
+                  </DeckButton>
+                  <DeckButton
                     onClick={() => void plan(selectedTask, draft.today ? "" : localDay())}
                     disabled={busy}
                     className={cn(pill, "border border-border bg-card")}
                   >
                     {draft.today ? "Remove from today" : "Plan today"}
-                  </button>
-                  <button
+                  </DeckButton>
+                  <DeckButton
                     onClick={() =>
                       void setStatus(selectedTask, selectedTask.status === "done" ? "todo" : "done")
                     }
@@ -680,14 +681,14 @@ export function WorkTasks() {
                     className={cn(pill, "border border-border bg-card")}
                   >
                     {selectedTask.status === "done" ? "Reopen" : "Mark done"}
-                  </button>
-                  <button
+                  </DeckButton>
+                  <DeckButton
                     onClick={() => void remove(selectedTask)}
                     disabled={busy}
                     className={cn(pill, "ml-auto border border-destructive/40 text-destructive")}
                   >
                     Delete
-                  </button>
+                  </DeckButton>
                 </div>
                 <div className="mt-2 font-mono text-[10px] text-muted-foreground">
                   {selectedTask.source ? `source ${selectedTask.source} · ` : ""}

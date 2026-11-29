@@ -1,3 +1,4 @@
+import { DeckButton } from "@/components/deck/deck-button";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
 import { cn } from "@/lib/utils";
@@ -390,7 +391,7 @@ export function AuditView() {
               </span>
             )}
             {device.vnc > 0 && (
-              <span className="border border-amber-500/50 px-1.5 font-mono text-[9px] uppercase text-amber-600">
+              <span className="border border-foreground/50 px-1.5 font-mono text-[9px] uppercase text-foreground">
                 {plural(device.vnc, "screen")}
               </span>
             )}
@@ -406,13 +407,13 @@ export function AuditView() {
           <span className="font-mono text-[10px] text-muted-foreground">laptop</span>
         )}
         {!device.you && (
-          <button
+          <DeckButton
             disabled={busy}
             onClick={() => void logout(device)}
             className="font-mono text-[10px] text-muted-foreground hover:text-destructive"
           >
             log out
-          </button>
+          </DeckButton>
         )}
       </div>
     );
@@ -448,20 +449,20 @@ export function AuditView() {
                       {showIp(request.ip)} · asked {ago(request.ts)} · {left} min left
                     </div>
                   </div>
-                  <button
+                  <DeckButton
                     disabled={busy}
                     onClick={() => void decide(request, false)}
                     className={cn(pill, "border border-border bg-card")}
                   >
                     Deny
-                  </button>
-                  <button
+                  </DeckButton>
+                  <DeckButton
                     disabled={busy}
                     onClick={() => void decide(request, true)}
                     className={cn(pill, "bg-primary text-primary-foreground")}
                   >
                     Approve
-                  </button>
+                  </DeckButton>
                 </div>
               );
             })}
@@ -469,7 +470,7 @@ export function AuditView() {
         </div>
       )}
 
-      <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_20rem]">
+      <div className="grid gap-4 @7xl:grid-cols-[minmax(0,1fr)_20rem]">
         <div className={card}>
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
@@ -480,12 +481,12 @@ export function AuditView() {
                   : "No paired devices yet"}
               </div>
             </div>
-            <button
+            <DeckButton
               onClick={() => void load()}
               className={cn(pill, "border border-border bg-background")}
             >
               Refresh
-            </button>
+            </DeckButton>
           </div>
           <div className="mt-3 space-y-2">
             {online.map((device) => deviceRow(device, true))}
@@ -514,13 +515,13 @@ export function AuditView() {
                 ? `Log out the other ${plural(devices.filter((item) => !item.you).length, "device")}?`
                 : "Log out every other device?"}
             </span>
-            <button
+            <DeckButton
               disabled={busy}
               onClick={() => void logoutAll()}
               className={cn(pill, "ml-auto border border-destructive/40 text-destructive")}
             >
               Log out everything
-            </button>
+            </DeckButton>
           </div>
 
           {newToken && (
@@ -528,7 +529,7 @@ export function AuditView() {
               <div className={kicker}>NEW PASS FOR THIS DEVICE</div>
               <code className="mt-1 block break-all font-mono text-[11px]">{newToken}</code>
               <div className="mt-2 flex gap-2">
-                <button
+                <DeckButton
                   onClick={() =>
                     void navigator.clipboard
                       ?.writeText(newToken)
@@ -537,13 +538,13 @@ export function AuditView() {
                   className={cn(pill, "border border-border bg-card")}
                 >
                   Copy
-                </button>
-                <button
+                </DeckButton>
+                <DeckButton
                   onClick={() => setNewToken(null)}
                   className="font-mono text-[10px] text-muted-foreground"
                 >
                   dismiss
-                </button>
+                </DeckButton>
               </div>
             </div>
           )}
@@ -583,9 +584,9 @@ export function AuditView() {
               Sign-ins, wrong keys, new addresses and log-outs · last 7 days
             </div>
           </div>
-          <button onClick={download} className={cn(pill, "border border-border bg-background")}>
+          <DeckButton onClick={download} className={cn(pill, "border border-border bg-background")}>
             Download full log
-          </button>
+          </DeckButton>
         </div>
 
         <div className="mt-3 space-y-1">
@@ -629,12 +630,12 @@ export function AuditView() {
         </div>
 
         {grouped.length > 5 && (
-          <button
+          <DeckButton
             onClick={() => setShowAllLog((value) => !value)}
             className="mt-2 font-mono text-[10px] text-muted-foreground hover:text-foreground"
           >
             {showAllLog ? "Show fewer" : `Show all ${grouped.length}`}
-          </button>
+          </DeckButton>
         )}
 
         {scriptEvents.length > 0 && (
@@ -693,7 +694,7 @@ type ChangesPayload = {
 const CH_RESULT: Record<string, { tone: string; label: string }> = {
   verified: { tone: "border-primary/60 bg-primary/10 text-primary", label: "Verified" },
   "rolled back": {
-    tone: "border-amber-500/50 bg-amber-500/10 text-amber-600",
+    tone: "border-foreground/50 bg-secondary/10 text-foreground",
     label: "Rolled back",
   },
   failed: { tone: "border-destructive/50 bg-destructive/10 text-destructive", label: "Failed" },
@@ -704,12 +705,10 @@ const CH_RESULT: Record<string, { tone: string; label: string }> = {
 };
 
 export function ChangesView() {
-  const [payload, setPayload] = useState<ChangesPayload | null>(null);
-  const [project, setProject] = useState("");
-  const [error, setError] = useState<string | null>(null);
+
   const [form, setForm] = useState({ project: "hivedeck", id: "", what: "", result: "verified", machine: "", origin: "manual" });
 
-  const submit = async (event: React.FormEvent) => {
+  const submitChange = async (event: React.FormEvent) => {
     event.preventDefault();
     if (!form.id.trim() || !form.what.trim()) return;
     try {
@@ -726,6 +725,9 @@ export function ChangesView() {
       toast.error(e instanceof Error ? e.message : "Could not record change");
     }
   };
+  const [payload, setPayload] = useState<ChangesPayload | null>(null);
+  const [project, setProject] = useState("");
+  const [error, setError] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     try {
@@ -753,7 +755,7 @@ export function ChangesView() {
   return (
     <section className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto">
       <ErrorBar message={error} />
-      <form onSubmit={submit} className={card}>
+      <form onSubmit={submitChange} className={card}>
         <div className={kicker}>ADD A MANUAL CHANGE</div>
         <div className="mt-3 grid gap-2 sm:grid-cols-2 lg:grid-cols-5">
           <input value={form.project} onChange={(e) => setForm({ ...form, project: e.target.value })} placeholder="project" className="border border-border bg-background px-2 py-2 font-mono text-xs outline-none" />
@@ -784,7 +786,7 @@ export function ChangesView() {
           <div className="flex flex-wrap items-center gap-2">
             {projects.length > 1 && (
               <>
-                <button
+                <DeckButton
                   onClick={() => setProject("")}
                   className={cn(
                     pill,
@@ -794,9 +796,9 @@ export function ChangesView() {
                   )}
                 >
                   All
-                </button>
+                </DeckButton>
                 {projects.map((name) => (
-                  <button
+                  <DeckButton
                     key={name}
                     onClick={() => setProject(name)}
                     className={cn(
@@ -807,16 +809,16 @@ export function ChangesView() {
                     )}
                   >
                     {name}
-                  </button>
+                  </DeckButton>
                 ))}
               </>
             )}
-            <button
+            <DeckButton
               onClick={() => void load()}
               className={cn(pill, "border border-border bg-background")}
             >
               Refresh
-            </button>
+            </DeckButton>
           </div>
         </div>
 

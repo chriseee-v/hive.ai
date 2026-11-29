@@ -1,15 +1,13 @@
-import { useEffect, useState } from "react";
-import { Link } from "@tanstack/react-router";
 import type { Tab } from "@/components/deck/hive-provider";
 import type { State } from "@/lib/hive";
 import type { DockerStatus } from "@/components/deck/hive-provider";
 type ShellAgent = { name: string; specialty?: string; kind: string; state: string; task?: string };
 import { cn } from "@/lib/utils";
-import { CommandPalette } from "@/components/deck/command-palette";
+import { DashboardFrame } from "@/components/deck/dashboard-frame";
 
 type Stat = { label: string; value: string; icon?: string };
 
-/** Console-style home: full-bleed art per section, a tile shelf as navigation, big title + stats. */
+/** Shared dashboard navigation around the existing live section panels. */
 export function ConsoleShell({
   s,
   tab,
@@ -20,6 +18,7 @@ export function ConsoleShell({
   children,
   dockerStatus,
   backendAgents,
+  embedded = false,
 }: {
   s: State;
   tab: Tab;
@@ -27,48 +26,17 @@ export function ConsoleShell({
   sel: string | null;
   onDispatch: () => void;
   onStopAll: () => void;
+  swarmPaused?: boolean;
   children: React.ReactNode;
   dockerStatus: DockerStatus | null;
   backendAgents: ShellAgent[];
+  embedded?: boolean;
 }) {
   const agent = backendAgents[0];
   const dockerContainers = dockerStatus?.containers ?? [];
   const online = dockerContainers.filter((c) => c.running ?? c.state === "running").length;
   const live = backendAgents.filter((item) => item.state === "running").length;
 
-  const sq =
-    "grid h-11 min-w-11 place-items-center border border-border px-4 font-mono text-[11px] uppercase tracking-wider active:bg-foreground active:text-background";
-  void setTab;
-  const tiles: { tab: Tab; title: string; sub: string; glyph: string }[] = [
-    {
-      tab: "Swarm",
-      title: "Swarm",
-      sub: `${backendAgents.filter((item) => item.state === "running").length} live`,
-      glyph: "o",
-    },
-    { tab: "Hardware", title: "Hardware", sub: "live telemetry", glyph: "[]" },
-    {
-      tab: "Containers",
-      title: "Containers",
-      sub: `${online}/${dockerContainers.length} up`,
-      glyph: "[]",
-    },
-    { tab: "Logs", title: "Logs", sub: "backend events", glyph: "=" },
-    { tab: "Map", title: "Machines", sub: "map & control", glyph: "M" },
-    { tab: "Work", title: "Work", sub: "projects & time", glyph: "W" },
-    { tab: "Hours", title: "Hours", sub: "project timers", glyph: "H" },
-    { tab: "Money", title: "Money", sub: "bills & spending", glyph: "£" },
-    { tab: "Devices", title: "Devices", sub: "alarms & phones", glyph: "D" },
-    { tab: "PlayStation", title: "PlayStation", sub: "console power", glyph: "P" },
-    { tab: "Inbox", title: "Inbox", sub: "review & decide", glyph: "I" },
-    { tab: "Servers", title: "Servers", sub: "watched hosts", glyph: "S" },
-    { tab: "Audit", title: "Audit", sub: "devices & trail", glyph: "A" },
-    { tab: "Changes", title: "Changes", sub: "live systems", glyph: "C" },
-    { tab: "Review", title: "Review", sub: "approvals", glyph: "R" },
-    { tab: "Blueprints", title: "Blueprints", sub: "validated graphs", glyph: "B" },
-    { tab: "Music", title: "Music", sub: "synced player", glyph: "♪" },
-    { tab: "Chat", title: "Command Centre", sub: "chat", glyph: "@" },
-  ];
   const meta: Record<Tab, { kicker: string; title: string; stats: Stat[] }> = {
     Swarm: {
       kicker: "BACKEND AGENTS",
@@ -254,101 +222,24 @@ export function ConsoleShell({
     Lights: { kicker: "LIGHTS", title: "Bojia LED", stats: [] },
   };
   const m = meta[tab];
-  const [now, setNow] = useState<Date | null>(null);
-  useEffect(() => {
-    setNow(new Date());
-    const t = setInterval(() => setNow(new Date()), 15000);
-    return () => clearInterval(t);
-  }, []);
-
-  return (
-    <div
-      className={cn(
-        "relative flex flex-col bg-background text-foreground",
-        tab === "Chat" ? "h-screen min-h-0 overflow-hidden" : "min-h-screen overflow-x-hidden",
-      )}
-    >
-      {/* plain backdrop: the deck's own colour scheme, no artwork */}
-
-      <div
-        className={cn(
-          "relative flex flex-col px-4 pb-20 pt-4 sm:px-8",
-          tab === "Chat" ? "min-h-0 flex-1 overflow-hidden" : "min-h-screen",
-        )}
-      >
-        {/* top bar - same square, mono look as Today */}
-        <header className="flex flex-wrap items-center gap-2">
-          <Link to="/today" className={cn(sq, "gap-2")}>
-            &lt;- Today
-          </Link>
-          <span className={cn(sq, "bg-foreground text-background")}>
-            {tiles.find((x) => x.tab === tab)?.title}
-          </span>
-          <button onClick={onDispatch} className={sq}>
-            + Dispatch
-          </button>
-          <CommandPalette tab={tab} setTab={setTab} onDispatch={onDispatch} onStopAll={onStopAll} />
-          <span className="ml-auto flex items-center gap-2 font-mono text-[11px] uppercase text-muted-foreground">
-            <span className="h-1.5 w-1.5 animate-pulse bg-primary" />
-            {`${live} agents live`} - {online} up -
-            <span suppressHydrationWarning className="text-foreground">
-              {now?.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) ?? "--:--"}
-            </span>
-          </span>
-        </header>
-
-        {/* title + stats */}
-        {tab !== "Chat" && (
-          <section className="mt-6 border border-border p-6">
-            <div className="font-mono text-[11px] tracking-widest text-muted-foreground">
-              {m.kicker}
+  const content = (
+      <div className={cn("@container flex min-w-0 flex-col px-4 py-6 lg:px-7", tab === "Chat" && "min-h-0 flex-1 overflow-hidden")}>
+        {tab !== "Chat" && tab !== "Inbox" && (
+          <section className="flex flex-wrap items-end justify-between gap-6 border-b border-border pb-6">
+            <div className="min-w-0">
+              <div className="font-mono text-[10px] uppercase text-muted-foreground">{m.kicker}</div>
+              <h1 className="mt-2 break-words text-3xl font-semibold sm:text-4xl">{m.title}</h1>
             </div>
-            <h1 className="mt-1 truncate font-mono text-4xl uppercase tracking-tight sm:text-5xl">
-              {m.title}
-            </h1>
-            <dl className="mt-4 flex flex-wrap gap-x-10 gap-y-3">
-              {m.stats.map((x) => (
-                <div key={x.label} className="min-w-0">
-                  <dt className="text-xs text-muted-foreground">{x.label}</dt>
-                  <dd className="mt-0.5 flex max-w-md items-center gap-2 truncate text-xl font-semibold">
-                    {x.icon && <span className="text-primary">{x.icon}</span>}
-                    <span className="truncate">{x.value}</span>
-                  </dd>
-                </div>
-              ))}
+            <dl className="flex flex-wrap gap-x-7 gap-y-3">
+              {m.stats.map((x) => <div key={x.label} className="min-w-0">
+                <dt className="font-mono text-[10px] uppercase text-muted-foreground">{x.label}</dt>
+                <dd className="mt-1 max-w-64 truncate font-mono text-sm">{x.value}</dd>
+              </div>)}
             </dl>
           </section>
         )}
-
-        {/* section content */}
-        <main
-          className={cn(
-            "mt-6 flex min-h-0 flex-1 flex-col gap-4",
-            tab === "Chat" ? "overflow-hidden" : "",
-          )}
-        >
-          {children}
-        </main>
+        <main className={cn("flex min-h-0 flex-1 flex-col gap-4", tab === "Chat" ? "overflow-hidden" : "mt-5")}>{children}</main>
       </div>
-
-      {/* hint bar */}
-      <footer className="fixed inset-x-0 bottom-0 z-20 flex items-center justify-between gap-3 border-t border-border bg-background/85 backdrop-blur px-4 py-1 text-xs text-muted-foreground sm:px-8">
-        <div className="flex gap-2">
-          <button onClick={onDispatch} className="flex h-11 items-center gap-2 rounded-full px-3">
-            <span className="grid h-5 w-5 place-items-center rounded-full border border-border text-[9px]">
-              o
-            </span>
-            Dispatch
-          </button>
-          <Link to="/today" className="flex h-11 items-center gap-2 rounded-full px-3">
-            <span className="grid h-5 w-5 place-items-center rounded-full border border-border text-[9px]">
-              ^
-            </span>
-            Today
-          </Link>
-        </div>
-        <span className="font-mono">SWARM ONLINE</span>
-      </footer>
-    </div>
   );
+  return embedded ? content : <DashboardFrame active={tab} contained={tab === "Chat"} actions={{ onDispatch, onStopAll }}>{content}</DashboardFrame>;
 }

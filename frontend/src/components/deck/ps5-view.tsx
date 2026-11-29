@@ -1,3 +1,4 @@
+import { DeckButton } from "@/components/deck/deck-button";
 import { useCallback, useEffect, useState } from "react";
 import { cn } from "@/lib/utils";
 
@@ -274,15 +275,15 @@ export function Ps5View() {
   const awake = state?.state === "awake";
   const paired = Boolean(state?.account_paired);
   const powered = Boolean(state?.available && state?.reachable);
-  const dot = !powered ? "bg-zinc-500" : awake ? "bg-green-500" : "bg-primary";
+  const dot = !powered ? "bg-muted-foreground" : awake ? "bg-success" : "bg-primary";
 
   return (
-    <section className="grid min-h-0 flex-1 gap-4 overflow-y-auto lg:grid-cols-[minmax(0,1.35fr)_minmax(0,1fr)]">
+    <section className="grid min-h-0 flex-1 gap-4 overflow-y-auto @5xl:grid-cols-[minmax(0,1.35fr)_minmax(0,1fr)]">
       <div className="flex min-w-0 flex-col gap-4">
         {state && !state.available && (
-          <div className="border border-amber-500/40 bg-amber-500/10 p-4 text-sm text-amber-600">
+          <div className="border border-foreground/40 bg-secondary/10 p-4 text-sm text-foreground">
             {state.error ?? "The PlayStation client is not installed on this host."}
-            <div className="mt-1 font-mono text-[10px] text-amber-700/80">
+            <div className="mt-1 font-mono text-[10px] text-foreground/80">
               Run .\install-ps5.ps1, then restart the backend.
             </div>
           </div>
@@ -313,7 +314,7 @@ export function Ps5View() {
               className={cn(
                 "shrink-0 rounded-full border px-3 py-1 font-mono text-[10px] uppercase",
                 awake
-                  ? "border-green-500/50 text-green-500"
+                  ? "border-success/50 text-success"
                   : powered
                     ? "border-primary text-primary"
                     : "border-border text-muted-foreground",
@@ -324,7 +325,7 @@ export function Ps5View() {
           </div>
 
           <div className="mt-4 flex flex-wrap items-center gap-2">
-            <button
+            <DeckButton
               type="button"
               disabled={busy !== null || !powered || awake || !paired}
               title={
@@ -338,8 +339,8 @@ export function Ps5View() {
               className="h-11 rounded-full bg-foreground px-5 font-mono text-[11px] uppercase text-background disabled:opacity-40"
             >
               {busy === "wake" ? "Waking…" : "Wake"}
-            </button>
-            <button
+            </DeckButton>
+            <DeckButton
               type="button"
               disabled={busy !== null || !powered || !awake || !paired}
               title={
@@ -353,15 +354,15 @@ export function Ps5View() {
               className="h-11 rounded-full border border-border px-5 font-mono text-[11px] uppercase disabled:opacity-40"
             >
               {busy === "standby" ? "Sending…" : "Rest mode"}
-            </button>
-            <button
+            </DeckButton>
+            <DeckButton
               type="button"
               disabled={busy !== null}
               onClick={() => void act("refresh", { force: true })}
               className="h-11 rounded-full border border-border px-4 font-mono text-[11px] uppercase disabled:opacity-40"
             >
               Refresh
-            </button>
+            </DeckButton>
             <span className="ml-auto font-mono text-[10px] text-muted-foreground">
               {state?.checked_at
                 ? `checked ${new Date(state.checked_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" })}`
@@ -399,7 +400,7 @@ export function Ps5View() {
             <span
               className={cn(
                 "font-mono text-[10px] uppercase",
-                paired ? "text-green-500" : "text-muted-foreground",
+                paired ? "text-success" : "text-muted-foreground",
               )}
             >
               {paired ? "linked" : "not linked"}
@@ -415,7 +416,7 @@ export function Ps5View() {
                 the console recognises the account — it never leaves this machine.
               </p>
               <div className="mt-3 flex flex-wrap gap-2">
-                <button
+                <DeckButton
                   type="button"
                   disabled={busy !== null || !powered || !awake}
                   title={!awake ? "The console must be awake to pair" : undefined}
@@ -423,26 +424,26 @@ export function Ps5View() {
                   className="h-11 rounded-full bg-primary px-4 font-mono text-[11px] uppercase text-primary-foreground disabled:opacity-40"
                 >
                   {busy === "pair.start" ? "Opening…" : "Pair this PC"}
-                </button>
+                </DeckButton>
                 {paired && (
-                  <button
+                  <DeckButton
                     type="button"
                     disabled={busy !== null}
                     onClick={() => void act("pair.clear")}
                     className="h-11 rounded-full border border-border px-4 font-mono text-[11px] uppercase text-muted-foreground disabled:opacity-40"
                   >
                     Forget pairing
-                  </button>
+                  </DeckButton>
                 )}
                 {!awake && powered && (
-                  <button
+                  <DeckButton
                     type="button"
                     disabled={busy !== null}
                     onClick={() => void act("wake")}
                     className="h-11 rounded-full border border-border px-4 font-mono text-[11px] uppercase disabled:opacity-40"
                   >
                     Wake it first
-                  </button>
+                  </DeckButton>
                 )}
               </div>
             </>
@@ -485,15 +486,15 @@ export function Ps5View() {
                 credential store for reuse; anyone with it can read your account, so do not paste it elsewhere.
               </p>
               <div className="flex flex-wrap gap-2">
-                <button
+                <DeckButton
                   type="button"
                   disabled={busy !== null || pin.trim().length < 6}
                   onClick={() => void pairWithPin()}
                   className="h-11 rounded-full bg-primary px-4 font-mono text-[11px] uppercase text-primary-foreground disabled:opacity-40"
                 >
                   {busy === "pair.pin" ? "Pairing…" : "Pair device"}
-                </button>
-                <button
+                </DeckButton>
+                <DeckButton
                   type="button"
                   disabled={busy !== null}
                   onClick={() => {
@@ -505,36 +506,36 @@ export function Ps5View() {
                   className="h-11 rounded-full border border-border px-4 font-mono text-[11px] uppercase disabled:opacity-40"
                 >
                   Cancel
-                </button>
+                </DeckButton>
                 {state?.psn_token_saved && (
-                  <button
+                  <DeckButton
                     type="button"
                     disabled={busy !== null}
                     onClick={() => void act("pair.forget-token")}
                     className="h-11 rounded-full border border-border px-4 font-mono text-[11px] uppercase text-muted-foreground disabled:opacity-40"
                   >
                     Forget saved token
-                  </button>
+                  </DeckButton>
                 )}
                 {npsso.trim() && (
-                  <button
+                  <DeckButton
                     type="button"
                     disabled={busy !== null}
                     onClick={() => void saveToken()}
                     className="h-11 rounded-full border border-border px-4 font-mono text-[11px] uppercase disabled:opacity-40"
                   >
                     {busy === "psn.save" ? "Saving…" : "Save token"}
-                  </button>
+                  </DeckButton>
                 )}
               </div>
 
-              <button
+              <DeckButton
                 type="button"
                 onClick={() => setPsnOpen((open) => !open)}
                 className="font-mono text-[10px] uppercase text-muted-foreground underline-offset-4 hover:underline"
               >
                 {psnOpen ? "Hide" : "The console shows no code — sign in to PlayStation Network instead"}
-              </button>
+              </DeckButton>
 
               {psnOpen && (
                 <div className="space-y-3 border-l border-border pl-3">
@@ -559,14 +560,14 @@ export function Ps5View() {
                       className="mt-1 h-11 w-full border border-border bg-background px-3 font-mono text-xs text-foreground outline-none focus:border-primary"
                     />
                   </label>
-                  <button
+                  <DeckButton
                     type="button"
                     disabled={busy !== null || !redirect.trim() || pin.trim().length < 6}
                     onClick={() => void finishPairing()}
                     className="h-11 rounded-full border border-primary px-4 font-mono text-[11px] uppercase text-primary disabled:opacity-40"
                   >
                     {busy === "pair.finish" ? "Linking…" : "Link with PSN sign-in"}
-                  </button>
+                  </DeckButton>
                 </div>
               )}
             </div>
@@ -598,13 +599,13 @@ export function Ps5View() {
                   placeholder="Game or app name"
                   className="h-11 min-w-0 flex-1 border border-border bg-background px-3 text-sm outline-none focus:border-primary"
                 />
-                <button
+                <DeckButton
                   type="submit"
                   disabled={busy !== null || !title.trim()}
                   className="h-11 rounded-full bg-primary px-4 font-mono text-[11px] uppercase text-primary-foreground disabled:opacity-40"
                 >
                   {busy === "launch" ? "Launching…" : "Launch"}
-                </button>
+                </DeckButton>
               </form>
               {launchResult && (
                 <div className="mt-3 space-y-2">
@@ -660,25 +661,25 @@ export function Ps5View() {
               >
                 Open PS5 web remote (pick a game visually)
               </a>
-              <button
+              <DeckButton
                 type="button"
                 disabled={busy !== null}
                 onClick={() => void playSelected()}
                 className="mt-2 h-11 w-full rounded-full border border-border px-4 font-mono text-[11px] uppercase text-foreground disabled:opacity-40"
               >
                 {busy === "play_selected" ? "Starting…" : "Press X on selected game"}
-              </button>
+              </DeckButton>
               <p className="text-xs text-muted-foreground">
                 Select a game tile in the web remote or with the controller first, then press this button.
               </p>
-              <button
+              <DeckButton
                 type="button"
                 disabled={busy !== null}
                 onClick={() => void closeGame()}
                 className="mt-2 h-11 w-full rounded-full border border-border px-4 font-mono text-[11px] uppercase text-foreground disabled:opacity-40"
               >
                 {busy === "close_game" ? "Closing…" : "Close current game (Home → Options → Close Game)"}
-              </button>
+              </DeckButton>
             </>
           ) : (
             <div className="mt-2 space-y-2 text-sm text-muted-foreground">
@@ -696,14 +697,14 @@ export function Ps5View() {
             <div className="font-mono text-[11px] tracking-widest text-muted-foreground">
               YOUR PSN LIBRARY
             </div>
-            <button
+            <DeckButton
               type="button"
               disabled={libraryLoading || busy !== null}
               onClick={() => void loadLibrary(true)}
               className="font-mono text-[10px] uppercase text-muted-foreground hover:text-foreground disabled:opacity-40"
             >
               {libraryLoading ? "Loading…" : "Refresh"}
-            </button>
+            </DeckButton>
           </div>
           {!state?.psn_token_saved ? (
             <div className="mt-2 space-y-2 text-sm text-muted-foreground">
@@ -744,11 +745,11 @@ export function Ps5View() {
                 placeholder="Filter games…"
                 className="mt-3 h-10 w-full border border-border bg-background px-3 text-sm outline-none focus:border-primary"
               />
-              <div className="mt-3 grid max-h-96 grid-cols-2 gap-2 overflow-y-auto sm:grid-cols-3">
+              <div className="mt-3 grid max-h-96 grid-cols-2 gap-2 overflow-y-auto @xl:grid-cols-3">
                 {(library?.games ?? [])
                   .filter((game) => game.name.toLowerCase().includes(libraryQuery.trim().toLowerCase()))
                   .map((game) => (
-                    <button
+                    <DeckButton
                       key={game.title_id || game.name}
                       type="button"
                       disabled={busy !== null}
@@ -767,7 +768,7 @@ export function Ps5View() {
                         </div>
                       )}
                       <span className="line-clamp-2 px-2 py-1 text-xs text-foreground">{game.name}</span>
-                    </button>
+                    </DeckButton>
                   ))}
               </div>
               {library && !library.games.length && (
@@ -801,13 +802,13 @@ export function Ps5View() {
               placeholder="Console IP or hostname"
               className="h-11 min-w-0 flex-1 border border-border bg-background px-3 font-mono text-xs outline-none focus:border-primary"
             />
-            <button
+            <DeckButton
               type="submit"
               disabled={busy !== null || !hostDraft.trim()}
               className="h-11 rounded-full border border-border px-4 font-mono text-[11px] uppercase disabled:opacity-40"
             >
               Set address
-            </button>
+            </DeckButton>
           </form>
           <p className="mt-2 font-mono text-[10px] text-muted-foreground">
             Blank uses a LAN discovery search. Credentials stay in .run/admin on this PC and are

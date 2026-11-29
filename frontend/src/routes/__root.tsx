@@ -3,6 +3,9 @@ import { Outlet, Link, createRootRouteWithContext, HeadContent, Scripts, type Er
 import type { ReactNode } from "react";
 import { Toaster } from "@/components/ui/sonner";
 import { HiveProvider } from "@/components/deck/hive-provider";
+import { ThemeProvider, useTheme } from "@/components/deck/theme-provider";
+import { WorkspaceProvider } from "@/components/deck/workspace-provider";
+import { AgentAvatarProvider } from "@/components/deck/agent-avatar-provider";
 import appCss from "../styles.css?url";
 
 function NotFoundComponent() {
@@ -20,10 +23,15 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
 });
 
 function RootShell({ children }: { children: ReactNode }) {
-  return <html lang="en" className="dark"><head><HeadContent /></head><body>{children}<Scripts /></body></html>;
+  return <html lang="en" suppressHydrationWarning><head><HeadContent /></head><body>{children}<Scripts /></body></html>;
 }
 
 function RootComponent() {
   const queryClient = new QueryClient();
-  return <QueryClientProvider client={queryClient}><HiveProvider><Outlet /></HiveProvider><Toaster position="top-center" theme="dark" /></QueryClientProvider>;
+  return <QueryClientProvider client={queryClient}><ThemeProvider><HiveProvider><WorkspaceProvider><AgentAvatarProvider><Outlet /></AgentAvatarProvider></WorkspaceProvider></HiveProvider><ThemeToaster /></ThemeProvider></QueryClientProvider>;
+}
+
+function ThemeToaster() {
+  const { theme } = useTheme();
+  return <Toaster position="top-center" theme={theme} />;
 }

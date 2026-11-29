@@ -1,3 +1,4 @@
+import { DeckButton } from "@/components/deck/deck-button";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { cn } from "@/lib/utils";
 import { pill } from "@/components/deck/parts";
@@ -102,20 +103,20 @@ type BPDoc = {
 
 const TONE: Record<string, string> = {
   accent: "var(--primary)",
-  data: "#38bdf8",
-  admin: "#f59e0b",
-  out: "#94a3b8",
-  cloud: "#22d3ee",
-  secret: "#a78bfa",
-  later: "#64748b",
-  warn: "#ef4444",
+  data: "var(--cyan)",
+  admin: "var(--primary)",
+  out: "var(--muted-foreground)",
+  cloud: "var(--foreground)",
+  secret: "var(--pod)",
+  later: "var(--muted-foreground)",
+  warn: "var(--destructive)",
 };
 
 const STATUS: Record<string, string> = {
-  planned: "#94a3b8",
-  building: "#f59e0b",
-  tested: "#38bdf8",
-  live: "#22c55e",
+  planned: "var(--muted-foreground)",
+  building: "var(--primary)",
+  tested: "var(--cyan)",
+  live: "var(--success)",
 };
 
 const toneOf = (node: BPNode) => TONE[node.tone ?? ""] ?? "var(--muted-foreground)";
@@ -248,13 +249,13 @@ export function BlueprintsView() {
   };
 
   return (
-    <section className="grid min-h-0 flex-1 gap-4 overflow-y-auto lg:grid-cols-[18rem_minmax(0,1fr)]">
+    <section className="grid min-h-0 flex-1 gap-4 overflow-y-auto @5xl:grid-cols-[18rem_minmax(0,1fr)]">
       <aside className="border border-border bg-card p-4">
         <div className="mb-3 flex items-center justify-between">
           <span className="font-mono text-[11px] tracking-widest text-muted-foreground">
             SAVED GRAPHS
           </span>
-          <button
+          <DeckButton
             onClick={() => {
               setSelected(null);
               setDocument(emptyDocument());
@@ -264,11 +265,11 @@ export function BlueprintsView() {
             className="font-mono text-[10px] text-primary"
           >
             NEW
-          </button>
+          </DeckButton>
         </div>
         <div className="space-y-2">
           {items.map((item) => (
-            <button
+            <DeckButton
               key={item.id}
               onClick={() => void open(item.id)}
               className={cn(
@@ -283,7 +284,7 @@ export function BlueprintsView() {
                 {item.node_count} nodes · {item.format === 2 ? "v2" : "graph"} ·{" "}
                 {item.valid ? "valid" : "invalid"}
               </span>
-            </button>
+            </DeckButton>
           ))}
           {!items.length && (
             <div className="border border-dashed border-border p-5 text-center text-xs text-muted-foreground">
@@ -298,7 +299,7 @@ export function BlueprintsView() {
           </div>
           <div className="mt-2 space-y-2">
             {templates.map((template) => (
-              <button
+              <DeckButton
                 key={template.name}
                 onClick={() => void startTemplate(template.name)}
                 className="w-full border border-border bg-background p-2.5 text-left hover:border-primary"
@@ -307,7 +308,7 @@ export function BlueprintsView() {
                 <span className="mt-0.5 block truncate font-mono text-[10px] text-muted-foreground">
                   {template.name} · {template.node_count} nodes · {template.views.join(", ")}
                 </span>
-              </button>
+              </DeckButton>
             ))}
             {!templates.length && (
               <div className="text-xs text-muted-foreground">Templates are unavailable.</div>
@@ -326,13 +327,13 @@ export function BlueprintsView() {
               Explorable map, plan and tables from the saved JSON.
             </div>
           </div>
-          <button
+          <DeckButton
             onClick={() => void save()}
             disabled={busy}
             className={cn(pill, "bg-primary text-primary-foreground")}
           >
             {busy ? "Validating…" : "Save & validate"}
-          </button>
+          </DeckButton>
         </div>
 
         <Canvas document={document} tab={tab} setTab={setTab} onStatus={setStatus} />
@@ -413,7 +414,7 @@ function Canvas({
           )}
         </div>
         {value.banner && (
-          <div className="mt-3 border border-amber-500/40 bg-amber-500/10 p-2 text-xs text-amber-600">
+          <div className="mt-3 border border-foreground/40 bg-secondary/10 p-2 text-xs text-foreground">
             {value.banner}
           </div>
         )}
@@ -438,7 +439,7 @@ function Canvas({
       {viewsWithMap.length > 1 && (
         <div className="flex flex-wrap gap-1 border-b border-border p-2">
           {viewsWithMap.map((view) => (
-            <button
+            <DeckButton
               key={view.id ?? view.title}
               onClick={() => setTab(String(view.id ?? ""))}
               className={cn(
@@ -449,7 +450,7 @@ function Canvas({
               )}
             >
               {view.title ?? view.id ?? view.type}
-            </button>
+            </DeckButton>
           ))}
         </div>
       )}
@@ -564,7 +565,7 @@ function MapView({
   const phaseName = (n?: number) => phases.find((phase) => phase.n === n)?.name;
 
   return (
-    <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_18rem]">
+    <div className="grid gap-4 @7xl:grid-cols-[minmax(0,1fr)_18rem]">
       <div className="min-w-0 overflow-x-auto">
         <svg
           viewBox={`0 0 ${geometry.width} ${geometry.height}`}
@@ -766,7 +767,7 @@ function MapView({
               </div>
             )}
             {pickedNode.risk && (
-              <div className="mt-1 font-mono text-[10px] text-amber-600">
+              <div className="mt-1 font-mono text-[10px] text-foreground">
                 RISK · {pickedNode.risk}
               </div>
             )}
@@ -779,14 +780,14 @@ function MapView({
             )}
             <div className="mt-3 flex flex-wrap gap-2">
               {Object.entries(STATUS).map(([status, color]) => (
-                <button
+                <DeckButton
                   key={status}
                   onClick={() => onStatus(docKey, pickedNode.id, status)}
                   className="flex items-center gap-1 font-mono text-[9px] uppercase text-muted-foreground"
                 >
                   <span className="h-2 w-2" style={{ background: color }} />
                   {status}
-                </button>
+                </DeckButton>
               ))}
             </div>
           </div>
@@ -816,7 +817,7 @@ function PlanView({
     return <div className="text-sm text-muted-foreground">This blueprint has no phases.</div>;
   }
   return (
-    <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-4">
+    <div className="grid gap-3 @3xl:grid-cols-2 @7xl:grid-cols-4">
       {phases.map((phase) => {
         const phaseNodes = nodes.filter((node) => node.phase === phase.n);
         const phaseFlows = flows.filter((flow) => flow.phase === phase.n);
@@ -894,17 +895,17 @@ function TableView({ view }: { view: BPView }) {
 
 function CardsView({ view, decisions }: { view: BPView; decisions: BPDoc["decisions"] }) {
   return (
-    <div className="grid gap-3 md:grid-cols-2">
+    <div className="grid gap-3 @3xl:grid-cols-2">
       {(view.cards ?? []).map((card, index) => (
         <div
           key={index}
           className={cn(
             "border p-3",
-            card.tone === "warn" ? "border-amber-500/50" : "border-border",
+            card.tone === "warn" ? "border-foreground/50" : "border-border",
             "bg-card",
           )}
         >
-          <div className={cn("font-semibold", card.tone === "warn" && "text-amber-600")}>
+          <div className={cn("font-semibold", card.tone === "warn" && "text-foreground")}>
             {card.title}
           </div>
           <ul className="mt-2 space-y-1 text-sm text-muted-foreground">
@@ -918,7 +919,7 @@ function CardsView({ view, decisions }: { view: BPView; decisions: BPDoc["decisi
         (decisions ?? []).map((decision) => (
           <div
             key={decision.id}
-            className="border border-primary/40 bg-primary/5 p-3 md:col-span-2"
+            className="border border-primary/40 bg-primary/5 p-3 @3xl:col-span-2"
           >
             <div className="font-semibold">{decision.q}</div>
             <div className="mt-1 text-sm text-muted-foreground">

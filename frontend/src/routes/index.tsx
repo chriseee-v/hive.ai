@@ -1,3 +1,4 @@
+import { DeckButton } from "@/components/deck/deck-button";
 import { createFileRoute, useNavigate, redirect } from "@tanstack/react-router";
 import { useCallback, useEffect, useState } from "react";
 import { ConsoleShell } from "@/components/deck/console-shell";
@@ -52,6 +53,18 @@ import {
   pill,
 } from "@/components/deck/parts";
 import { cn } from "@/lib/utils";
+import { Button } from "@/components/ui/button";
+import { Slider } from "@/components/ui/slider";
+import { AgentBuilder } from "@/components/deck/agent-builder";
+import { DashboardFrame } from "@/components/deck/dashboard-frame";
+import { useWorkspace } from "@/components/deck/workspace-provider";
+import { SECTION_META } from "@/components/deck/navigation-data";
+import { AgentStatus } from "@/components/deck/agent-status";
+import { DemoAgents } from "@/components/deck/demo-agents";
+import { AgentDetails } from "@/components/deck/agent-details";
+import { AgentAvatarEditor } from "@/components/deck/agent-avatar-editor";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Cpu, LoaderCircle, Pause, Play, Plus, SkipBack, SkipForward, Square, Volume2, VolumeX, X, Columns2, Rows2, LayoutGrid, Pencil, ScrollText } from "lucide-react";
 
 const API =
   typeof window !== "undefined"
@@ -132,32 +145,54 @@ type T3Telemetry = {
 };
 
 function Deck() {
+  const { state, dispatch } = useWorkspace();
+  const search = Route.useSearch();
+  const tab = search.tab ?? "Hardware";
+  const navigate = useNavigate();
+  const opened = state.enabled && state.tabs.length ? state.tabs : [tab];
+  const focus = (next: Tab) => { dispatch({ type: "open", tab: next, current: tab }); void navigate({ to: "/", search: (previous) => ({ ...previous, tab: next }), replace: true }); };
+  return <DashboardFrame active={tab} contained={state.enabled || tab === "Chat"}>
+    {state.enabled ? <>
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-2">
+        <span className="font-mono text-[11px] text-muted-foreground">MULTI-VIEW · {opened.length} OPEN</span>
+        <div className="flex items-center gap-2">
+          <Select value="" onValueChange={(value) => { if (TABS.includes(value as Tab)) focus(value as Tab); }}>
+            <SelectTrigger className="h-11 w-36" aria-label="Add view"><SelectValue placeholder="Add view" /></SelectTrigger>
+            <SelectContent>{TABS.filter((item) => !opened.includes(item)).map((item) => <SelectItem key={item} value={item}>{SECTION_META[item].label}</SelectItem>)}</SelectContent>
+          </Select>
+          {([{ layout: "columns", icon: Columns2, label: "Side-by-side layout" }, { layout: "rows", icon: Rows2, label: "Stacked layout" }, { layout: "grid", icon: LayoutGrid, label: "Grid layout" }] as const).map(({ layout, icon: Icon, label }) => <Button key={layout} size="icon" variant={state.layout === layout ? "secondary" : "ghost"} className="h-11 w-11" aria-label={label} title={label} aria-pressed={state.layout === layout} onClick={() => dispatch({ type: "layout", layout })}><Icon /></Button>)}
+        </div>
+      </div>
+      <div className={cn("grid min-h-0 flex-1 overflow-auto", state.layout === "columns" ? "auto-cols-[minmax(340px,1fr)] grid-flow-col max-sm:auto-cols-[85vw]" : state.layout === "grid" ? "grid-cols-1 @3xl:grid-cols-2 auto-rows-[minmax(460px,1fr)]" : "grid-cols-1 auto-rows-[minmax(420px,1fr)]")} aria-label="Multi-view workspace">
+        {opened.map((item) => { const Icon = SECTION_META[item].icon; return <section key={item} aria-label={`${SECTION_META[item].label} pane`} className="flex min-h-0 min-w-0 flex-col border-r border-b border-border bg-background">
+          <div className={cn("flex shrink-0 items-center justify-between gap-2 border-b border-border px-3", tab === item && "bg-secondary")}>
+            <Button variant="ghost" className="h-12 min-w-0 justify-start" aria-label={`Focus ${SECTION_META[item].label}`} onClick={() => focus(item)}><Icon /><span className="truncate">{SECTION_META[item].label}</span></Button>
+            <Button variant="ghost" size="icon" className="h-11 w-11 shrink-0" aria-label={`Close ${SECTION_META[item].label} view`} title={`Close ${SECTION_META[item].label} view`} disabled={opened.length === 1} onClick={() => { dispatch({ type: "close", tab: item }); if (item === tab) { const next = opened.find((candidate) => candidate !== item); if (next) void navigate({ to: "/", search: { tab: next }, replace: true }); } }}><X /></Button>
+          </div>
+          <div className={cn("min-h-0 flex-1 overflow-auto", item === "Chat" && "flex flex-col overflow-hidden")}><DeckPane paneTab={item} /></div>
+        </section>; })}
+      </div>
+    </> : <DeckPane paneTab={tab} />}
+  </DashboardFrame>;
+}
+
+function DeckPane({ paneTab }: { paneTab: Tab }) {
+  const workspace = useWorkspace();
   const { s, dispatch, sel, setSel, lastTab, setLastTab, seen, dockerStatus } = useHive();
   const search = Route.useSearch();
   const navigate = useNavigate();
-  const tab = search.tab ?? lastTab;
+  const tab = paneTab;
   useVisitTrail(tab);
   const setTab = (t: Tab) => {
+    workspace.dispatch({ type: "open", current: paneTab, tab: t });
     setLastTab(t);
     void navigate({ to: "/", search: (p) => ({ ...p, tab: t }), replace: true });
   };
-  const setThread = useCallback(
-    (id: string | undefined) => {
-      void navigate({
-        to: "/",
-        search: (p) => {
-          const { thread: _t, ...rest } = p;
-          return id ? { ...rest, tab: "Chat" as Tab, thread: id } : { ...rest, tab: "Chat" as Tab };
-        },
-        replace: true,
-      });
-    },
-    [navigate],
-  );
   useEffect(() => {
     if (search.tab) setLastTab(search.tab);
   }, [search.tab, setLastTab]);
   const [dispatchOpen, setDispatchOpen] = useState(false);
+  const [buildOpen, setBuildOpen] = useState(false);
   const [inputFor, setInputFor] = useState<string | null>(null);
   const [box, setBox] = useState<string | null>(null);
   const [stoppingAll, setStoppingAll] = useState(false);
@@ -314,6 +349,7 @@ function Deck() {
 
   return (
     <ConsoleShell
+      embedded
       s={s}
       tab={tab}
       setTab={setTab}
@@ -324,47 +360,30 @@ function Deck() {
       dockerStatus={dockerStatus}
       backendAgents={backendAgents}
     >
-      {tab !== "Chat" && (
+      {tab !== "Chat" && tab !== "Inbox" && (
         <div className="flex justify-end gap-2">
-          <button
-            onClick={() => setDispatchOpen(true)}
-            className={cn(pill, "bg-primary text-primary-foreground")}
-          >
-            + Dispatch task
-          </button>
-          <button
-            aria-label={swarmPaused ? "Resume all tasks" : "Pause all running tasks"}
-            onClick={() => void toggleSwarmPause()}
-            disabled={stoppingAll}
-            className={cn(
-              "grid h-11 w-11 rounded-full active:scale-95 disabled:opacity-40",
-              stoppingAll ? "bg-destructive text-destructive-foreground" : swarmPaused ? "bg-primary text-primary-foreground" : "bg-card-2",
-            )}
-          >
-            {stoppingAll ? (
-              "…"
-            ) : swarmPaused ? (
-              <svg width="18" height="18" fill="currentColor"><path d="M6 4l10 7-10 7z" /></svg>
-            ) : (
-              <svg width="18" height="18" fill="currentColor"><rect x="5" y="4" width="4" height="12" /><rect x="11" y="4" width="4" height="12" /></svg>
-            )}
-          </button>
+          {tab === "Swarm" && <Button variant="outline" className="h-11" onClick={() => setBuildOpen(true)}><Plus />Build an agent</Button>}
+          <Button className="h-11" onClick={() => setDispatchOpen(true)}><Plus />Dispatch task</Button>
+          <Button variant="secondary" size="icon" title={swarmPaused ? "Resume all tasks" : "Pause all running tasks"} aria-label={swarmPaused ? "Resume all tasks" : "Pause all running tasks"} onClick={() => void toggleSwarmPause()} disabled={stoppingAll} className="flex h-11 w-11 items-center justify-center rounded-md">
+            {stoppingAll ? <LoaderCircle className="animate-spin" /> : swarmPaused ? <Play /> : <Pause />}
+          </Button>
         </div>
       )}
       {tab === "Swarm" && (
         <>
+          <DemoAgents />
           <LiveSwarmOverview
             agents={backendAgents}
             dockerStatus={dockerStatus}
             t3State={t3State}
             t3Telemetry={t3Telemetry}
           />
-          <section className="grid min-h-0 flex-1 grid-cols-1 gap-4 sm:grid-cols-3 lg:grid-cols-[1fr_1fr_1fr_1.18fr]">
+          <section className="grid min-h-0 flex-1 grid-cols-1 gap-4 @xl:grid-cols-3 @5xl:grid-cols-[1fr_1fr_1fr_1.18fr]">
             {backendAgents.map((item) => (
               <BackendAgentCard key={item.id} agent={item} />
             ))}
             {!backendAgents.length && (
-              <div className="grid min-h-48 place-items-center border border-dashed border-border p-6 text-center text-sm text-muted-foreground sm:col-span-3">
+              <div className="grid min-h-48 place-items-center border border-dashed border-border p-6 text-center text-sm text-muted-foreground @xl:col-span-3">
                 No backend agent state is available.
               </div>
             )}
@@ -394,6 +413,7 @@ function Deck() {
       {tab === "Repos" && <ReposView />}
       {tab === "Chat" && <T3ChatPanel />}
 
+      <AgentBuilder api={API} open={buildOpen} onOpenChange={setBuildOpen} />
       <DispatchDialog
         open={dispatchOpen}
         onOpenChange={setDispatchOpen}
@@ -449,7 +469,7 @@ function LiveSwarmOverview({
   ).length;
   return (
     <>
-      <section className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+      <section className="grid grid-cols-2 gap-3 @xl:grid-cols-4">
         <div className="border border-border bg-card p-5">
           <div className="font-mono text-[11px] text-muted-foreground">REGISTERED AGENTS</div>
           <div className="mt-2 font-mono text-4xl">{agents.length}</div>
@@ -512,6 +532,8 @@ function LiveSwarmOverview({
 }
 
 function BackendAgentCard({ agent }: { agent: BackendAgent }) {
+  const [detailsOpen, setDetailsOpen] = useState(false);
+  const [pictureOpen, setPictureOpen] = useState(false);
   const stateClass =
     agent.state === "running"
       ? "text-success"
@@ -519,32 +541,28 @@ function BackendAgentCard({ agent }: { agent: BackendAgent }) {
         ? "text-destructive"
         : "text-muted-foreground";
   return (
-    <article className="relative border border-border bg-card p-5">
-      <div className="flex items-center gap-3">
-        <span
-          className={cn(
-            "h-2.5 w-2.5 rounded-full",
-            agent.state === "running"
-              ? "bg-success"
-              : agent.state === "blocked"
-                ? "bg-destructive"
-                : "bg-muted-foreground",
-          )}
-        />
+    <>
+    <article className="relative rounded-md border border-border bg-card p-5">
+      <Button variant="ghost" className="h-auto w-full justify-start px-0 py-2 text-left" aria-label={`Open logs for ${agent.name}`} onClick={() => setDetailsOpen(true)}>
+        <AgentStatus agentId={agent.id} state={agent.state} />
         <div className="min-w-0">
           <h3 className="truncate text-xl font-semibold">{agent.name}</h3>
           <p className="truncate font-mono text-[11px] text-muted-foreground">
             {agent.kind} · {agent.id}
           </p>
         </div>
-      </div>
+      </Button>
       <div className={cn("mt-5 font-mono text-xs uppercase", stateClass)}>{agent.state}</div>
       <p className="mt-3 text-sm text-muted-foreground">{agent.description}</p>
       <div className="mt-5 border-t border-border pt-3 font-mono text-[11px] text-muted-foreground">
         {agent.enabled ? "enabled" : "disabled"}
         {agent.requires_approval ? " · approval required" : ""}
       </div>
+      <div className="mt-3 flex items-center gap-2"><Button variant="outline" className="h-11 flex-1" onClick={() => setDetailsOpen(true)}><ScrollText />View task logs</Button><Button variant="ghost" size="icon" className="h-11 w-11" title="Change agent picture" aria-label={`Change picture for ${agent.name}`} onClick={() => setPictureOpen(true)}><Pencil /></Button></div>
     </article>
+    <AgentDetails agent={detailsOpen ? agent : null} onClose={() => setDetailsOpen(false)} />
+    <AgentAvatarEditor agent={pictureOpen ? agent : null} onClose={() => setPictureOpen(false)} />
+    </>
   );
 }
 
@@ -559,7 +577,7 @@ function T3ProviderCards({
   const t3Url = state?.url;
   if (!providers.length) return null;
   return (
-    <section className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+    <section className="grid grid-cols-1 gap-4 @xl:grid-cols-3">
       {providers.map(([name, provider]) => {
         const sessions = (telemetry?.provider_sessions ?? []).filter((item) =>
           item.provider.toLowerCase().includes(name),
@@ -584,13 +602,13 @@ function T3ProviderCards({
             <p className="mt-2 text-sm text-muted-foreground">
               {active?.model ?? (provider.version || "Provider session is managed by T3 Code.")}
             </p>
-            <button
+            <DeckButton
               type="button"
               onClick={() => t3Url && window.open(t3Url, "_blank", "noopener,noreferrer")}
               className={cn(pill, "mt-4 h-10 bg-card-2")}
             >
               Open in T3
-            </button>
+            </DeckButton>
           </article>
         );
       })}
@@ -617,7 +635,7 @@ function Shelf({
       .includes("restart"),
   ).length;
   return (
-    <section className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-[1fr_1fr_1.15fr]">
+    <section className="grid grid-cols-1 gap-4 @xl:grid-cols-2 @5xl:grid-cols-[1fr_1fr_1.15fr]">
       <div className="relative border border-border flex items-center gap-5 bg-card p-5">
         <Corner label="Open hardware" onClick={() => go("Hardware")}>
           ↗
@@ -642,7 +660,7 @@ function Shelf({
           <Spark data={s.gpuHist.slice(-10)} h={50} />
         </div>
       </div>
-      <div className="relative border border-border bg-card p-5 sm:col-span-2 lg:col-span-1">
+      <div className="relative border border-border bg-card p-5 @xl:col-span-2 @5xl:col-span-1">
         <Corner label="Open containers" onClick={() => go("Containers")}>
           ↗
         </Corner>
@@ -662,7 +680,7 @@ function Shelf({
           {containers.length ? (
             <div className="space-y-2">
               {containers.slice(0, 4).map((c) => (
-                <button
+                <DeckButton
                   key={c.id ?? c.name}
                   onClick={() => pick(c.id ?? c.name ?? "")}
                   className="flex w-full items-center justify-between border border-border p-3 text-left text-sm"
@@ -671,7 +689,7 @@ function Shelf({
                   <span className="font-mono text-[11px] text-muted-foreground">
                     {c.status ?? "unknown"}
                   </span>
-                </button>
+                </DeckButton>
               ))}
             </div>
           ) : (
@@ -736,7 +754,7 @@ function AgentCard({
       </p>
       <div className="mt-auto grid grid-cols-2 gap-2 pt-5" onClick={(e) => e.stopPropagation()}>
         {g.status === "IDLE" ? (
-          <button
+          <DeckButton
             onClick={() => {
               d({ type: "restart", id: g.id, at: Date.now() });
               open();
@@ -744,16 +762,16 @@ function AgentCard({
             className={cn(pill, "col-span-2 h-12 px-2", sub)}
           >
             Re-run last task
-          </button>
+          </DeckButton>
         ) : (
           <>
-            <button
+            <DeckButton
               onClick={() => d({ type: "toggle", id: g.id, at: Date.now() })}
               className={cn(pill, "h-12 px-2", sub)}
             >
               {g.status === "PAUSED" ? "▶ Resume" : "❚❚ Pause"}
-            </button>
-            <button
+            </DeckButton>
+            <DeckButton
               onClick={stop}
               className={cn(
                 pill,
@@ -762,10 +780,10 @@ function AgentCard({
               )}
             >
               ■ Stop
-            </button>
+            </DeckButton>
           </>
         )}
-        <button
+        <DeckButton
           onClick={open}
           className={cn(
             pill,
@@ -774,7 +792,7 @@ function AgentCard({
           )}
         >
           Open task details
-        </button>
+        </DeckButton>
       </div>
     </article>
   );
@@ -816,20 +834,20 @@ function Inspector({
                 ? "paused"
                 : "live"}
         </span>
-        <button
+        <DeckButton
           aria-label="Close inspector"
           onClick={close}
           className="ml-auto grid h-11 w-11 place-items-center rounded-full bg-card-2"
         >
           ✕
-        </button>
+        </DeckButton>
       </div>
       <div className="mt-2 truncate font-mono text-[11px] text-muted-foreground">
         TASK › {g.task}
       </div>
       <div className="mt-3 flex gap-1 rounded-full bg-card p-1">
         {(["Log", "Activity"] as const).map((v) => (
-          <button
+          <DeckButton
             key={v}
             onClick={() => setView(v)}
             className={cn(
@@ -839,7 +857,7 @@ function Inspector({
           >
             {v}
             {v === "Activity" && g.history.length ? ` · ${g.history.length}` : ""}
-          </button>
+          </DeckButton>
         ))}
       </div>
       {view === "Log" ? (
@@ -852,7 +870,7 @@ function Inspector({
           ? {g.prompt}
         </div>
       )}
-      <button
+      <DeckButton
         onClick={ask}
         className={cn(
           pill,
@@ -861,7 +879,7 @@ function Inspector({
         )}
       >
         Send input
-      </button>
+      </DeckButton>
     </aside>
   );
 }
@@ -1005,8 +1023,8 @@ function Hardware({ s }: { s: State }) {
   const cores = Array.from({ length: local?.cpu?.logical_cores ?? 0 }, () => cpu);
   const bytes = (n?: number) => (n == null ? "—" : `${(n / 1024 ** 3).toFixed(1)} GB`);
   return (
-    <section className="grid flex-1 auto-rows-min grid-cols-1 gap-4 overflow-y-auto md:grid-cols-2">
-      <div className="md:col-span-2 flex items-center justify-between border border-border bg-card p-5">
+    <section className="grid flex-1 auto-rows-min grid-cols-1 gap-4 overflow-y-auto @3xl:grid-cols-2">
+      <div className="@3xl:col-span-2 flex flex-wrap items-center justify-between gap-4 border-b border-border pb-5">
         <div>
           <div className="font-mono text-[11px] tracking-widest text-muted-foreground">
             LIVE HARDWARE TELEMETRY
@@ -1029,7 +1047,7 @@ function Hardware({ s }: { s: State }) {
               : "Connecting…")}
         </span>
       </div>
-      <div className="md:col-span-2 border border-border bg-card p-5">
+      <div className="border border-border bg-card p-5">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <div className="font-mono text-[11px] tracking-widest text-muted-foreground">
@@ -1041,57 +1059,15 @@ function Hardware({ s }: { s: State }) {
           </div>
           <div className="flex items-center gap-4 font-mono text-xl">
             <span>{audio?.available ? `${Math.round(audio.volume_percent ?? 0)}%` : "—"}</span>
-            <button
-              type="button"
-              disabled={!audio?.available}
-              onClick={() => {
-                void fetch(`${API}/api/windows/audio/mute`, {
-                  method: "POST",
-                  headers: { "Content-Type": "application/json" },
-                  body: JSON.stringify({ muted: !audio?.muted }),
-                })
-                  .then((r) => r.json())
-                  .then(setAudio);
-              }}
-              className="border border-border px-3 py-2 text-xs disabled:opacity-40"
-            >
-              {audio?.muted ? "Unmute" : "Mute"}
-            </button>
+            <Button variant="outline" size="icon" aria-label={audio?.muted ? "Unmute Windows audio" : "Mute Windows audio"} title={audio?.muted ? "Unmute" : "Mute"} disabled={!audio?.available} className="h-11 w-11" onClick={async () => {
+              try { const r = await fetch(`${API}/api/windows/audio/mute`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ muted: !audio?.muted }) }); if (!r.ok) throw new Error("Audio action failed"); setAudio(await r.json()); } catch { toast.error("Could not change mute state."); }
+            }}>{audio?.muted ? <VolumeX /> : <Volume2 />}</Button>
           </div>
         </div>
-        <input
-          aria-label="Windows volume"
-          type="range"
-          min="0"
-          max="100"
-          value={audio?.volume_percent ?? 0}
-          disabled={!audio?.available}
-          onChange={(event) => {
-            const value = Number(event.target.value);
-            setAudio((old) => (old ? { ...old, volume_percent: value } : old));
-          }}
-          onMouseUp={(event) => {
-            void fetch(`${API}/api/windows/audio/volume`, {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ value: Number(event.currentTarget.value) }),
-            })
-              .then((r) => r.json())
-              .then(setAudio);
-          }}
-          onTouchEnd={(event) => {
-            void fetch(`${API}/api/windows/audio/volume`, {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ value: Number(event.currentTarget.value) }),
-            })
-              .then((r) => r.json())
-              .then(setAudio);
-          }}
-          className="mt-4 w-full accent-primary"
-        />
+        <div className="mt-6 flex items-center gap-3"><Volume2 className="h-4 w-4 shrink-0 text-muted-foreground" /><Slider aria-label="Windows volume" min={0} max={100} value={[audio?.volume_percent ?? 0]} disabled={!audio?.available} onValueChange={(values) => { const value = values[0]; if (value !== undefined) setAudio((old) => old ? { ...old, volume_percent: value } : old); }} onValueCommit={async (values) => { const value = values[0]; if (value === undefined) return; try { const r = await fetch(`${API}/api/windows/audio/volume`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ value }) }); if (!r.ok) throw new Error(); setAudio(await r.json()); } catch { toast.error("Could not change volume."); } }} /></div>
+
       </div>
-      <div className="md:col-span-2 border border-border bg-card p-5">
+      <div className="border border-border bg-card p-5">
         <div className="font-mono text-[11px] tracking-widest text-muted-foreground">
           WINDOWS MEDIA
         </div>
@@ -1107,25 +1083,14 @@ function Hardware({ s }: { s: State }) {
               ["stop", "Stop"],
             ] as const
           ).map(([action, label]) => (
-            <button
-              key={action}
-              type="button"
-              onClick={() => {
-                void fetch(`${API}/api/windows/media`, {
-                  method: "POST",
-                  headers: { "Content-Type": "application/json" },
-                  body: JSON.stringify({ action }),
-                });
-              }}
-              className="border border-border px-4 py-2 text-xs hover:border-primary"
-            >
-              {label}
-            </button>
+            <Button key={action} variant="outline" size="icon" aria-label={label} title={label} className="h-12 w-12" disabled={!audio?.available} onClick={async () => { try { const r = await fetch(`${API}/api/windows/media`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action }) }); if (!r.ok) throw new Error(); } catch { toast.error("Media command failed."); } }}>
+              {action === "previous" ? <SkipBack /> : action === "next" ? <SkipForward /> : action === "stop" ? <Square /> : <Play />}
+            </Button>
           ))}
         </div>
       </div>
       {systems.map((system) => (
-        <div key={system.id} className="md:col-span-2 border border-border bg-card p-5">
+        <div key={system.id} className="@3xl:col-span-2 border border-border bg-card p-5">
           <div className="flex items-center gap-3">
             <span
               className={cn(
@@ -1144,7 +1109,7 @@ function Hardware({ s }: { s: State }) {
               </div>
             </div>
           </div>
-          <div className="mt-4 grid grid-cols-2 gap-4 text-sm sm:grid-cols-4">
+          <div className="mt-4 grid grid-cols-2 gap-4 text-sm @xl:grid-cols-4">
             <div>
               <div className="text-xs text-muted-foreground">CPU</div>
               <div className="font-mono text-xl">
@@ -1175,7 +1140,7 @@ function Hardware({ s }: { s: State }) {
         </div>
       ))}
       {!systems.length && (
-        <div className="md:col-span-2 border border-dashed border-border p-8 text-center text-sm text-muted-foreground">
+        <div className="@3xl:col-span-2 border border-dashed border-border p-8 text-center text-sm text-muted-foreground">
           No hardware telemetry is available.
         </div>
       )}
@@ -1187,7 +1152,7 @@ function Hardware({ s }: { s: State }) {
           cpuHist: [...s.cpuHist, cpu].slice(-120),
           gpuHist: [...s.gpuHist, gpu].slice(-120),
         }}
-        className="md:col-span-2"
+        className="@3xl:col-span-2"
       />
       <div className="border border-border bg-card p-6">
         <div className="font-mono text-[11px] tracking-widest text-muted-foreground">
@@ -1348,7 +1313,7 @@ function Containers({
           {message}
         </div>
       )}
-      <section className="grid flex-1 auto-rows-min grid-cols-1 gap-3 overflow-y-auto sm:grid-cols-2 lg:grid-cols-3">
+      <section className="grid flex-1 auto-rows-min grid-cols-1 gap-3 overflow-y-auto @xl:grid-cols-2 @5xl:grid-cols-3">
         {/* Docker containers */}
         {dockerContainers.map((c: any) => (
           <article
@@ -1407,10 +1372,10 @@ function Containers({
               <span className="text-right">{c.memory_usage ?? "—"}</span>
             </div>
             <div className="mt-4 grid grid-cols-2 gap-2" onClick={(e) => e.stopPropagation()}>
-              <button onClick={() => pick(c.id || c.name)} className={cn(pill, "h-12 bg-card-2")}>
+              <DeckButton onClick={() => pick(c.id || c.name)} className={cn(pill, "h-12 bg-card-2")}>
                 View logs
-              </button>
-              <button
+              </DeckButton>
+              <DeckButton
                 disabled={
                   busy === (c.id || c.name) ||
                   !dockerRunning ||
@@ -1422,7 +1387,7 @@ function Containers({
                 className={cn(pill, "h-12 border border-primary text-primary")}
               >
                 {busy === (c.id || c.name) ? "Restarting…" : "↻ Restart"}
-              </button>
+              </DeckButton>
             </div>
           </article>
         ))}
@@ -1633,7 +1598,7 @@ function Logs({ s, ask }: { s: State; ask: (id: string) => void }) {
       <div className="mb-3 flex flex-wrap items-center gap-2">
         <div className="flex gap-1 rounded-full bg-card p-1">
           {(["Output", "Events"] as const).map((m) => (
-            <button
+            <DeckButton
               key={m}
               onClick={() => setMode(m)}
               className={cn(
@@ -1644,7 +1609,7 @@ function Logs({ s, ask }: { s: State; ask: (id: string) => void }) {
               )}
             >
               {m}
-            </button>
+            </DeckButton>
           ))}
         </div>
         {mode === "Events" && (
@@ -1655,7 +1620,7 @@ function Logs({ s, ask }: { s: State; ask: (id: string) => void }) {
       </div>
       <div className="flex flex-wrap gap-2">
         {["all", ...remoteAgents.map((g) => g.id)].map((id) => (
-          <button
+          <DeckButton
             key={id}
             onClick={() => setF(id)}
             className={cn(
@@ -1665,7 +1630,7 @@ function Logs({ s, ask }: { s: State; ask: (id: string) => void }) {
             )}
           >
             {id}
-          </button>
+          </DeckButton>
         ))}
         <span className="ml-auto self-center font-mono text-[11px] text-muted-foreground">
           {remoteTasks.length} tasks · {t3Runs.length} T3 runs · {auditEvents.length} persisted
@@ -1851,7 +1816,7 @@ function WorkView() {
         </div>
       )}
       <WorkTasks />
-      <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(20rem,28rem)]">
+      <div className="grid gap-4 @5xl:grid-cols-[minmax(0,1fr)_minmax(20rem,28rem)]">
         <div className="border border-border bg-card p-5">
           <div className="mb-4 flex items-center justify-between">
             <div>
@@ -1866,7 +1831,7 @@ function WorkView() {
           </div>
           <div className="space-y-2">
             {projects.map((project) => (
-              <button
+              <DeckButton
                 key={project.id}
                 onClick={() => setSelected(project.id)}
                 className={cn(
@@ -1885,7 +1850,7 @@ function WorkView() {
                 <span className="font-mono text-[10px] text-muted-foreground">
                   {project.active ? "ACTIVE" : "INACTIVE"}
                 </span>
-              </button>
+              </DeckButton>
             ))}
             {!projects.length && (
               <div className="border border-dashed border-border p-8 text-center text-sm text-muted-foreground">
@@ -1911,12 +1876,12 @@ function WorkView() {
               placeholder="Windows root path (optional)"
               className="h-11 w-full border border-border bg-background px-3 font-mono text-xs outline-none focus:border-primary"
             />
-            <button
+            <DeckButton
               disabled={busy || !name.trim()}
               className={cn(pill, "w-full bg-primary text-primary-foreground")}
             >
               Create project
-            </button>
+            </DeckButton>
           </div>
         </form>
       </div>
@@ -1952,7 +1917,7 @@ function WorkView() {
             className="h-11 min-w-56 flex-1 border border-border bg-background px-3 text-sm"
             disabled={!!active}
           />
-          <button
+          <DeckButton
             onClick={() => void toggleTimer()}
             disabled={busy || (!active && !timerProject)}
             className={cn(
@@ -1963,7 +1928,7 @@ function WorkView() {
             )}
           >
             {active ? "Stop timer" : "Start timer"}
-          </button>
+          </DeckButton>
         </div>
       </div>
       <div className="border border-border bg-card p-5">
@@ -2123,20 +2088,20 @@ function ReviewView() {
                   </ol>
                 ) : null}
                 <div className="mt-5 flex flex-wrap gap-2">
-                  <button
+                  <DeckButton
                     disabled={busy === task.id}
                     onClick={() => void decide(task, false)}
                     className={cn(pill, "border border-border bg-background")}
                   >
                     Reject
-                  </button>
-                  <button
+                  </DeckButton>
+                  <DeckButton
                     disabled={busy === task.id}
                     onClick={() => void decide(task, true)}
                     className={cn(pill, "bg-primary text-primary-foreground")}
                   >
                     {busy === task.id ? "Working…" : "Approve action"}
-                  </button>
+                  </DeckButton>
                 </div>
               </article>
             );
@@ -2320,21 +2285,21 @@ function Constellation({
                 className="min-h-0 flex-1 rounded-2xl bg-card p-3"
               />
               <div className="grid grid-cols-3 gap-2">
-                <button
+                <DeckButton
                   onClick={() => d({ type: "toggle", id: g.id, at: Date.now() })}
                   disabled={g.status === "IDLE"}
                   className={cn(pill, "h-12 bg-card-2 px-2")}
                 >
                   {g.status === "PAUSED" ? "Resume" : "Pause"}
-                </button>
-                <button
+                </DeckButton>
+                <DeckButton
                   onClick={() => stop(g.id)}
                   disabled={g.status === "IDLE"}
                   className={cn(pill, "h-12 bg-card-2 px-2 text-destructive")}
                 >
                   ■ Stop
-                </button>
-                <button
+                </DeckButton>
+                <DeckButton
                   onClick={() => ask(g.id)}
                   className={cn(
                     pill,
@@ -2343,7 +2308,7 @@ function Constellation({
                   )}
                 >
                   Send input
-                </button>
+                </DeckButton>
               </div>
             </>
           )}
@@ -2384,7 +2349,7 @@ function DispatchDialog({
         </DialogHeader>
         <div className="grid grid-cols-3 gap-2">
           {agents.map((g) => (
-            <button
+            <DeckButton
               key={g.id}
               onClick={() => setId(g.id)}
               className={cn(
@@ -2397,7 +2362,7 @@ function DispatchDialog({
               </span>
               <span className="text-sm font-semibold">{g.name}</span>
               <span className="font-mono text-[10px] opacity-70">{g.state}</span>
-            </button>
+            </DeckButton>
           ))}
         </div>
         <textarea
@@ -2412,7 +2377,7 @@ function DispatchDialog({
             This agent is busy — dispatching will replace its current task.
           </p>
         )}
-        <button
+        <DeckButton
           disabled={!task.trim()}
           onClick={() => {
             go(id, task.trim());
@@ -2421,7 +2386,7 @@ function DispatchDialog({
           className={cn(pill, "h-12 bg-primary text-primary-foreground")}
         >
           Dispatch
-        </button>
+        </DeckButton>
       </DialogContent>
     </Dialog>
   );
@@ -2450,15 +2415,15 @@ function InputDialog({
         </DialogHeader>
         {agent?.prompt?.includes("yes / no") && (
           <div className="grid grid-cols-2 gap-2">
-            <button
+            <DeckButton
               onClick={() => send(agent.id, "yes")}
               className={cn(pill, "h-12 bg-primary text-primary-foreground")}
             >
               Yes
-            </button>
-            <button onClick={() => send(agent.id, "no")} className={cn(pill, "h-12 bg-card-2")}>
+            </DeckButton>
+            <DeckButton onClick={() => send(agent.id, "no")} className={cn(pill, "h-12 bg-card-2")}>
               No
-            </button>
+            </DeckButton>
           </div>
         )}
         <form
@@ -2475,12 +2440,12 @@ function InputDialog({
             placeholder="Type a reply…"
             className="h-12 flex-1 rounded-full border border-border bg-background px-4 font-mono text-sm outline-none focus:border-primary"
           />
-          <button
+          <DeckButton
             disabled={!text.trim()}
             className={cn(pill, "h-12 bg-foreground text-background")}
           >
             Send
-          </button>
+          </DeckButton>
         </form>
       </DialogContent>
     </Dialog>
@@ -2595,7 +2560,7 @@ function ContainerDialog({
             </div>
             <div className="flex gap-1 rounded-full bg-background p-1">
               {(["Logs", "Restarts"] as const).map((v) => (
-                <button
+                <DeckButton
                   key={v}
                   onClick={() => setView(v)}
                   className={cn(
@@ -2607,12 +2572,12 @@ function ContainerDialog({
                 >
                   {v}
                   {v === "Restarts" ? ` · ${c.restartLog.length}` : ""}
-                </button>
+                </DeckButton>
               ))}
             </div>
             {view === "Logs" ? <ContainerLog lines={c.logs} /> : <RestartHistory c={c} />}
             <div className="grid grid-cols-2 gap-2">
-              <button
+              <DeckButton
                 disabled={c.state !== "running" || c.health === "starting"}
                 onClick={() => {
                   if (!armed) return setArmed(true);
@@ -2633,14 +2598,14 @@ function ContainerDialog({
                   : armed
                     ? "Tap again to restart"
                     : "Restart"}
-              </button>
-              <button
+              </DeckButton>
+              <DeckButton
                 disabled={c.state === "restarting"}
                 onClick={() => d({ type: "containerToggle", id: c.id })}
                 className={cn(pill, "h-12 bg-card-2")}
               >
                 {c.state === "stopped" ? "Start" : "Stop"}
-              </button>
+              </DeckButton>
             </div>
           </>
         )}

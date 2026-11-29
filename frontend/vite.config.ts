@@ -17,8 +17,8 @@ export default defineConfig({
     envPrefix: ["VITE_", "SUPABASE_PUBLISHABLE_KEY"],
     server: {
       // Advertise a LAN URL by default. Override with 127.0.0.1 for local-only mode.
-      host: process.env.VITE_COMMAND_CENTRE_FRONTEND_HOST ?? "0.0.0.0",
-      port: Number(process.env.VITE_COMMAND_CENTRE_FRONTEND_PORT ?? 3001),
+      host: process.env["VITE_COMMAND_CENTRE_FRONTEND_HOST"] ?? "0.0.0.0",
+      port: Number(process.env["VITE_COMMAND_CENTRE_FRONTEND_PORT"] ?? 3001),
       strictPort: true,
     },
   },

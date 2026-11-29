@@ -1,45 +1,22 @@
-﻿# Hivedeck / hivedeck.ai Command Centre
+- Chat presentation lives under frontend/src/components/chat; preserve the local task API, approval flow, and Cloud history when changing its appearance.
+- ChatOverview owns the conversation heading and summary strip, keeping chat-only styling separate from the other deck sections.
+- Chat task responses/snapshots may supply conversation_title; display and save that backend title rather than generating a topic from the user's prompt. ChatOverview compacts for submitted tasks or restored message history.
+- Chat messages and the composer use installed AI Elements primitives; agent traces retain the existing vendored workflow renderer to preserve local task event semantics.
+- The repository root is a Bun workspace that delegates app commands to frontend; the preview starts on port 8080 while standalone frontend development keeps its existing port.
+- Keep root build/build:dev commands delegated to frontend, then copy its complete dist output to root dist with scripts/stage-dist.ts; root tsconfig.json extends frontend/tsconfig.json so hosting checks and deploys from the workspace root.
+- Chat history has one writer (the authenticated browser); local Python tasks validate bearer identity and thread ownership, then read canonical thread messages and account memory under user RLS. Never use shared SQLite/Cognee memory for account chat context.
+- Account memory uses the migration-generated root Database type with a non-persisting client carrying the existing session; queues are FIFO and in-memory per selected chat, paused on request failures, with no automatic replay of ambiguous requests.
+- DashboardFrame owns top search and the scrollable all-section tab bar; SECTION_META is the shared icon/label registry to keep navigation consistent.
+- Topology icons classify existing records by kind only; never synthesize machine, server, or MCP presence from simulator counts.
+- ThemeProvider owns the document theme and device-local preference; semantic CSS tokens and notifications follow it so mode stays consistent across routes.
 
-This repository is **Hivedeck**. The T3 thread running here is the Hivedeck
-assistant — it answers about this system, not about whatever else is on the machine.
-
-## Where Hivedeck runs
-
-- Backend (FastAPI): `http://127.0.0.1:8001`
-- Dashboard: `http://127.0.0.1:3001`
-- T3 (this server): `http://127.0.0.1:3773`
-- Host: Windows. Desktop control uses Win32 (window list, audio, UI Automation).
-
-## Answer Hivedeck questions from Hivedeck APIs FIRST
-
-Before searching files, the local machine, or the web, call the Hivedeck helper:
-
-```
-py -3 "C:\projects\hivedeck.ai\.run\t3-code-command-centre\tools\hivedeck.py" services
-py -3 "C:\projects\hivedeck.ai\.run\t3-code-command-centre\tools\hivedeck.py" now-playing
-py -3 "C:\projects\hivedeck.ai\.run\t3-code-command-centre\tools\hivedeck.py" processes chrome
-py -3 "C:\projects\hivedeck.ai\.run\t3-code-command-centre\tools\hivedeck.py" music-search "shape of you"
-py -3 "C:\projects\hivedeck.ai\.run\t3-code-command-centre\tools\hivedeck.py" work-tasks
-py -3 "C:\projects\hivedeck.ai\.run\t3-code-command-centre\tools\hivedeck.py" audit
-py -3 "C:\projects\hivedeck.ai\.run\t3-code-command-centre\tools\hivedeck.py" changes
-```
-
-- **"what is playing?" / "what song?"** -> `now-playing`. Report the title, status,
-  position and speakers. Never answer from the local machine's media/SMTC.
-- **"what processes are running?"** -> `processes`.
-- **"what services/features are here?"** -> `services`.
-- **"what tasks/changes/sign-ins?"** -> `work-tasks`, `changes`, `audit`.
-
-The Music tab controls the same player via `GET/POST /api/music`; the "Windows action"
-box in the deck routes through `/api/orchestrate` with these same tools.
-
-## Changing Hivedeck
-
-Use the documented POST endpoints (e.g. `POST /api/music`, `/api/work/tasks/action`).
-Ask before destructive actions. This thread has full shell access: shell commands and
-browser control are available when the user asks for them.
-
-## Scope
-
-These instructions are for the Hivedeck project only. The user's separate desktop T3
-work in other folders (e.g. Downloads) is not governed by this file.
+- LED color selection is local draft state until explicit Apply; polling never overwrites a draft, and selected colors serialize as six-digit RGB hex.
+- AgentBuilder submits a versioned disabled-agent specification to the configured local build endpoint; acceptance is a receipt, not inferred completion, and unavailable endpoints are explicit errors.
+- Machine icon overrides are presentation-only device-local preferences keyed by machine ID, never mutations of machine kind or capabilities.
+- WorkspaceProvider owns session-local multi-view membership, focus and layout; Deck renders keyed live panes under one DashboardFrame so pane changes never create duplicate navigation.
+- Agent requests carry validated workspace metadata alongside canonical owned history; open tabs never grant permissions or substitute for live tool readings. Embedded T3 receives metadata only after an exact-origin/window capability handshake.
+- DeckButton adapts existing section actions to shared icon-led touch controls without changing handlers; AgentStatus animates only actual backend agent states and respects reduced motion.
+- Inbox separates existing local-review records from authenticated provider-neutral mail accounts; mail adapters normalize plain-text messages and acknowledge actions/sends without exposing provider credentials or inventing connection success.
+- Demo agent previews are frontend-only, labeled separately and excluded from real registration, telemetry counts, topology and agent build requests.
+- AgentDetails reads owner-scoped tasks and ordered event replay, then uses one-use stream tickets with a sequence cursor; log buffers are session-local and bounded, never canonical chat history or account memory.
+- AgentAvatarProvider owns device-local agent icon/photo overrides keyed by agent ID; raster photos are validated and resized locally, never changes to agent capability or identity.

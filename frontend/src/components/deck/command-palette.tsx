@@ -1,5 +1,7 @@
 import { useEffect, useState } from "react";
-import { Command as CommandIcon, CornerDownLeft, Plus, Square } from "lucide-react";
+import { Command as CommandIcon, Plus, Square } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { SECTION_META } from "@/components/deck/navigation-data";
 import {
   CommandDialog,
   CommandEmpty,
@@ -42,8 +44,8 @@ export function CommandPalette({
 }: {
   tab: Tab;
   setTab: (tab: Tab) => void;
-  onDispatch: () => void;
-  onStopAll: () => void;
+  onDispatch?: () => void;
+  onStopAll?: () => void;
 }) {
   const [open, setOpen] = useState(false);
   const shortcut =
@@ -67,48 +69,51 @@ export function CommandPalette({
 
   return (
     <>
-      <button
+      <Button
+        variant="outline"
         type="button"
         onClick={() => setOpen(true)}
-        className="flex h-11 items-center gap-2 rounded-full border border-border bg-card px-4 font-mono text-[11px] uppercase tracking-wider text-muted-foreground active:scale-95"
+        className="h-11 shrink-0 gap-2 rounded-md bg-background px-3 font-mono text-[11px] text-muted-foreground"
         aria-label="Open the command palette"
       >
         <CommandIcon className="h-4 w-4" />
         <span className="hidden sm:inline">Jump to</span>
-        <kbd className="hidden border border-border px-1.5 py-0.5 text-[10px] sm:inline">
+        <kbd className="hidden border border-border px-1.5 py-0.5 text-[10px] xl:inline">
           {shortcut}
         </kbd>
-      </button>
+      </Button>
 
       <CommandDialog open={open} onOpenChange={setOpen}>
         <CommandInput placeholder="Jump to a tab, dispatch a task or stop everything…" />
         <CommandList>
           <CommandEmpty>Nothing matches that.</CommandEmpty>
-          <CommandGroup heading="Actions">
+          {(onDispatch || onStopAll) && <CommandGroup heading="Actions">
+            {onDispatch &&
             <CommandItem value="dispatch new task agent" onSelect={() => run(onDispatch)}>
               <Plus className="h-4 w-4" />
               <span>Dispatch a task</span>
-            </CommandItem>
+            </CommandItem>}
+            {onStopAll &&
             <CommandItem value="stop all running tasks cancel" onSelect={() => run(onStopAll)}>
               <Square className="h-4 w-4" />
               <span>Stop all running tasks</span>
-            </CommandItem>
-          </CommandGroup>
+            </CommandItem>}
+          </CommandGroup>}
           <CommandGroup heading="Tabs">
-            {TABS.map((item) => (
+            {TABS.map((item) => { const Icon = SECTION_META[item].icon; return (
               <CommandItem
                 key={item}
                 value={`${item} ${HINTS[item]}`}
                 onSelect={() => run(() => setTab(item))}
               >
-                <CornerDownLeft className="h-4 w-4" />
-                <span>{item}</span>
+                <Icon className="h-4 w-4" />
+                <span>{SECTION_META[item].label}</span>
                 <span className="ml-2 truncate text-xs text-muted-foreground">{HINTS[item]}</span>
                 {item === tab && (
                   <CommandShortcut className="text-primary">current</CommandShortcut>
                 )}
               </CommandItem>
-            ))}
+            ); })}
           </CommandGroup>
         </CommandList>
       </CommandDialog>
