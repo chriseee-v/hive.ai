@@ -5,7 +5,7 @@ Tailscale Funnel terminates TLS publicly and forwards to this process on
 127.0.0.1:3443. This proxy requires a password, then forwards:
   /      -> 127.0.0.1:3002  (deck frontend)
   /api   -> 127.0.0.1:8787/api (hub gateway)
-  /ws    -> 127.0.0.1:8787/ws (agent/hub websockets)
+  /ws    -> raw TCP tunnel to 127.0.0.1:8787 (WebSocket upgrades work)
 """
 from __future__ import annotations
 
@@ -13,14 +13,17 @@ import base64
 import hmac
 import os
 import secrets
+import socket
+import threading
 import urllib.request
 import urllib.error
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import urljoin
 
 PORT = int(os.getenv("PUBLIC_DECK_PORT", "3443"))
 DECK = os.getenv("PUBLIC_DECK_BACKEND", "http://127.0.0.1:3002").rstrip("/")
 HUB = os.getenv("PUBLIC_HUB_BACKEND", "http://127.0.0.1:8787").rstrip("/")
+HUB_HOST = "127.0.0.1"
+HUB_PORT = 8787
 USER = os.getenv("PUBLIC_DECK_USER", "hivedeck")
 PASSWORD_FILE = os.getenv("PUBLIC_DECK_PASSWORD_FILE", "/home/ubuntu/hivedeck-public-password")
 
@@ -44,11 +47,53 @@ def authorized(handler: BaseHTTPRequestHandler) -> bool:
     return hmac.compare_digest(user, USER) and hmac.compare_digest(pwd, password())
 
 
+def tunnel(client: socket.socket, request_head: bytes) -> None:
+    """Raw bidirectional tunnel for WebSocket upgrades."""
+    try:
+        upstream = socket.create_connection((HUB_HOST, HUB_PORT), timeout=10)
+    except OSError:
+        client.close()
+        return
+    upstream.sendall(request_head)
+
+    def pump(src: socket.socket, dst: socket.socket):
+        try:
+            while True:
+                data = src.recv(65536)
+                if not data:
+                    break
+                dst.sendall(data)
+        except OSError:
+            pass
+        finally:
+            try:
+                dst.shutdown(socket.SHUT_WR)
+            except OSError:
+                pass
+
+    t = threading.Thread(target=pump, args=(upstream, client), daemon=True)
+    t.start()
+    pump(client, upstream)
+    try:
+        upstream.close()
+    except OSError:
+        pass
+
+
 class Proxy(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
     def log_message(self, fmt, *args):
         pass
+
+    def _reject(self):
+        body = b"Hivedeck - authentication required"
+        self.send_response(401)
+        self.send_header("WWW-Authenticate", 'Basic realm="Hivedeck"')
+        self.send_header("Content-Type", "text/plain; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
 
     def _target(self):
         path = self.path
@@ -56,25 +101,32 @@ class Proxy(BaseHTTPRequestHandler):
             return HUB + path
         if path == "/api":
             return HUB + "/api"
-        if path.startswith("/ws"):
-            return HUB + path
         return DECK + path
 
     def _forward(self):
         if not authorized(self):
-            body = b"Hivedeck - authentication required"
-            self.send_response(401)
-            self.send_header("WWW-Authenticate", 'Basic realm="Hivedeck"')
-            self.send_header("Content-Type", "text/plain; charset=utf-8")
-            self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
+            self._reject()
             return
+
+        # WebSocket upgrade: pass the raw request through to the hub.
+        if self.path.startswith("/ws"):
+            upgrade = (self.headers.get("Upgrade") or "").lower()
+            if upgrade == "websocket":
+                head = f"{self.command} {self.path} HTTP/1.1\r\n".encode()
+                for key, value in self.headers.items():
+                    if key.lower() == "authorization":
+                        continue  # auth already checked; don't leak it upstream
+                    head += f"{key}: {value}\r\n".encode()
+                head += b"\r\n"
+                self.connection.setblocking(True)
+                tunnel(self.connection, head)
+                self.close_connection = True
+                return
 
         length = int(self.headers.get("Content-Length") or 0)
         data = self.rfile.read(length) if length else None
         headers = {}
-        for key in ("Content-Type", "Accept", "Authorization", "Cookie"):
+        for key in ("Content-Type", "Accept", "Cookie"):
             value = self.headers.get(key)
             if value:
                 headers[key] = value

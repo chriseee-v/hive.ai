@@ -220,6 +220,15 @@ export function ConsoleShell({
     },
     Chat: { kicker: "LOCAL AGENTS", title: "Command Centre", stats: [] },
     Lights: { kicker: "LIGHTS", title: "Bojia LED", stats: [] },
+    Repos: {
+      kicker: "SOURCE REPOSITORIES",
+      title: "Repos",
+      stats: [
+        { label: "Analyzer", value: "T3 Code" },
+        { label: "Access", value: "Public + token" },
+        { label: "Read", value: "Full source" },
+      ],
+    },
   };
   const m = meta[tab];
   const content = (
