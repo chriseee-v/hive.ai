@@ -200,11 +200,10 @@ class Proxy(BaseHTTPRequestHandler):
             return {}
 
     def _login(self, error="", email="", next_path="/"):
-        body = LOGIN_PAGE.format(
-            email=html.escape(email),
-            next=html.escape(safe_next(next_path)),
-            error=f'<div class="err">{html.escape(error)}</div>' if error else "",
-        )
+        body = (LOGIN_PAGE
+                .replace("{email}", html.escape(email))
+                .replace("{next}", html.escape(safe_next(next_path)))
+                .replace("{error}", f'<div class="err">{html.escape(error)}</div>' if error else ""))
         self._send(200, body, "text/html; charset=utf-8", {"Cache-Control": "no-store"})
 
     def _forward(self):
