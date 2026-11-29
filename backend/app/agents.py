@@ -1,6 +1,7 @@
 import asyncio
 import json
 import os
+from pathlib import Path
 import shutil
 import subprocess
 import urllib.error
@@ -246,3 +247,56 @@ class HybridWorker:
         async for chunk in self.cloud.run(cloud_prompt):
             yield f"Cloud execution:\n{chunk}"
 
+
+
+class OpenCodeWorker:
+    """Runs a task as a real T3 Code / OpenCode agent on this host.
+
+    The agent is given a dedicated workspace and streams the final reply back
+    into the Hivedeck task log.
+    """
+
+    def __init__(self):
+        self.enabled = os.getenv("COMMAND_CENTRE_OPENCODE_ENABLED", "true").lower() == "true"
+        self.binary = os.getenv("COMMAND_CENTRE_T3_BIN", "/home/ubuntu/.local/bin/t3").strip()
+        self.workspace = os.getenv("COMMAND_CENTRE_OPENCODE_WORKSPACE", "/home/ubuntu/hivedeck-agent-workspace").strip()
+        self.model = os.getenv("COMMAND_CENTRE_OPENCODE_MODEL", "opencode/iceman-free").strip()
+        self.timeout = int(os.getenv("COMMAND_CENTRE_OPENCODE_TIMEOUT", "600"))
+
+    async def run(self, prompt: str):
+        if not self.enabled:
+            raise WorkerError("OpenCode worker is disabled")
+        import asyncio
+        import json
+        import subprocess
+
+        try:
+            Path(self.workspace).mkdir(parents=True, exist_ok=True)
+            await asyncio.to_thread(
+                subprocess.run,
+                [self.binary, "project", "add", self.workspace, "--title", "Hivedeck agents"],
+                capture_output=True, text=True, timeout=30,
+            )
+        except Exception:
+            pass
+
+        try:
+            result = await asyncio.to_thread(
+                subprocess.run,
+                [self.binary, "thread", "start", self.workspace, prompt,
+                 "--wait", "--json", "--provider", "opencode", "--model", self.model],
+                capture_output=True, text=True, timeout=self.timeout,
+            )
+        except Exception as exc:
+            raise WorkerError(f"OpenCode task failed: {exc}") from exc
+
+        if result.returncode != 0:
+            raise WorkerError((result.stderr or result.stdout or "OpenCode task failed").strip()[:500])
+        text = (result.stdout or "").strip()
+        try:
+            data = json.loads(text)
+            reply = data.get("reply") or ""
+        except ValueError:
+            reply = text
+        if reply:
+            yield str(reply)[:12000]

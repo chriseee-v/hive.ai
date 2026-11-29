@@ -61,7 +61,7 @@ from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect, Body
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 
-from .agents import CodexWorker, DemoWorker, HandySTT, HybridWorker, LangSearchWorker, OllamaWorker, ProxyWorker, WorkerError, handy_stt
+from .agents import CodexWorker, DemoWorker, HandySTT, HybridWorker, LangSearchWorker, OllamaWorker, OpenCodeWorker, ProxyWorker, WorkerError, handy_stt
 from .models import Agent, AgentState, ApprovalDecision, Event, Task, TaskCreate
 from .orchestrator import LocalOrchestrator, OllamaClient, is_docker_request, is_web_request, is_windows_request
 from .local_tools import ToolProposal, catalog as local_tool_catalog, execute as execute_local_tool, requires_approval, requires_major_deletion_approval
@@ -111,6 +111,11 @@ agents = {
 }
 # These legacy adapters remain as private compatibility paths for already
 # running desktop tasks, but T3 is the public coding-agent control plane.
+DECK_TABS = [
+    "Swarm", "Hardware", "Containers", "Logs", "Map", "Work", "Hours", "Money",
+    "Devices", "PlayStation", "Inbox", "Servers", "Audit", "Changes", "Review",
+    "Blueprints", "Music", "Chat", "Lights", "Repos", "Connect", "Automations", "Compute",
+]
 PUBLIC_AGENT_IDS = {"ollama", "proxy", "langsearch"}
 tasks: dict[str, Task] = {}
 swarm_paused = False
@@ -291,7 +296,7 @@ async def execute(task_id: str) -> None:
     agent.state = AgentState.running
     task.status = "running"
     await publish(Event(type="task.started", task_id=task_id, payload={"agent_id": agent.id, "agent": agent.name, "text": f"{agent.name} started.", "snapshot": snapshot(task)}))
-    workers = {"demo": DemoWorker(), "codex": CodexWorker(), "ollama": OllamaWorker(), "proxy": ProxyWorker(), "hybrid": HybridWorker(), "langsearch": LangSearchWorker()}
+    workers = {"demo": DemoWorker(), "codex": CodexWorker(), "ollama": OllamaWorker(), "proxy": ProxyWorker(), "hybrid": HybridWorker(), "langsearch": LangSearchWorker(), "opencode": OpenCodeWorker()}
     try:
         execution_prompt = task.prompt
         if agent.kind == "ollama" and task.context.strip():
@@ -577,7 +582,24 @@ async def cancel_task(task_id: str):
 async def list_agents():
     # The deterministic demo worker is retained only for legacy API tests; it
     # is not a real agent and must never appear in the live dashboard.
-    return [agent for agent_id, agent in agents.items() if agent_id in PUBLIC_AGENT_IDS or agent_id.startswith("built-")]
+    rows = [agent for agent_id, agent in agents.items() if agent_id in PUBLIC_AGENT_IDS or agent_id.startswith("built-")]
+    try:
+        ctx = service_catalog.catalog()
+        services = [
+            {"name": item.get("name"), "tab": item.get("tab"), "answers": item.get("answers")}
+            for item in ctx.get("services", [])
+        ]
+    except Exception:
+        services = []
+    for row in rows:
+        spec = _AGENT_SPECS.get(row.id)
+        row.deck_context = {
+            "tabs": list(DECK_TABS),
+            "services": services,
+            "capabilities": (spec or {}).get("tools", []),
+            "machine": (spec or {}).get("machine_id", "local"),
+        }
+    return rows
 
 
 @app.get("/api/t3/status")
@@ -1810,7 +1832,26 @@ async def approve_tool(proposal_id: str, body: ApprovalDecision):
 async def start_agent(agent_id: str):
     if agent_id not in agents:
         raise HTTPException(404, "Unknown agent")
+    spec = _AGENT_SPECS.get(agent_id, {})
     agents[agent_id].state = AgentState.idle
+    if spec.get("built"):
+        agents[agent_id].enabled = True
+        prompt = (
+            f"You are agent {spec.get('name')}. Follow these instructions:\n"
+            f"{spec.get('instructions', '')}\n\n"
+            "Available Hivedeck tools and tabs are in the deck context. "
+            "Use the Hivedeck MCP tools to control machines, music, lights, PS5 and n8n. "
+            "Report progress through task events."
+        )
+        task = Task(
+            id=str(uuid.uuid4()), prompt=prompt, agent_id=agent_id,
+            status="queued", mode="opencode",
+            reason=f"Starting built {spec.get('provider', 'opencode')} agent.", plan=[],
+        )
+        tasks[task.id] = task
+        launch_job(task.id, execute(task.id))
+        await publish(Event(type="agent.started", task_id=task.id,
+                            payload={"agent_id": agent_id, "name": spec.get("name")}))
     return agents[agent_id]
 
 
