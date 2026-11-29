@@ -243,7 +243,8 @@ export function ConsoleShell({
   };
   const m = meta[tab];
   const content = (
-      <div className={cn("@container flex min-w-0 flex-col px-4 py-6 lg:px-7", tab === "Chat" && "min-h-0 flex-1 overflow-hidden")}>
+      <div className={cn("@container flex min-w-0 flex-col px-4 py-6 lg:px-7",
+        (tab === "Chat" || tab === "Automations") && "min-h-0 flex-1 overflow-hidden p-0")}>
         {tab !== "Chat" && tab !== "Inbox" && tab !== "Automations" && (
           <section className="flex flex-wrap items-end justify-between gap-6 border-b border-border pb-6">
             <div className="min-w-0">
@@ -258,7 +259,8 @@ export function ConsoleShell({
             </dl>
           </section>
         )}
-        <main className={cn("flex min-h-0 flex-1 flex-col gap-4", tab === "Chat" ? "overflow-hidden" : "mt-5")}>{children}</main>
+        <main className={cn("flex min-h-0 w-full flex-1 flex-col gap-4",
+          (tab === "Chat" || tab === "Automations") ? "overflow-hidden" : "mt-5")}>{children}</main>
       </div>
   );
   return embedded ? content : <DashboardFrame active={tab} contained={tab === "Chat" || tab === "Automations"} actions={{ onDispatch, onStopAll }}>{content}</DashboardFrame>;
