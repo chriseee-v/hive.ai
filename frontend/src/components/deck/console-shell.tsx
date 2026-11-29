@@ -239,6 +239,7 @@ export function ConsoleShell({
       ],
     },
     Automations: { kicker: "WORKFLOW AUTOMATION", title: "Automations", stats: [] },
+    Compute: { kicker: "FREE COMPUTE", title: "Compute", stats: [] },
   };
   const m = meta[tab];
   const content = (

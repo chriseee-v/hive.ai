@@ -19,6 +19,8 @@ from typing import Any
 import qrcode
 import qrcode.image.svg
 
+from . import cloud_db, store
+
 PUBLIC_URL = os.getenv("COMMAND_CENTRE_PUBLIC_URL", "https://hivedeck.perch-kingsnake.ts.net/").rstrip("/")
 TAILNET_URL = os.getenv("COMMAND_CENTRE_T3_TAILNET", "hivedeck.perch-kingsnake.ts.net").strip()
 PASSWORD_FILE = os.getenv("PUBLIC_DECK_PASSWORD_FILE", "/home/ubuntu/hivedeck-public-password")
@@ -87,6 +89,12 @@ def create_invite(expires_minutes: int = 1440) -> dict[str, Any]:
     if not code:
         raise RuntimeError("Hub did not return a pairing code")
     url = PUBLIC_URL + "/invite?code=" + urllib.parse.quote(code)
+    cloud_db.save_invite({
+        "code": code,
+        "url": url,
+        "expires_at": result.get("expires_at"),
+        "machine_label": "",
+    })
     return {
         "code": code,
         "url": url,

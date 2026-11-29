@@ -95,6 +95,7 @@ from . import workspace as workspace_ctx
 from . import task_logs
 from . import mail_provider
 from . import share
+from . import cloud_db
 from . import service_catalog
 from . import snapclient_control
 from . import lights
@@ -120,6 +121,8 @@ global_event_sequence = 0
 tool_proposals: dict[str, ToolProposal] = {}
 running_jobs: dict[str, asyncio.Task[Any]] = {}
 logger = logging.getLogger(__name__)
+logging.getLogger().addHandler(cloud_db.LogHandler())
+cloud_db.start_shipper()
 task_logs_store = task_logs.TaskLogStore()
 
 
@@ -1025,6 +1028,27 @@ async def api_share_qr(text: str = ""):
     return {"qr": share.qr_data_url(text)}
 
 
+@app.get("/api/invite/{code}")
+async def api_invite_get(code: str):
+    record = await asyncio.to_thread(cloud_db.get_invite, code)
+    if not record:
+        raise HTTPException(404, "Invite not found or already used")
+    expires = record.get("expires_at")
+    if expires:
+        try:
+            from datetime import datetime, timezone
+            until = datetime.fromisoformat(str(expires).replace("Z", "+00:00"))
+            if until.tzinfo is None:
+                until = until.replace(tzinfo=timezone.utc)
+            if until < datetime.now(timezone.utc):
+                raise HTTPException(410, "This invite has expired")
+        except ValueError:
+            pass
+    if record.get("used_at"):
+        raise HTTPException(410, "This invite has already been used")
+    return {"code": code, "expires_at": expires, "machine_label": record.get("machine_label", "")}
+
+
 @app.post("/api/invite/create")
 async def api_invite_create(body: dict[str, Any] = Body(default={})):
     try:
@@ -1033,6 +1057,51 @@ async def api_invite_create(body: dict[str, Any] = Body(default={})):
         raise HTTPException(400, str(exc))
     except urllib.error.URLError as exc:
         raise HTTPException(502, f"Hub unavailable: {exc}")
+
+
+# -- account auth via Supabase --
+
+@app.post("/api/account/signup")
+async def api_account_signup(body: dict[str, Any] = Body(default={})):
+    email = str(body.get("email") or "").strip()
+    password = str(body.get("password") or "")
+    if "@" not in email or len(password) < 6:
+        raise HTTPException(422, "A valid email and a password of at least 6 characters are required")
+    status, data = await asyncio.to_thread(cloud_db.signup, email, password, str(body.get("display_name") or ""))
+    if status >= 400:
+        return JSONResponse(status_code=status, content={"error": data.get("msg") or data.get("message") or "Signup failed"})
+    return data
+
+
+@app.post("/api/account/login")
+async def api_account_login(body: dict[str, Any] = Body(default={})):
+    email = str(body.get("email") or "").strip()
+    password = str(body.get("password") or "")
+    status, data = await asyncio.to_thread(cloud_db.login, email, password)
+    if status >= 400:
+        return JSONResponse(status_code=status, content={"error": data.get("msg") or data.get("message") or "Sign in failed"})
+    return data
+
+
+@app.get("/api/account")
+async def api_account(authorization: str | None = Header(default=None)):
+    token = (authorization or "").removeprefix("Bearer ").strip()
+    if not token:
+        raise HTTPException(401, "Not signed in")
+    status, data = await asyncio.to_thread(cloud_db.user, token)
+    if status != 200:
+        raise HTTPException(401, "Session expired")
+    return data
+
+
+@app.get("/api/logs")
+async def api_logs(limit: int = 100):
+    status, rows = await asyncio.to_thread(
+        cloud_db._request, "GET", "/rest/v1/hivedeck_logs",
+        None, True, {"select": "ts,source,level,message,metadata", "order": "ts.desc", "limit": str(max(1, min(limit, 500)))})
+    if status != 200:
+        return {"logs": [], "error": "Log table is not available yet"}
+    return {"logs": rows}
 
 
 @app.get("/api/system/services")
