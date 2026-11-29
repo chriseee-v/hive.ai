@@ -39,7 +39,8 @@ export type Tab =
   | "Blueprints"
   | "Music"
   | "Chat"
-  | "Lights";
+  | "Lights"
+  | "Repos";
 export const TABS: Tab[] = [
   "Swarm",
   "Hardware",
@@ -60,6 +61,7 @@ export const TABS: Tab[] = [
   "Music",
   "Chat",
   "Lights",
+  "Repos",
 ];
 function hiveReducer(s: State, a: Action) {
   return reducer(s, a);

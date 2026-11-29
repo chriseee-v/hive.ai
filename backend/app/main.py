@@ -89,6 +89,7 @@ from . import network_status
 from . import workspace_items
 from . import windows_audio
 from . import music
+from . import github_repos
 from . import service_catalog
 from . import snapclient_control
 from . import lights
@@ -818,6 +819,46 @@ async def api_music_search(q: str = ""):
     if code != 200:
         raise HTTPException(code, (out or {}).get("error") or "search failed")
     return out
+
+
+# -- GitHub repository analyzer (T3 Code reads the full source on EC2) --
+
+@app.get("/api/repos/token")
+async def api_repos_token():
+    return github_repos.token_status()
+
+
+@app.post("/api/repos/token")
+async def api_repos_token_set(body: dict[str, Any] = Body(default={})):
+    token = str(body.get("token") or "").strip()
+    if not token:
+        raise HTTPException(400, "token is required")
+    github_repos.set_token(token)
+    await publish(Event(type="repos.token", task_id="system", payload={"configured": True}))
+    return github_repos.token_status()
+
+
+@app.post("/api/repos/analyze", status_code=202)
+async def api_repos_analyze(body: dict[str, Any] = Body(default={})):
+    try:
+        record = github_repos.create(str(body.get("url") or ""))
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+    asyncio.create_task(github_repos.run(record["id"]))
+    return record
+
+
+@app.get("/api/repos/jobs")
+async def api_repos_jobs(limit: int = 30):
+    return {"jobs": github_repos.jobs(limit)}
+
+
+@app.get("/api/repos/jobs/{job_id}")
+async def api_repos_job(job_id: str):
+    record = github_repos.job(job_id)
+    if not record:
+        raise HTTPException(404, "Job not found")
+    return record
 
 
 @app.get("/api/system/services")
