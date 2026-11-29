@@ -87,20 +87,32 @@ function InvitePage() {
     setBusy(true);
     setError("");
     try {
-      const path = mode === "signup" ? "/api/account/signup" : "/api/account/login";
-      const data = await call<{ access_token?: string }>(path, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ email, password, display_name: name }),
-      });
-      if (data.access_token) {
-        localStorage.setItem(TOKEN_KEY, data.access_token);
-        setAuthed(true);
-      } else if (mode === "signup") {
-        setError("Account created. Sign in to continue.");
-        setMode("signin");
+      if (mode === "signup") {
+        const { data, error: authError } = await supabase.auth.signUp({
+          email,
+          password,
+          options: {
+            data: { display_name: name || email.split("@")[0] },
+            emailRedirectTo: window.location.origin + window.location.pathname + window.location.search,
+          },
+        });
+        if (authError) throw authError;
+        if (data.session?.access_token) {
+          localStorage.setItem(TOKEN_KEY, data.session.access_token);
+          setAuthed(true);
+        } else {
+          setError("Account created. Check your email to confirm, then sign in below.");
+          setMode("signin");
+        }
       } else {
-        setError("No session returned. Try again.");
+        const { data, error: authError } = await supabase.auth.signInWithPassword({ email, password });
+        if (authError) throw authError;
+        if (data.session?.access_token) {
+          localStorage.setItem(TOKEN_KEY, data.session.access_token);
+          setAuthed(true);
+        } else {
+          setError("Sign in did not return a session. Try again.");
+        }
       }
     } catch (e) {
       setError(e instanceof Error ? e.message : "Could not continue");
@@ -129,13 +141,6 @@ function InvitePage() {
 
         {!authed && (
           <form onSubmit={submit} className="mt-5 space-y-3">
-            <button type="button" onClick={() => void google()}
-              className="w-full border border-border bg-card px-4 py-3 text-sm transition hover:border-primary hover:shadow-[0_0_24px_rgba(255,159,28,.15)]">
-              Continue with Google
-            </button>
-            <div className="flex items-center gap-3 text-[10px] text-muted-foreground">
-              <span className="h-px flex-1 bg-border"></span>or with email<span className="h-px flex-1 bg-border"></span>
-            </div>
             <div className="flex gap-2">
               {(["signup", "signin"] as const).map((m) => (
                 <button key={m} type="button" onClick={() => { setMode(m); setError(""); }}
