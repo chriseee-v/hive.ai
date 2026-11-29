@@ -24,7 +24,7 @@ DECK = os.getenv("PUBLIC_DECK_BACKEND", "http://127.0.0.1:3002").rstrip("/")
 HUB = os.getenv("PUBLIC_HUB_BACKEND", "http://127.0.0.1:8787").rstrip("/")
 HUB_HOST = "127.0.0.1"
 HUB_PORT = 8787
-USER = os.getenv("PUBLIC_DECK_USER", "hivedeck")
+USER = os.getenv("PUBLIC_DECK_USER", "chris.hive")
 PASSWORD_FILE = os.getenv("PUBLIC_DECK_PASSWORD_FILE", "/home/ubuntu/hivedeck-public-password")
 
 
