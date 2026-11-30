@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button";
 import { TABS, type Tab } from "@/components/deck/hive-provider";
 import { BrandIcon, SECTION_META, TodayIcon } from "@/components/deck/navigation-data";
 import { cn } from "@/lib/utils";
+import { UserMenu } from "@/components/deck/user-menu";
 
 export function DashboardFrame({ active, children, contained = false, actions }: {
   active: Tab | "Today"; children: ReactNode; contained?: boolean;
@@ -48,6 +49,7 @@ export function DashboardFrame({ active, children, contained = false, actions }:
           <Button variant={active === "Chat" ? "default" : "outline"} className="h-11 shrink-0 px-3" title="Open Command Centre" aria-label="Open Command Centre" onClick={() => go("Chat", active !== "Today" && active !== "Chat")}><MessageSquare /><span className="hidden xl:inline">Command Centre</span></Button>
           <Button variant={workspace.state.enabled ? "default" : "outline"} size="icon" className="h-11 w-11 shrink-0" title={workspace.state.enabled ? "Exit multi-view" : "Open multi-view"} aria-label={workspace.state.enabled ? "Exit multi-view" : "Open multi-view"} aria-pressed={workspace.state.enabled} onClick={() => { workspace.dispatch({ type: "toggle", current }); if (active === "Today") void navigate({ to: "/", search: { tab: current } }); }}><PanelsTopLeft /></Button>
           <Button variant="outline" size="icon" className="h-11 w-11 shrink-0 rounded-md" title={theme === "dark" ? "Switch to light mode" : "Switch to dark mode"} aria-label={theme === "dark" ? "Switch to light mode" : "Switch to dark mode"} onClick={toggleTheme}>{theme === "dark" ? <Sun /> : <Moon />}</Button>
+          <UserMenu />
           <span className="ml-auto hidden shrink-0 font-mono text-[11px] text-muted-foreground sm:block">{now?.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) ?? "--:--"}</span>
         </div>
         <nav ref={tabs} aria-label="Top tabs"

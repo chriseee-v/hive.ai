@@ -333,6 +333,12 @@ class Proxy(BaseHTTPRequestHandler):
         if path == "/login":
             err = query.get("error", [""])[0]
             return self._login(error="Google sign-in failed." if err else "", next_path=query.get("next", ["/"])[0])
+        if path == "/auth/logout":
+            self._send(302, b"", headers={
+                "Set-Cookie": f"{COOKIE}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax; Secure",
+                "Location": "/auth",
+            })
+            return
         if path == "/logout":
             self._send(302, b"", headers={"Set-Cookie": f"{COOKIE}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax; Secure", "Location": "/login"})
             return
