@@ -84,6 +84,7 @@ from . import audit
 from . import blueprints
 from . import input_control
 from . import remote_pairing
+from . import compute_providers
 from . import sessions
 from . import changes
 from . import network_status
@@ -2686,4 +2687,130 @@ async def task_events(websocket: WebSocket, task_id: str):
         pass
     finally:
         subscribers[task_id].discard(queue)
+
+
+# -- External compute providers (Kaggle / Colab / Fly / Railway) --
+
+def _compute_guard(request: Request, authorization: str | None) -> None:
+    if not _local_or_paired(request, authorization):
+        raise HTTPException(401, "Authenticated access is required")
+
+
+@app.get("/api/compute/status")
+async def api_compute_status(request: Request, authorization: str | None = Header(default=None)):
+    _compute_guard(request, authorization)
+    return await asyncio.to_thread(compute_providers.status)
+
+
+@app.post("/api/compute/{provider}/config")
+async def api_compute_config(provider: str, request: Request, body: dict[str, Any] = Body(default={}), authorization: str | None = Header(default=None)):
+    _compute_guard(request, authorization)
+    try:
+        return await asyncio.to_thread(compute_providers.save_provider, provider, body)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+
+
+@app.post("/api/compute/kaggle/test")
+async def api_compute_kaggle_test(request: Request, authorization: str | None = Header(default=None)):
+    _compute_guard(request, authorization)
+    try:
+        return await compute_providers.kaggle_test()
+    except Exception as exc:
+        raise HTTPException(400, str(exc))
+
+
+@app.get("/api/compute/kaggle/kernels")
+async def api_compute_kaggle_kernels(request: Request, page_size: int = 20, authorization: str | None = Header(default=None)):
+    _compute_guard(request, authorization)
+    try:
+        return await compute_providers.kaggle_kernels(page_size)
+    except Exception as exc:
+        raise HTTPException(400, str(exc))
+
+
+@app.get("/api/compute/kaggle/kernel-status/{user}/{slug}")
+async def api_compute_kaggle_kernel_status(user: str, slug: str, request: Request, authorization: str | None = Header(default=None)):
+    _compute_guard(request, authorization)
+    try:
+        return await compute_providers.kaggle_kernel_status(user, slug)
+    except Exception as exc:
+        raise HTTPException(400, str(exc))
+
+
+@app.post("/api/compute/colab/session")
+async def api_compute_colab_session(request: Request, body: dict[str, Any] = Body(default={}), authorization: str | None = Header(default=None)):
+    _compute_guard(request, authorization)
+    label = str(body.get("label") or "Colab")
+    return await asyncio.to_thread(compute_providers.create_colab_session, label)
+
+
+@app.get("/api/compute/colab/{session_id}/jobs")
+async def api_compute_colab_jobs(session_id: str, request: Request, authorization: str | None = Header(default=None)):
+    _compute_guard(request, authorization)
+    try:
+        return await asyncio.to_thread(compute_providers.colab_jobs, session_id)
+    except ValueError as exc:
+        raise HTTPException(404, str(exc))
+
+
+@app.post("/api/compute/colab/{session_id}/enqueue")
+async def api_compute_colab_enqueue(session_id: str, request: Request, body: dict[str, Any] = Body(default={}), authorization: str | None = Header(default=None)):
+    _compute_guard(request, authorization)
+    command = str(body.get("command") or "").strip()
+    if not command:
+        raise HTTPException(400, "command is required")
+    try:
+        return await asyncio.to_thread(compute_providers.colab_enqueue, session_id, command)
+    except ValueError as exc:
+        raise HTTPException(404, str(exc))
+
+
+def _colab_bearer(authorization: str | None) -> str:
+    if authorization and authorization.lower().startswith("bearer "):
+        return authorization[7:].strip()
+    return ""
+
+
+@app.post("/api/compute/colab/{session_id}/heartbeat")
+async def api_compute_colab_heartbeat(session_id: str, authorization: str | None = Header(default=None)):
+    token = _colab_bearer(authorization)
+    try:
+        return await asyncio.to_thread(compute_providers.colab_heartbeat, session_id, token)
+    except ValueError as exc:
+        raise HTTPException(401, str(exc))
+
+
+@app.get("/api/compute/colab/{session_id}/poll")
+async def api_compute_colab_poll(session_id: str, authorization: str | None = Header(default=None)):
+    token = _colab_bearer(authorization)
+    try:
+        return await asyncio.to_thread(compute_providers.colab_poll, session_id, token)
+    except ValueError as exc:
+        raise HTTPException(401, str(exc))
+
+
+@app.post("/api/compute/colab/{session_id}/result")
+async def api_compute_colab_result(session_id: str, body: dict[str, Any] = Body(default={}), authorization: str | None = Header(default=None)):
+    token = _colab_bearer(authorization)
+    try:
+        return await asyncio.to_thread(
+            compute_providers.colab_result,
+            session_id,
+            token,
+            str(body.get("job_id") or ""),
+            bool(body.get("ok")),
+            str(body.get("output") or ""),
+        )
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+
+
+@app.get("/api/compute/{provider}/template")
+async def api_compute_template(provider: str, request: Request, authorization: str | None = Header(default=None)):
+    _compute_guard(request, authorization)
+    try:
+        return await asyncio.to_thread(compute_providers.worker_template, provider)
+    except ValueError as exc:
+        raise HTTPException(404, str(exc))
 

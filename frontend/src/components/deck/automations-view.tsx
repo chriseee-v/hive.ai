@@ -1,19 +1,16 @@
 import { useState } from "react";
 
-// n8n is served from a sibling subdomain so the gate cookie (Domain=hivedeck.online)
-// is a same-site cookie and survives the iframe. Falls back to the signed gate
-// bridge when no n8n origin is configured for the current host.
-const n8nUrl = () => {
-  const configured = import.meta.env["VITE_N8N_URL"] as string | undefined;
-  if (configured) return configured;
-  if (typeof window === "undefined") return "/n8n/bridge";
-  const host = window.location.hostname;
-  if (host.startsWith("deck.")) return `${window.location.protocol}//n8n.${host.slice(5)}/`;
-  return `${window.location.origin}/n8n/bridge`;
-};
+// Go through the deck's own gate first: it is same-origin, so the browser always
+// sends the session cookie (even an older host-only one). The gate exchanges it
+// for a short-lived ticket and redirects to the n8n sibling subdomain, where a
+// Domain=hivedeck.online cookie is set. That keeps the embedded n8n session
+// valid for every asset request, regardless of whether the user re-logged in
+// after the cookie scope changed.
+const bridgeUrl = () =>
+  typeof window === "undefined" ? "/n8n/bridge" : `${window.location.origin}/n8n/bridge`;
 
 export function AutomationsView() {
-  const [url] = useState(n8nUrl);
+  const [url] = useState(bridgeUrl);
   const [ready, setReady] = useState(false);
 
   return (

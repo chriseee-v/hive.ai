@@ -58,9 +58,11 @@ PUBLIC_PATHS = (
 )
 SUPABASE_URL = os.getenv("SUPABASE_URL", "https://rduholsvsyvmwlnsqkrj.supabase.co").rstrip("/")
 SUPABASE_KEY = os.getenv("SUPABASE_PUBLISHABLE_KEY", "sb_publishable_cAxhG-KPAnmTpcfU0VzCkA_9sQv1TH9").strip()
-# The n8n gate lives on a different host, so it cannot read the deck's host-only
-# cookie. A short-lived signed ticket bridges the session between the two gates.
-N8N_GATE_ORIGIN = os.getenv("PUBLIC_N8N_GATE_ORIGIN", "https://hivedeck.perch-kingsnake.ts.net:5680").rstrip("/")
+# The n8n gate lives on a sibling subdomain. Its cookie is scoped to
+# hivedeck.online, but an existing browser session may still be host-only, so a
+# short-lived signed ticket explicitly bridges the session between the two gates.
+N8N_GATE_ORIGIN = os.getenv("PUBLIC_N8N_GATE_ORIGIN", "https://n8n.hivedeck.online").rstrip("/")
+DECK_GATE_ORIGIN = os.getenv("PUBLIC_DECK_GATE_ORIGIN", "https://deck.hivedeck.online").rstrip("/")
 BRIDGE_TTL = 120
 
 LOGIN_PAGE = """<!doctype html>
@@ -441,7 +443,9 @@ class Proxy(BaseHTTPRequestHandler):
                 self.send_header("Content-Length", "0")
                 self.end_headers()
                 return
-            target = N8N_GATE_ORIGIN + "/auth/bridge?token=" + urllib.parse.quote(make_bridge_token(), safe="")
+            nxt = safe_next(query.get("next", ["/"])[0])
+            target = (N8N_GATE_ORIGIN + "/auth/bridge?token=" + urllib.parse.quote(make_bridge_token(), safe="")
+                      + "&next=" + urllib.parse.quote(nxt, safe=""))
             self.send_response(302)
             self.send_header("Location", target)
             self.send_header("Cache-Control", "no-store")
@@ -454,7 +458,21 @@ class Proxy(BaseHTTPRequestHandler):
             self.send_response(303)
             self.send_header("Set-Cookie", make_cookie(self.headers.get("Host", "")))
             self.send_header("Cache-Control", "no-store")
-            self.send_header("Location", "/")
+            self.send_header("Location", safe_next(query.get("next", ["/"])[0]))
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        if (UPSTREAM == "n8n"
+                and path not in ("/auth", "/login", "/healthz", "/auth/logout", "/logout")
+                and query.get("bridge", [""])[0] != "1"
+                and not valid_cookie(self.headers.get("Cookie", ""))):
+            # Self-heal a direct visit to the n8n subdomain: borrow the deck's
+            # session instead of serving the login HTML to asset requests.
+            nxt = self.path + ("&" if "?" in self.path else "?") + "bridge=1"
+            target = DECK_GATE_ORIGIN + "/n8n/bridge?next=" + urllib.parse.quote(nxt, safe="")
+            self.send_response(302)
+            self.send_header("Location", target)
+            self.send_header("Cache-Control", "no-store")
             self.send_header("Content-Length", "0")
             self.end_headers()
             return
