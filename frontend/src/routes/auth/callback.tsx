@@ -1,6 +1,5 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
-import { supabase } from "@/integrations/supabase/client";
 
 export const Route = createFileRoute("/auth/callback")({
   component: AuthCallback,
@@ -15,40 +14,39 @@ function AuthCallback() {
       try {
         const query = new URLSearchParams(window.location.search);
         const hash = new URLSearchParams(window.location.hash.replace(/^#/, ""));
-        let session = null;
 
-        const code = query.get("code");
-        if (code) {
-          const result = await supabase.auth.exchangeCodeForSession(code);
+        let token = hash.get("access_token") || "";
+
+        // PKCE callbacks arrive as ?code=... — exchange it with Supabase.
+        if (!token && query.get("code")) {
+          setStatus("Exchanging sign-in code…");
+          const { supabase } = await import("@/integrations/supabase/client");
+          const result = await supabase.auth.exchangeCodeForSession(query.get("code")!);
           if (result.error) throw result.error;
-          session = result.data.session;
-        } else {
-          const accessToken = hash.get("access_token");
-          const refreshToken = hash.get("refresh_token");
-          if (accessToken && refreshToken) {
-            const result = await supabase.auth.setSession({ access_token: accessToken, refresh_token: refreshToken });
-            if (result.error) throw result.error;
-            session = result.data.session;
-          } else {
-            const result = await supabase.auth.getSession();
-            session = result.data.session;
-          }
+          token = result.data.session?.access_token || "";
         }
 
-        const token = session?.access_token;
-        if (!token) throw new Error("No Supabase session was returned");
+        if (!token) {
+          const reason = query.get("error_description") || query.get("error") || hash.get("error_description");
+          throw new Error(reason || "No access token in the Google callback");
+        }
 
+        setStatus("Creating your Hivedeck session…");
         const response = await fetch("/auth/session", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ access_token: token }),
         });
-        if (!response.ok) throw new Error("Could not create the Hivedeck session");
+        if (!response.ok) {
+          const body = await response.text().catch(() => "");
+          throw new Error(`Session rejected (${response.status}): ${body.slice(0, 120)}`);
+        }
         if (alive) window.location.replace("/");
       } catch (e) {
         if (alive) {
-          setStatus(e instanceof Error ? e.message : "Google sign-in failed");
-          window.setTimeout(() => window.location.replace("/auth"), 2500);
+          const message = e instanceof Error ? e.message : "Google sign-in failed";
+          setStatus(message);
+          window.setTimeout(() => window.location.replace("/auth"), 4000);
         }
       }
     };
@@ -57,9 +55,10 @@ function AuthCallback() {
   }, []);
 
   return (
-    <div className="flex min-h-screen flex-col items-center justify-center gap-3 bg-background p-6 text-center text-foreground">
+    <div className="flex min-h-screen flex-col items-center justify-center gap-4 bg-background p-6 text-center text-foreground">
       <div className="h-8 w-8 animate-spin rounded-full border-2 border-border border-t-primary" />
-      <p className="font-mono text-xs text-muted-foreground">{status}</p>
+      <p className="max-w-lg break-words font-mono text-xs text-muted-foreground">{status}</p>
+      <a href="/auth" className="font-mono text-[10px] text-muted-foreground underline">Back to sign in</a>
     </div>
   );
 }
