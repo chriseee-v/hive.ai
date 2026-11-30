@@ -269,7 +269,7 @@ class Proxy(BaseHTTPRequestHandler):
         redirect_to = origin + "/auth/callback"
         google_url = (SUPABASE_URL + "/auth/v1/authorize?provider=google&redirect_to="
                       + urllib.parse.quote(redirect_to, safe="")
-                      + "&prompt=select_account")
+                      )
         body = (LOGIN_PAGE
                 .replace("{email}", html.escape(email))
                 .replace("{next}", html.escape(safe_next(next_path)))

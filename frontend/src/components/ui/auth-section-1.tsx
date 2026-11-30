@@ -66,7 +66,7 @@ export default function AuthSectionOne({
         provider: "google",
         options: {
           redirectTo: window.location.origin + "/auth/callback",
-          queryParams: { prompt: "select_account" },
+          queryParams: { access_type: "online" },
         },
       });
       if (oauthError) setError(oauthError.message);
