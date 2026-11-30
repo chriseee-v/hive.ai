@@ -2,7 +2,9 @@
 """Alexa+ compatible MCP server for Hivedeck.
 
 - MCP spec 2025-11-25, Streamable HTTP (POST JSON-RPC 2.0, GET for notifications)
-- OAuth 2.1 authorization-code + PKCE (S256), RFC 9728 Protected Resource Metadata
+- OAuth 2.1 two-tier auth: client_credentials (M2M, discovery) and
+  authorization_code + PKCE S256 (user-level tool execution), RFC 9728 PRM
+- Refresh tokens, static client registration, no DCR, no WWW-Authenticate in 401
 - Full Hivedeck tool set, relayed to the local hub API
 """
 from __future__ import annotations
@@ -26,11 +28,17 @@ CLIENT_ID = os.getenv("HIVEDECK_MCP_CLIENT_ID", "alexa-hivedeck-addon")
 USER = os.getenv("HIVEDECK_MCP_USER", "hivedeck")
 PASSWORD_FILE = os.getenv("PUBLIC_DECK_PASSWORD_FILE", "/home/ubuntu/hivedeck-public-password")
 SECRET_FILE = os.getenv("HIVEDECK_MCP_SECRET_FILE", "/home/ubuntu/hivedeck-mcp-secret")
+CLIENT_SECRET_FILE = os.getenv("HIVEDECK_MCP_CLIENT_SECRET_FILE", "/home/ubuntu/hivedeck-mcp-client-secret")
 HUB_API = os.getenv("HIVEDECK_MCP_HUB", "http://127.0.0.1:8787/api").rstrip("/")
 # The gate signs the deck session cookie; reuse its secret so /oauth/authorize
 # can safely auto-approve an existing signed session.
 GATE_SECRET_FILE = os.getenv("PUBLIC_DECK_SECRET_FILE", "/home/ubuntu/hivedeck-public-secret")
 GATE_USER = os.getenv("PUBLIC_DECK_USER", "chris.hive")
+EXTRA_REDIRECTS = [u.strip() for u in os.getenv("HIVEDECK_MCP_REDIRECTS", "").split(",") if u.strip()]
+
+SERVICE_SCOPE = "mcp:service"
+USER_SCOPE = "mcp:tools hivedeck:all"
+ALL_SCOPES = ["mcp:service", "mcp:tools", "hivedeck:read", "hivedeck:control", "hivedeck:all"]
 
 # Auth via the existing Hivedeck gate credentials (env or password file)
 os.environ.setdefault("HIVEDECK_USER", "admin")
@@ -47,24 +55,31 @@ PUBLIC_TOOLS = _tools.PUBLIC_TOOLS
 call_tool = _tools.call_tool
 
 CODES: dict[str, dict] = {}
-SESSIONS: dict[str, dict] = {}
+
+
+def _read_or_create(path: str, size: int) -> bytes:
+    try:
+        value = open(path, "rb").read().strip()
+        if value:
+            return value
+    except OSError:
+        pass
+    value = secrets.token_bytes(size)
+    with open(path, "wb") as fh:
+        fh.write(value)
+    try:
+        os.chmod(path, 0o600)
+    except OSError:
+        pass
+    return value
 
 
 def secret() -> bytes:
-    try:
-        v = open(SECRET_FILE, "rb").read().strip()
-        if v:
-            return v
-    except OSError:
-        pass
-    v = secrets.token_bytes(32)
-    with open(SECRET_FILE, "wb") as fh:
-        fh.write(v)
-    try:
-        os.chmod(SECRET_FILE, 0o600)
-    except OSError:
-        pass
-    return v
+    return _read_or_create(SECRET_FILE, 32)
+
+
+def client_secret() -> str:
+    return _read_or_create(CLIENT_SECRET_FILE, 32).hex()
 
 
 def password() -> str:
@@ -93,6 +108,27 @@ def gate_cookie_valid(header: str) -> bool:
         return False
 
 
+def redirect_allowed(uri: str) -> bool:
+    """Accept Alexa's regional skill-link callbacks, our own gate, and test loops."""
+    if not uri:
+        return False
+    if uri in EXTRA_REDIRECTS:
+        return True
+    try:
+        p = urllib.parse.urlparse(uri)
+        host = (p.hostname or "").lower()
+        if p.scheme == "http" and host in ("127.0.0.1", "localhost"):
+            return True
+        if p.scheme == "https" and host == urllib.parse.urlparse(ISSUER).hostname:
+            return True
+        # https://alexa.amazon.<tld>/api/skill/link/<id> and regional variants
+        if p.scheme == "https" and host.startswith("alexa.amazon.") and p.path.startswith("/api/skill/link/"):
+            return True
+    except Exception:
+        pass
+    return False
+
+
 def sign(payload: str) -> str:
     return payload + "." + hmac.new(secret(), payload.encode(), hashlib.sha256).hexdigest()
 
@@ -108,24 +144,38 @@ def verify(signed: str) -> str | None:
     return None
 
 
-def issue_token(scope: str) -> str:
+def issue_token(scope: str, typ: str = "access") -> str:
+    lifetime = 30 * 86400 if typ == "refresh" else 3600
     payload = base64.urlsafe_b64encode(json.dumps({
         "iss": ISSUER, "aud": RESOURCE, "sub": USER,
-        "scope": scope, "exp": time.time() + 3600, "iat": time.time(),
+        "scope": scope, "typ": typ,
+        "exp": time.time() + lifetime, "iat": time.time(),
         "jti": secrets.token_hex(8),
     }).encode()).decode().rstrip("=")
     return sign(payload)
 
 
-def token_claims(token: str) -> dict | None:
+def token_claims(token: str, typ: str = "access") -> dict | None:
     payload = verify(token)
     if not payload:
         return None
     try:
         data = json.loads(base64.urlsafe_b64decode(payload + "==="))
-        if data.get("aud") != RESOURCE or float(data.get("exp", 0)) < time.time():
+        if (data.get("aud") != RESOURCE or data.get("typ") != typ
+                or float(data.get("exp", 0)) < time.time()):
             return None
         return data
+    except Exception:
+        return None
+
+
+def basic_client(auth_header: str) -> tuple[str, str] | None:
+    if not auth_header.lower().startswith("basic "):
+        return None
+    try:
+        raw = base64.b64decode(auth_header.split(None, 1)[1]).decode()
+        cid, _, csecret = raw.partition(":")
+        return cid, csecret
     except Exception:
         return None
 
@@ -182,17 +232,17 @@ class Handler(BaseHTTPRequestHandler):
                 "authorization_endpoint": ISSUER + "/oauth/authorize",
                 "token_endpoint": ISSUER + "/oauth/token",
                 "response_types_supported": ["code"],
-                "grant_types_supported": ["authorization_code"],
+                "grant_types_supported": ["authorization_code", "client_credentials", "refresh_token"],
                 "code_challenge_methods_supported": ["S256"],
-                "scopes_supported": ["hivedeck:read", "hivedeck:control", "hivedeck:all"],
-                "token_endpoint_auth_methods_supported": ["none"],
+                "scopes_supported": ALL_SCOPES,
+                "token_endpoint_auth_methods_supported": ["none", "client_secret_basic"],
                 "authorization_response_iss_parameter_supported": True,
             })
         if path in ("/.well-known/oauth-protected-resource", "/.well-known/oauth-protected-resource/mcp"):
             return self.send_json(200, {
                 "resource": RESOURCE,
                 "authorization_servers": [ISSUER],
-                "scopes_supported": ["hivedeck:read", "hivedeck:control", "hivedeck:all"],
+                "scopes_supported": ALL_SCOPES,
                 "bearer_methods_supported": ["header"],
             })
         if path == "/oauth/authorize":
@@ -210,11 +260,11 @@ class Handler(BaseHTTPRequestHandler):
         challenge = q.get("code_challenge", [""])[0]
         method = q.get("code_challenge_method", [""])[0]
         resource = q.get("resource", [""])[0]
-        scope = q.get("scope", ["hivedeck:all"])[0]
+        scope = q.get("scope", [USER_SCOPE])[0]
         error = None
         if client_id != CLIENT_ID:
             error = "unauthorized_client"
-        elif not redirect_uri.startswith(ISSUER + "/") and not redirect_uri.startswith("http://127.0.0.1"):
+        elif not redirect_allowed(redirect_uri):
             error = "invalid_request"
         elif not challenge or method != "S256":
             error = "invalid_request"
@@ -243,6 +293,58 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", "0")
         self.end_headers()
 
+    def token_response(self, scope, with_refresh=True):
+        body = {
+            "access_token": issue_token(scope), "token_type": "Bearer",
+            "expires_in": 3600, "scope": scope,
+        }
+        if with_refresh:
+            body["refresh_token"] = issue_token(scope, typ="refresh")
+        return self.send_json(200, body)
+
+    def oauth_token(self, data):
+        grant = data.get("grant_type")
+        cid = str(data.get("client_id") or "")
+
+        if grant == "client_credentials":
+            creds = basic_client(self.headers.get("Authorization") or "")
+            if not creds or creds[0] != CLIENT_ID or not hmac.compare_digest(creds[1], client_secret()):
+                return self.send_json(401, {"error": "invalid_client"})
+            if data.get("resource") and data["resource"] != RESOURCE:
+                return self.send_json(400, {"error": "invalid_target"})
+            requested = str(data.get("scope") or SERVICE_SCOPE).split()
+            if any(s not in ALL_SCOPES for s in requested) or any(s != SERVICE_SCOPE for s in requested):
+                return self.send_json(400, {"error": "invalid_scope"})
+            # Service tokens never carry user-level scopes. No refresh token.
+            return self.token_response(SERVICE_SCOPE, with_refresh=False)
+
+        if grant == "authorization_code":
+            if cid and cid != CLIENT_ID:
+                return self.send_json(401, {"error": "invalid_client"})
+            code = str(data.get("code") or "")
+            verifier = str(data.get("code_verifier") or "")
+            record = CODES.pop(code, None)
+            if not record or record["exp"] < time.time():
+                return self.send_json(400, {"error": "invalid_grant"})
+            if data.get("redirect_uri") and data["redirect_uri"] != record["redirect_uri"]:
+                return self.send_json(400, {"error": "invalid_grant"})
+            if data.get("resource") and data["resource"] != RESOURCE:
+                return self.send_json(400, {"error": "invalid_target"})
+            digest = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip("=")
+            if not hmac.compare_digest(digest, record["challenge"]):
+                return self.send_json(400, {"error": "invalid_grant"})
+            return self.token_response(record["scope"])
+
+        if grant == "refresh_token":
+            if cid and cid != CLIENT_ID:
+                return self.send_json(401, {"error": "invalid_client"})
+            claims = token_claims(str(data.get("refresh_token") or ""), typ="refresh")
+            if not claims:
+                return self.send_json(400, {"error": "invalid_grant"})
+            return self.token_response(claims.get("scope", USER_SCOPE))
+
+        return self.send_json(400, {"error": "unsupported_grant_type"})
+
     def do_POST(self):
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
@@ -251,41 +353,33 @@ class Handler(BaseHTTPRequestHandler):
             redirect_uri = str(data.get("redirect_uri") or "")
             state = str(data.get("state") or "")
             challenge = str(data.get("code_challenge") or "")
-            scope = str(data.get("scope") or "hivedeck:all")
+            method = str(data.get("code_challenge_method") or "S256")
+            scope = str(data.get("scope") or USER_SCOPE)
             resource = str(data.get("resource") or RESOURCE)
+            if (str(data.get("client_id") or "") != CLIENT_ID
+                    or not redirect_allowed(redirect_uri)
+                    or not challenge or method != "S256"
+                    or resource != RESOURCE):
+                return self.send_json(400, {"error": "invalid_request"})
             user = str(data.get("username") or "")
             pwd = str(data.get("password") or "")
             if user != USER or not hmac.compare_digest(pwd, password()):
                 return self.send_html(401, "<h1>Invalid credentials</h1><a href='/oauth/authorize'>Back</a>")
             return self.issue_code(redirect_uri, state, challenge, scope, resource)
         if path == "/oauth/token":
-            data = self.form()
-            if data.get("grant_type") != "authorization_code":
-                return self.send_json(400, {"error": "unsupported_grant_type"})
-            code = str(data.get("code") or "")
-            verifier = str(data.get("code_verifier") or "")
-            record = CODES.pop(code, None)
-            if not record or record["exp"] < time.time():
-                return self.send_json(400, {"error": "invalid_grant"})
-            digest = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip("=")
-            if not hmac.compare_digest(digest, record["challenge"]):
-                return self.send_json(400, {"error": "invalid_grant"})
-            if data.get("resource") and data["resource"] != RESOURCE:
-                return self.send_json(400, {"error": "invalid_target"})
-            token = issue_token(record["scope"])
-            return self.send_json(200, {
-                "access_token": token, "token_type": "Bearer", "expires_in": 3600,
-                "scope": record["scope"], "issued_token_type": "urn:ietf:params:oauth:token-type:access_token",
-            })
+            return self.oauth_token(self.form())
         if path == "/mcp":
-            claims = token_claims((self.headers.get("Authorization") or "").removeprefix("Bearer ").strip())
+            auth = self.headers.get("Authorization") or ""
+            token = auth[7:].strip() if auth.lower().startswith("bearer ") else ""
+            claims = token_claims(token)
             if not claims:
                 # Alexa+ requires 401 WITHOUT WWW-Authenticate header.
-                return self.send_json(401, {"error": "unauthorized"})
-            return self.mcp()
+                return self.send_json(401, {"error": "unauthorized",
+                                            "message": "Access token required to use this tool."})
+            return self.mcp(claims)
         return self.send_json(404, {"error": "not found"})
 
-    def mcp(self):
+    def mcp(self, claims):
         length = int(self.headers.get("Content-Length") or 0)
         raw = self.rfile.read(length) if length else b"{}"
         try:
@@ -303,6 +397,10 @@ class Handler(BaseHTTPRequestHandler):
         elif method == "tools/list":
             result = {"tools": PUBLIC_TOOLS}
         elif method == "tools/call":
+            scopes = set(str(claims.get("scope") or "").split())
+            if not scopes.intersection({"mcp:tools", "hivedeck:all", "hivedeck:control"}):
+                return self.send_json(200, {"jsonrpc": "2.0", "id": mid,
+                    "error": {"code": -32000, "message": "Insufficient scope for tool execution"}})
             result = call_tool(params.get("name"), params.get("arguments") or {})
         elif method == "ping":
             result = {}
@@ -323,6 +421,7 @@ LOGIN_PAGE = """<!doctype html><html><head><title>Connect Hivedeck to Alexa</tit
 <input type="hidden" name="redirect_uri" value="{redirect_uri}">
 <input type="hidden" name="state" value="{state}">
 <input type="hidden" name="code_challenge" value="{challenge}">
+<input type="hidden" name="code_challenge_method" value="S256">
 <input type="hidden" name="scope" value="{scope}">
 <input type="hidden" name="resource" value="{resource}">
 <button style="width:100%;padding:12px;background:#ff9f1c;border:0;color:#000;font-weight:bold">Connect</button>
@@ -331,6 +430,7 @@ LOGIN_PAGE = """<!doctype html><html><head><title>Connect Hivedeck to Alexa</tit
 
 if __name__ == "__main__":
     secret()
+    print(f"Alexa client secret: {client_secret()}", flush=True)
     server = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
     print(f"Hivedeck Alexa MCP server on 127.0.0.1:{PORT} ({RESOURCE})", flush=True)
     server.serve_forever()
