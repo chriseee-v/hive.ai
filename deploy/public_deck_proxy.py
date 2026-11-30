@@ -42,6 +42,7 @@ HUB_HOST = "127.0.0.1"
 HUB_PORT = 8787
 N8N = os.getenv("PUBLIC_N8N_BACKEND", "http://127.0.0.1:5678").rstrip("/")
 MCP_BACKEND = os.getenv("HIVEDECK_MCP_BACKEND", "http://127.0.0.1:3555").rstrip("/")
+SKILL_BACKEND = os.getenv("HIVEDECK_SKILL_BACKEND", "http://127.0.0.1:3556").rstrip("/")
 UPSTREAM = os.getenv("PUBLIC_UPSTREAM", "deck").strip().lower()
 TUNNEL_HOST = "127.0.0.1" if UPSTREAM == "deck" else "127.0.0.1"
 TUNNEL_PORT = 8787 if UPSTREAM == "deck" else 5678
@@ -55,7 +56,7 @@ ALEXA_ASSETS_DIR = os.getenv("ALEXA_ASSETS_DIR", "/home/ubuntu/alexa-assets")
 PUBLIC_PATHS = (
     "/auth", "/demo", "/invite", "/assets/", "/favicon.ico",
     "/manifest.webmanifest", "/sw.js", "/api/account/", "/api/share/info", "/api/invite/",
-    "/mcp", "/oauth/", "/.well-known/",
+    "/mcp", "/oauth/", "/.well-known/", "/alexa",
 )
 SUPABASE_URL = os.getenv("SUPABASE_URL", "https://rduholsvsyvmwlnsqkrj.supabase.co").rstrip("/")
 SUPABASE_KEY = os.getenv("SUPABASE_PUBLISHABLE_KEY", "sb_publishable_cAxhG-KPAnmTpcfU0VzCkA_9sQv1TH9").strip()
@@ -429,12 +430,16 @@ class Proxy(BaseHTTPRequestHandler):
             header_names += ("Origin", "X-Forwarded-Host", "X-Forwarded-Proto", "Forwarded", "Referer")
         if self.path.startswith(("/mcp", "/oauth/", "/.well-known/")):
             header_names += ("Authorization",)
+        if self.path.startswith("/alexa"):
+            header_names += ("SignatureCertChainUrl", "Signature")
         for key in header_names:
             value = self.headers.get(key)
             if value:
                 headers[key] = value
         if UPSTREAM == "n8n":
             url = N8N + self.path
+        elif self.path.startswith("/alexa"):
+            url = SKILL_BACKEND + self.path
         elif self.path.startswith(("/mcp", "/oauth/", "/.well-known/")):
             url = MCP_BACKEND + self.path
         else:
