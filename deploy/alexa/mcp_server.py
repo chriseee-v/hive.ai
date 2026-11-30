@@ -266,7 +266,7 @@ class Handler(BaseHTTPRequestHandler):
             error = "unauthorized_client"
         elif not redirect_allowed(redirect_uri):
             error = "invalid_request"
-        elif not challenge or method != "S256":
+        elif challenge and method != "S256":
             error = "invalid_request"
         elif resource and resource != RESOURCE:
             error = "invalid_target"
@@ -330,9 +330,10 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json(400, {"error": "invalid_grant"})
             if data.get("resource") and data["resource"] != RESOURCE:
                 return self.send_json(400, {"error": "invalid_target"})
-            digest = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip("=")
-            if not hmac.compare_digest(digest, record["challenge"]):
-                return self.send_json(400, {"error": "invalid_grant"})
+            if record["challenge"]:
+                digest = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip("=")
+                if not hmac.compare_digest(digest, record["challenge"]):
+                    return self.send_json(400, {"error": "invalid_grant"})
             return self.token_response(record["scope"])
 
         if grant == "refresh_token":
@@ -358,7 +359,7 @@ class Handler(BaseHTTPRequestHandler):
             resource = str(data.get("resource") or RESOURCE)
             if (str(data.get("client_id") or "") != CLIENT_ID
                     or not redirect_allowed(redirect_uri)
-                    or not challenge or method != "S256"
+                    or (challenge and method != "S256")
                     or resource != RESOURCE):
                 return self.send_json(400, {"error": "invalid_request"})
             user = str(data.get("username") or "")
