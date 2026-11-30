@@ -58,6 +58,10 @@ PUBLIC_PATHS = (
 )
 SUPABASE_URL = os.getenv("SUPABASE_URL", "https://rduholsvsyvmwlnsqkrj.supabase.co").rstrip("/")
 SUPABASE_KEY = os.getenv("SUPABASE_PUBLISHABLE_KEY", "sb_publishable_cAxhG-KPAnmTpcfU0VzCkA_9sQv1TH9").strip()
+# The n8n gate lives on a different host, so it cannot read the deck's host-only
+# cookie. A short-lived signed ticket bridges the session between the two gates.
+N8N_GATE_ORIGIN = os.getenv("PUBLIC_N8N_GATE_ORIGIN", "https://hivedeck.perch-kingsnake.ts.net:5680").rstrip("/")
+BRIDGE_TTL = 120
 
 LOGIN_PAGE = """<!doctype html>
 <html lang="en" class="dark"><head>
@@ -226,6 +230,27 @@ def make_cookie() -> str:
         "exp": time.time() + SESSION_DAYS * 86400,
     }).encode()).decode().rstrip("=")
     return f"{COOKIE}={urllib.parse.quote(sign(payload))}; Path=/; HttpOnly; SameSite=Lax; Secure; Max-Age={SESSION_DAYS * 86400}"
+
+
+def make_bridge_token() -> str:
+    payload = base64.urlsafe_b64encode(json.dumps({
+        "user": USERNAME,
+        "exp": time.time() + BRIDGE_TTL,
+    }).encode()).decode().rstrip("=")
+    return sign(payload)
+
+
+def valid_bridge_token(token: str) -> bool:
+    try:
+        raw = urllib.parse.unquote(token)
+        payload, digest = raw.rsplit(".", 1)
+        expected = hmac.new(secret(), payload.encode(), hashlib.sha256).hexdigest()
+        if not hmac.compare_digest(digest, expected):
+            return False
+        data = json.loads(base64.urlsafe_b64decode(payload + "==="))
+        return data.get("user") == USERNAME and float(data.get("exp", 0)) > time.time()
+    except Exception:
+        return False
 
 
 def safe_next(value: str) -> str:
@@ -401,6 +426,31 @@ class Proxy(BaseHTTPRequestHandler):
 
         if path == "/healthz":
             return self._send(200, '{"ok":true}', "application/json")
+        if path == "/n8n/bridge" and UPSTREAM == "deck":
+            # Deck session -> short-lived ticket -> n8n gate sets its own cookie.
+            if not valid_cookie(self.headers.get("Cookie", "")):
+                self.send_response(302)
+                self.send_header("Location", "/auth?next=" + urllib.parse.quote("/n8n/bridge", safe=""))
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            target = N8N_GATE_ORIGIN + "/auth/bridge?token=" + urllib.parse.quote(make_bridge_token(), safe="")
+            self.send_response(302)
+            self.send_header("Location", target)
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        if path == "/auth/bridge" and UPSTREAM == "n8n":
+            if not valid_bridge_token(query.get("token", [""])[0]):
+                return self._send(401, "Invalid bridge ticket")
+            self.send_response(303)
+            self.send_header("Set-Cookie", make_cookie())
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Location", "/")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
         # Public compliance pages and Alexa+ add-on media (no gate cookie needed).
         if path == "/privacy":
             return self._send(200, PRIVACY_PAGE, "text/html; charset=utf-8", {"Cache-Control": "public, max-age=3600"})

@@ -1,24 +1,14 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 
-const API =
-  typeof window !== "undefined"
-    ? `${window.location.protocol}//${window.location.hostname}:${import.meta.env["VITE_COMMAND_CENTRE_API_PORT"] ?? "8001"}`
-    : "http://127.0.0.1:8001";
-
-type ShareInfo = { n8n_url?: string };
+// The n8n gate lives on a different host and cannot read the deck's host-only
+// session cookie. /n8n/bridge (served by the public deck gate) exchanges that
+// session for a short-lived ticket and lands the browser on the n8n gate.
+const bridgeUrl = () =>
+  typeof window === "undefined" ? "/n8n/bridge" : `${window.location.origin}/n8n/bridge`;
 
 export function AutomationsView() {
-  const [url, setUrl] = useState("https://hivedeck.perch-kingsnake.ts.net:5680/");
+  const [url] = useState(bridgeUrl);
   const [ready, setReady] = useState(false);
-
-  useEffect(() => {
-    let alive = true;
-    fetch(`${API}/api/share/info`)
-      .then((r) => r.json())
-      .then((d: ShareInfo) => { if (alive && d.n8n_url) setUrl(d.n8n_url); })
-      .catch(() => {});
-    return () => { alive = false; };
-  }, []);
 
   return (
     <section className="relative flex min-h-0 flex-1 flex-col overflow-hidden bg-background">
