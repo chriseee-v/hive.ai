@@ -66,7 +66,7 @@ export default function AuthSectionOne({
         provider: "google",
         options: {
           redirectTo: window.location.origin + "/auth/callback",
-          queryParams: { login_hint: "thechris241103@gmail.com" },
+          queryParams: { prompt: "select_account" },
         },
       });
       if (oauthError) setError(oauthError.message);
