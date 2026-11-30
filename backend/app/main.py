@@ -1961,9 +1961,10 @@ async def create_task(body: TaskCreate):
 
 
 @app.get("/api/tasks", response_model=list[Task])
-async def list_tasks():
-    """Return recent real backend tasks for the live activity/logs view."""
-    return sorted(tasks.values(), key=lambda task: task.created_at, reverse=True)[:100]
+async def list_tasks(agent_id: str | None = None):
+    """Return recent real backend tasks, optionally filtered by agent."""
+    rows = [task for task in tasks.values() if agent_id is None or task.agent_id == agent_id]
+    return sorted(rows, key=lambda task: task.created_at, reverse=True)[:100]
 
 
 @app.get("/api/tasks/{task_id}", response_model=Task)
