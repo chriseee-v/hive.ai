@@ -404,8 +404,10 @@ class Proxy(BaseHTTPRequestHandler):
         self._send(200, body, "text/html; charset=utf-8", {"Cache-Control": "no-store"})
 
     def _forward(self):
-        # raw WebSocket upgrade after cookie check
-        if self.path.startswith("/ws") and (self.headers.get("Upgrade") or "").lower() == "websocket":
+        # raw WebSocket upgrade after cookie check. n8n's push socket lives at
+        # /rest/push, so tunnel upgrades on any path when proxying n8n.
+        is_ws_upgrade = (self.headers.get("Upgrade") or "").lower() == "websocket"
+        if is_ws_upgrade and (self.path.startswith("/ws") or UPSTREAM == "n8n"):
             head = f"{self.command} {self.path} HTTP/1.1\r\n".encode()
             for key, value in self.headers.items():
                 if key.lower() in {"authorization", "host"}:
