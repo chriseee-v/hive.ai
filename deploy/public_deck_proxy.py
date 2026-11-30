@@ -475,14 +475,17 @@ class Proxy(BaseHTTPRequestHandler):
         if path == "/login":
             err = query.get("error", [""])[0]
             return self._login(error="Google sign-in failed." if err else "", next_path=query.get("next", ["/"])[0])
-        if path == "/auth/logout":
-            self._send(302, b"", headers={
-                "Set-Cookie": f"{COOKIE}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax; Secure",
-                "Location": "/auth",
-            })
-            return
-        if path == "/logout":
-            self._send(302, b"", headers={"Set-Cookie": f"{COOKIE}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax; Secure", "Location": "/login"})
+        if path in ("/auth/logout", "/logout"):
+            host = self.headers.get("Host", "")
+            domain = cookie_domain(host)
+            clear = f"{COOKIE}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax; Secure"
+            self.send_response(302)
+            self.send_header("Set-Cookie", clear)
+            if domain:
+                self.send_header("Set-Cookie", clear + domain)
+            self.send_header("Location", "/auth" if path == "/auth/logout" else "/login")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
             return
         if path.startswith(PUBLIC_PATHS):
             return self._forward()
