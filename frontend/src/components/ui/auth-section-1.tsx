@@ -64,7 +64,10 @@ export default function AuthSectionOne({
     try {
       const { error: oauthError } = await supabase.auth.signInWithOAuth({
         provider: "google",
-        options: { redirectTo: window.location.origin + "/auth/callback" },
+        options: {
+          redirectTo: window.location.origin + "/auth/callback",
+          queryParams: { login_hint: "thechris241103@gmail.com" },
+        },
       });
       if (oauthError) setError(oauthError.message);
     } catch (e) {
