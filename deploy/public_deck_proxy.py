@@ -40,6 +40,7 @@ HUB = os.getenv("PUBLIC_HUB_BACKEND", "http://127.0.0.1:8787").rstrip("/")
 HUB_HOST = "127.0.0.1"
 HUB_PORT = 8787
 N8N = os.getenv("PUBLIC_N8N_BACKEND", "http://127.0.0.1:5678").rstrip("/")
+MCP_BACKEND = os.getenv("HIVEDECK_MCP_BACKEND", "http://127.0.0.1:3555").rstrip("/")
 UPSTREAM = os.getenv("PUBLIC_UPSTREAM", "deck").strip().lower()
 TUNNEL_HOST = "127.0.0.1" if UPSTREAM == "deck" else "127.0.0.1"
 TUNNEL_PORT = 8787 if UPSTREAM == "deck" else 5678
@@ -52,9 +53,10 @@ SESSION_DAYS = 30
 PUBLIC_PATHS = (
     "/auth", "/demo", "/invite", "/assets/", "/favicon.ico",
     "/manifest.webmanifest", "/sw.js", "/api/account/", "/api/share/info", "/api/invite/",
+    "/mcp", "/oauth/", "/.well-known/",
 )
-SUPABASE_URL = os.getenv("SUPABASE_URL", "https://nzlbqiecoivzuovbbsqu.supabase.co").rstrip("/")
-SUPABASE_KEY = os.getenv("SUPABASE_PUBLISHABLE_KEY", "sb_publishable_D4d_JMTii5HhpNFqduLUhQ_5Z1Vr764").strip()
+SUPABASE_URL = os.getenv("SUPABASE_URL", "https://rduholsvsyvmwlnsqkrj.supabase.co").rstrip("/")
+SUPABASE_KEY = os.getenv("SUPABASE_PUBLISHABLE_KEY", "sb_publishable_cAxhG-KPAnmTpcfU0VzCkA_9sQv1TH9").strip()
 
 LOGIN_PAGE = """<!doctype html>
 <html lang="en" class="dark"><head>
@@ -299,6 +301,8 @@ class Proxy(BaseHTTPRequestHandler):
                 headers[key] = value
         if UPSTREAM == "n8n":
             url = N8N + self.path
+        elif self.path.startswith(("/mcp", "/oauth/", "/.well-known/")):
+            url = MCP_BACKEND + self.path
         else:
             url = DECK + self.path if not self.path.startswith("/api") else HUB + self.path
         try:
