@@ -141,6 +141,13 @@ function InvitePage() {
 
         {!authed && (
           <form onSubmit={submit} className="mt-5 space-y-3">
+            <button type="button" onClick={() => void google()}
+              className="w-full border border-border bg-card px-4 py-3 text-sm transition hover:border-primary">
+              Continue with Google
+            </button>
+            <div className="flex items-center gap-3 text-[10px] text-muted-foreground">
+              <span className="h-px flex-1 bg-border"></span>or with email<span className="h-px flex-1 bg-border"></span>
+            </div>
             <div className="flex gap-2">
               {(["signup", "signin"] as const).map((m) => (
                 <button key={m} type="button" onClick={() => { setMode(m); setError(""); }}

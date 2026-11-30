@@ -48,6 +48,8 @@ PASSWORD_FILE = os.getenv("PUBLIC_DECK_PASSWORD_FILE", "/home/ubuntu/hivedeck-pu
 SECRET_FILE = os.getenv("PUBLIC_DECK_SECRET_FILE", "/home/ubuntu/hivedeck-public-secret")
 COOKIE = "hivedeck_session"
 SESSION_DAYS = 30
+SUPABASE_URL = os.getenv("SUPABASE_URL", "https://nzlbqiecoivzuovbbsqu.supabase.co").rstrip("/")
+SUPABASE_KEY = os.getenv("SUPABASE_PUBLISHABLE_KEY", "sb_publishable_D4d_JMTii5HhpNFqduLUhQ_5Z1Vr764").strip()
 
 LOGIN_PAGE = """<!doctype html>
 <html lang="en" class="dark"><head>
@@ -87,6 +89,10 @@ button:after{content:'';position:absolute;top:0;left:-40%;width:35%;height:100%;
 @keyframes sheen{0%,55%{left:-45%}80%,100%{left:120%}}
 .err{margin-top:14px;border:1px solid #7f2b2b;background:#2a1113;color:#ffb4b4;padding:10px;font:12px 'JetBrains Mono',monospace;animation:shake .35s ease}
 @keyframes shake{0%,100%{transform:translateX(0)}25%{transform:translateX(-5px)}75%{transform:translateX(5px)}}
+.google{display:block;width:100%;height:48px;margin-top:18px;border:1px solid var(--border);background:var(--card);color:var(--fg);text-align:center;line-height:46px;font:600 13px 'Space Grotesk',sans-serif;text-decoration:none;transition:border-color .2s,transform .2s}
+.google:hover{border-color:var(--accent);transform:translateY(-2px)}
+.divider{display:flex;align-items:center;gap:10px;margin:18px 0 6px;font:10px 'JetBrains Mono',monospace;color:var(--muted)}
+.divider:before,.divider:after{content:'';flex:1;height:1px;background:var(--border)}
 .foot{margin-top:22px;font:10px 'JetBrains Mono',monospace;color:var(--muted);text-align:center;letter-spacing:.12em}
 .loading{opacity:.7;pointer-events:none}
 @media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
@@ -96,6 +102,8 @@ button:after{content:'';position:absolute;top:0;left:-40%;width:35%;height:100%;
   <div class="kicker"><span class="dot"></span>HIVEDECK · CONTROL CENTRE</div>
   <h1>Welcome back</h1>
   <p class="sub">Sign in to open your command centre.</p>
+  <a class="google" href="{google_url}">Continue with Google</a>
+  <div class="divider"><span>or with password</span></div>
   <div class="field"><label for="email">Email or username</label>
     <input id="email" name="email" type="text" autocomplete="username" value="{email}" required autofocus></div>
   <div class="field"><label for="password">Password</label>
@@ -172,6 +180,23 @@ def safe_next(value: str) -> str:
     return value
 
 
+def verify_supabase_token(token: str) -> bool:
+    """Accept a verified Supabase user from the configured project."""
+    if not token or not SUPABASE_URL or not SUPABASE_KEY:
+        return False
+    req = urllib.request.Request(
+        SUPABASE_URL + "/auth/v1/user",
+        headers={"apikey": SUPABASE_KEY, "Authorization": "Bearer " + token, "Accept": "application/json"},
+        method="GET",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=12) as response:
+            data = json.loads(response.read() or b"{}")
+        return bool(data.get("id") and not data.get("is_anonymous"))
+    except Exception:
+        return False
+
+
 def tunnel(client: socket.socket, request_head: bytes) -> None:
     try:
         upstream = socket.create_connection((TUNNEL_HOST, TUNNEL_PORT), timeout=10)
@@ -232,9 +257,14 @@ class Proxy(BaseHTTPRequestHandler):
             return {}
 
     def _login(self, error="", email="", next_path="/"):
+        origin = "https://" + (self.headers.get("Host") or "hivedeck.perch-kingsnake.ts.net")
+        redirect_to = origin + "/auth/callback"
+        google_url = (SUPABASE_URL + "/auth/v1/authorize?provider=google&redirect_to="
+                      + urllib.parse.quote(redirect_to, safe=""))
         body = (LOGIN_PAGE
                 .replace("{email}", html.escape(email))
                 .replace("{next}", html.escape(safe_next(next_path)))
+                .replace("{google_url}", html.escape(google_url, quote=True))
                 .replace("{error}", f'<div class="err">{html.escape(error)}</div>' if error else ""))
         self._send(200, body, "text/html; charset=utf-8", {"Cache-Control": "no-store"})
 
@@ -291,8 +321,22 @@ class Proxy(BaseHTTPRequestHandler):
 
         if path == "/healthz":
             return self._send(200, '{"ok":true}', "application/json")
+        if path == "/auth/callback":
+            page = """<!doctype html><html><head><title>Signing in…</title></head><body>
+            <p style="font:14px system-ui;color:#eee;background:#08090b;min-height:100vh;margin:0;padding:24px">Completing Google sign-in…</p>
+            <script>
+            (async function(){
+              var h = new URLSearchParams(location.hash.replace(/^#/,''));
+              var t = h.get('access_token');
+              if(!t){ location.replace('/login?error=google'); return; }
+              var r = await fetch('/auth/session',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({access_token:t})});
+              location.replace(r.ok ? '/' : '/login?error=google');
+            })();
+            </script></body></html>"""
+            return self._send(200, page, "text/html; charset=utf-8", {"Cache-Control": "no-store"})
         if path == "/login":
-            return self._login(next_path=query.get("next", ["/"])[0])
+            err = query.get("error", [""])[0]
+            return self._login(error="Google sign-in failed." if err else "", next_path=query.get("next", ["/"])[0])
         if path == "/logout":
             self._send(302, b"", headers={"Set-Cookie": f"{COOKIE}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax; Secure", "Location": "/login"})
             return
@@ -309,6 +353,17 @@ class Proxy(BaseHTTPRequestHandler):
 
     def do_POST(self):
         path = urllib.parse.urlparse(self.path).path
+        if path == "/auth/session":
+            form = self._form()
+            token = str(form.get("access_token") or "").strip()
+            if not verify_supabase_token(token):
+                return self._send(401, '{"error":"Invalid Google session"}', "application/json")
+            self.send_response(303)
+            self.send_header("Set-Cookie", make_cookie())
+            self.send_header("Location", "/")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
         if path == "/login":
             form = self._form()
             email = form.get("email", "").strip()
