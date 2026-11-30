@@ -355,6 +355,11 @@ class Proxy(BaseHTTPRequestHandler):
         path = urllib.parse.urlparse(self.path).path
         if path == "/auth/session":
             form = self._form()
+            if (self.headers.get("Content-Type") or "").startswith("application/json"):
+                try:
+                    form = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
+                except Exception:
+                    form = {}
             token = str(form.get("access_token") or "").strip()
             if not verify_supabase_token(token):
                 return self._send(401, '{"error":"Invalid Google session"}', "application/json")

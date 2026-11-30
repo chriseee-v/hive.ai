@@ -13,17 +13,37 @@ function AuthCallback() {
     let alive = true;
     const finish = async () => {
       try {
-        // Supabase handles both fragment (implicit) and ?code (PKCE) callbacks.
-        const { data, error } = await supabase.auth.exchangeCodeForSession(window.location.href);
-        if (error) throw error;
-        const token = data.session?.access_token;
-        if (!token) throw new Error("No session was returned by Supabase");
+        const query = new URLSearchParams(window.location.search);
+        const hash = new URLSearchParams(window.location.hash.replace(/^#/, ""));
+        let session = null;
 
-        await fetch("/auth/session", {
+        const code = query.get("code");
+        if (code) {
+          const result = await supabase.auth.exchangeCodeForSession(code);
+          if (result.error) throw result.error;
+          session = result.data.session;
+        } else {
+          const accessToken = hash.get("access_token");
+          const refreshToken = hash.get("refresh_token");
+          if (accessToken && refreshToken) {
+            const result = await supabase.auth.setSession({ access_token: accessToken, refresh_token: refreshToken });
+            if (result.error) throw result.error;
+            session = result.data.session;
+          } else {
+            const result = await supabase.auth.getSession();
+            session = result.data.session;
+          }
+        }
+
+        const token = session?.access_token;
+        if (!token) throw new Error("No Supabase session was returned");
+
+        const response = await fetch("/auth/session", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ access_token: token }),
         });
+        if (!response.ok) throw new Error("Could not create the Hivedeck session");
         if (alive) window.location.replace("/");
       } catch (e) {
         if (alive) {
