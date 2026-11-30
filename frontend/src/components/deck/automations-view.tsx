@@ -1,13 +1,19 @@
 import { useState } from "react";
 
-// The n8n gate lives on a different host and cannot read the deck's host-only
-// session cookie. /n8n/bridge (served by the public deck gate) exchanges that
-// session for a short-lived ticket and lands the browser on the n8n gate.
-const bridgeUrl = () =>
-  typeof window === "undefined" ? "/n8n/bridge" : `${window.location.origin}/n8n/bridge`;
+// n8n is served from a sibling subdomain so the gate cookie (Domain=hivedeck.online)
+// is a same-site cookie and survives the iframe. Falls back to the signed gate
+// bridge when no n8n origin is configured for the current host.
+const n8nUrl = () => {
+  const configured = import.meta.env["VITE_N8N_URL"] as string | undefined;
+  if (configured) return configured;
+  if (typeof window === "undefined") return "/n8n/bridge";
+  const host = window.location.hostname;
+  if (host.startsWith("deck.")) return `${window.location.protocol}//n8n.${host.slice(5)}/`;
+  return `${window.location.origin}/n8n/bridge`;
+};
 
 export function AutomationsView() {
-  const [url] = useState(bridgeUrl);
+  const [url] = useState(n8nUrl);
   const [ready, setReady] = useState(false);
 
   return (

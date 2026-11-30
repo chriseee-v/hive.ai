@@ -224,12 +224,19 @@ def valid_cookie(header: str) -> bool:
         return False
 
 
-def make_cookie() -> str:
+def cookie_domain(host: str) -> str:
+    """Share the gate session across deck/n8n subdomains of hivedeck.online."""
+    host = (host or "").split(":")[0].lower()
+    return "; Domain=hivedeck.online" if host == "hivedeck.online" or host.endswith(".hivedeck.online") else ""
+
+
+def make_cookie(host: str = "") -> str:
     payload = base64.urlsafe_b64encode(json.dumps({
         "user": USERNAME,
         "exp": time.time() + SESSION_DAYS * 86400,
     }).encode()).decode().rstrip("=")
-    return f"{COOKIE}={urllib.parse.quote(sign(payload))}; Path=/; HttpOnly; SameSite=Lax; Secure; Max-Age={SESSION_DAYS * 86400}"
+    return (f"{COOKIE}={urllib.parse.quote(sign(payload))}; Path=/; HttpOnly; "
+            f"SameSite=Lax; Secure{cookie_domain(host)}; Max-Age={SESSION_DAYS * 86400}")
 
 
 def make_bridge_token() -> str:
@@ -445,7 +452,7 @@ class Proxy(BaseHTTPRequestHandler):
             if not valid_bridge_token(query.get("token", [""])[0]):
                 return self._send(401, "Invalid bridge ticket")
             self.send_response(303)
-            self.send_header("Set-Cookie", make_cookie())
+            self.send_header("Set-Cookie", make_cookie(self.headers.get("Host", "")))
             self.send_header("Cache-Control", "no-store")
             self.send_header("Location", "/")
             self.send_header("Content-Length", "0")
@@ -507,7 +514,7 @@ class Proxy(BaseHTTPRequestHandler):
             if not verify_supabase_token(token):
                 return self._send(401, '{"error":"Invalid Google session"}', "application/json")
             self.send_response(303)
-            self.send_header("Set-Cookie", make_cookie())
+            self.send_header("Set-Cookie", make_cookie(self.headers.get("Host", "")))
             self.send_header("Location", "/")
             self.send_header("Content-Length", "0")
             self.end_headers()
@@ -521,7 +528,7 @@ class Proxy(BaseHTTPRequestHandler):
             if email not in allowed or not hmac.compare_digest(pwd, password()):
                 return self._login("Incorrect email or password.", email, nxt)
             self.send_response(303)
-            self.send_header("Set-Cookie", make_cookie())
+            self.send_header("Set-Cookie", make_cookie(self.headers.get("Host", "")))
             self.send_header("Location", nxt)
             self.send_header("Content-Length", "0")
             self.end_headers()
