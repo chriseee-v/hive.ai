@@ -2,12 +2,14 @@
 # Bypasses the private @alexa-ai/cli. Needs an LWA token authorised for AAPI
 # and your Amazon developer vendorId (M2...).
 param(
-  [Parameter(Mandatory = $true)][string]$Token,
   [Parameter(Mandatory = $true)][string]$VendorId,
+  [string]$TokenFile = "$env:USERPROFILE\aapi-token.txt",
   [string]$PackageDir = "$PSScriptRoot\addon-package"
 )
 
 $ErrorActionPreference = "Stop"
+if (-not (Test-Path $TokenFile)) { throw "Token file not found: $TokenFile" }
+$Token = (Get-Content $TokenFile -Raw).Trim()
 $base = "https://api.amazonalexa.com"
 $headers = @{
   "Authorization" = "Bearer $Token"
