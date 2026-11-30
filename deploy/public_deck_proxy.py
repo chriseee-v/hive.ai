@@ -422,6 +422,9 @@ class Proxy(BaseHTTPRequestHandler):
         # OAuth/MCP requests authenticate with a Bearer token instead of a gate
         # cookie, so the Authorization header must reach the upstream server.
         header_names = ("Content-Type", "Accept", "Cookie")
+        if UPSTREAM == "n8n":
+            # n8n validates the SSE/WebSocket origin against these headers.
+            header_names += ("Origin", "X-Forwarded-Host", "X-Forwarded-Proto", "Forwarded", "Referer")
         if self.path.startswith(("/mcp", "/oauth/", "/.well-known/")):
             header_names += ("Authorization",)
         for key in header_names:
@@ -437,7 +440,7 @@ class Proxy(BaseHTTPRequestHandler):
         try:
             req = urllib.request.Request(url, data=data, headers=headers, method=self.command)
             with _OPENER.open(req, timeout=120) as resp:
-                payload = resp.read()
+                streaming = "text/event-stream" in resp.headers.get("Content-Type", "").lower()
                 self.send_response(resp.status)
                 for key, value in resp.headers.items():
                     low = key.lower()
@@ -446,6 +449,24 @@ class Proxy(BaseHTTPRequestHandler):
                     if UPSTREAM == "n8n" and low in {"x-frame-options", "content-security-policy"}:
                         continue
                     self.send_header(key, value)
+                if streaming:
+                    # n8n's /rest/push is an open SSE stream. Forward events as
+                    # they arrive instead of waiting for EOF.
+                    self.send_header("Cache-Control", "no-cache")
+                    self.send_header("Connection", "close")
+                    self.end_headers()
+                    self.close_connection = True
+                    try:
+                        while True:
+                            chunk = resp.read1(4096) if hasattr(resp, "read1") else resp.read(1)
+                            if not chunk:
+                                break
+                            self.wfile.write(chunk)
+                            self.wfile.flush()
+                    except Exception:
+                        pass
+                    return
+                payload = resp.read()
                 self.send_header("Content-Length", str(len(payload)))
                 self.end_headers()
                 if self.command != "HEAD":
