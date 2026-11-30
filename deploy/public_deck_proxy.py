@@ -355,7 +355,8 @@ class Proxy(BaseHTTPRequestHandler):
         if not valid_cookie(self.headers.get("Cookie", "")):
             if path.startswith("/api/"):
                 return self._send(401, '{"error":"Sign in to Hivedeck"}', "application/json")
-            target = "/login?next=" + urllib.parse.quote(self.path)
+            # Send visitors to the React sign-in/sign-up page (animated AuthSectionOne).
+            target = "/auth?next=" + urllib.parse.quote(self.path)
             self.send_response(302)
             self.send_header("Location", target)
             self.send_header("Content-Length", "0")
