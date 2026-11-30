@@ -207,6 +207,16 @@ def verify_supabase_token(token: str) -> bool:
         return False
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Keep upstream 3xx responses intact (OAuth authorization redirects)."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+_OPENER = urllib.request.build_opener(_NoRedirect)
+
+
 def tunnel(client: socket.socket, request_head: bytes) -> None:
     try:
         upstream = socket.create_connection((TUNNEL_HOST, TUNNEL_PORT), timeout=10)
@@ -312,7 +322,7 @@ class Proxy(BaseHTTPRequestHandler):
             url = DECK + self.path if not self.path.startswith("/api") else HUB + self.path
         try:
             req = urllib.request.Request(url, data=data, headers=headers, method=self.command)
-            with urllib.request.urlopen(req, timeout=120) as resp:
+            with _OPENER.open(req, timeout=120) as resp:
                 payload = resp.read()
                 self.send_response(resp.status)
                 for key, value in resp.headers.items():
@@ -328,7 +338,12 @@ class Proxy(BaseHTTPRequestHandler):
                     self.wfile.write(payload)
         except urllib.error.HTTPError as exc:
             payload = exc.read()
-            self._send(exc.code, payload, exc.headers.get("Content-Type", "text/plain"))
+            preserved = {}
+            for key in ("Location", "Set-Cookie", "Cache-Control"):
+                value = exc.headers.get(key)
+                if value:
+                    preserved[key] = value
+            self._send(exc.code, payload, exc.headers.get("Content-Type", "text/plain"), preserved)
         except Exception as exc:
             self._send(502, str(exc))
 
