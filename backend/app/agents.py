@@ -280,6 +280,9 @@ class OpenCodeWorker:
         except Exception:
             pass
 
+        yield "[thinking] Interpreting the task and selecting tools..."
+        yield "[thinking] Model: " + self.model + " · workspace: " + self.workspace
+        yield "[thinking] Task brief: " + prompt[:400].replace("\n", " ")
         try:
             result = await asyncio.to_thread(
                 subprocess.run,
@@ -299,4 +302,5 @@ class OpenCodeWorker:
         except ValueError:
             reply = text
         if reply:
+            yield "[thinking] Agent finished; summarizing outcome."
             yield str(reply)[:12000]

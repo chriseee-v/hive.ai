@@ -303,6 +303,10 @@ async def execute(task_id: str) -> None:
         if agent.kind == "ollama" and task.context.strip():
             execution_prompt += "\n\nRelevant recent conversation context (use only when it helps answer the current request):\n" + task.context.strip()[:12000]
         async for chunk in workers[agent.kind].run(execution_prompt):
+            if isinstance(chunk, str) and chunk.startswith("[thinking]"):
+                await publish(Event(type="task.thinking", task_id=task_id,
+                                    payload={"text": chunk[len("[thinking]"):].strip(), "agent": agent.name}))
+                continue
             task.result = (task.result or "") + chunk + "\n"
             await publish(Event(type="task.progress", task_id=task_id, payload={"text": chunk, "agent": agent.name}))
         task.status = "completed"
