@@ -329,19 +329,6 @@ class Proxy(BaseHTTPRequestHandler):
 
         if path == "/healthz":
             return self._send(200, '{"ok":true}', "application/json")
-        if path == "/auth/callback":
-            page = """<!doctype html><html><head><title>Signing in…</title></head><body>
-            <p style="font:14px system-ui;color:#eee;background:#08090b;min-height:100vh;margin:0;padding:24px">Completing Google sign-in…</p>
-            <script>
-            (async function(){
-              var h = new URLSearchParams(location.hash.replace(/^#/,''));
-              var t = h.get('access_token');
-              if(!t){ location.replace('/login?error=google'); return; }
-              var r = await fetch('/auth/session',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({access_token:t})});
-              location.replace(r.ok ? '/' : '/login?error=google');
-            })();
-            </script></body></html>"""
-            return self._send(200, page, "text/html; charset=utf-8", {"Cache-Control": "no-store"})
         if path == "/login":
             err = query.get("error", [""])[0]
             return self._login(error="Google sign-in failed." if err else "", next_path=query.get("next", ["/"])[0])
