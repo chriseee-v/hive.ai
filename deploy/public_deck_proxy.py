@@ -295,7 +295,12 @@ class Proxy(BaseHTTPRequestHandler):
         length = int(self.headers.get("Content-Length") or 0)
         data = self.rfile.read(length) if length else None
         headers = {}
-        for key in ("Content-Type", "Accept", "Cookie"):
+        # OAuth/MCP requests authenticate with a Bearer token instead of a gate
+        # cookie, so the Authorization header must reach the upstream server.
+        header_names = ("Content-Type", "Accept", "Cookie")
+        if self.path.startswith(("/mcp", "/oauth/", "/.well-known/")):
+            header_names += ("Authorization",)
+        for key in header_names:
             value = self.headers.get(key)
             if value:
                 headers[key] = value
@@ -395,6 +400,10 @@ class Proxy(BaseHTTPRequestHandler):
             self.send_header("Content-Length", "0")
             self.end_headers()
             return
+        # MCP/OAuth/well-known endpoints handle their own authentication and
+        # must be reachable without a gate cookie (Alexa+ account linking).
+        if path.startswith(PUBLIC_PATHS):
+            return self._forward()
         if not valid_cookie(self.headers.get("Cookie", "")):
             if path.startswith("/api/"):
                 return self._send(401, '{"error":"Sign in to Hivedeck"}', "application/json")

@@ -16,6 +16,7 @@ import os
 import secrets
 import time
 import urllib.parse
+from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 PORT = int(os.getenv("HIVEDECK_MCP_PORT", "3555"))
@@ -26,6 +27,10 @@ USER = os.getenv("HIVEDECK_MCP_USER", "hivedeck")
 PASSWORD_FILE = os.getenv("PUBLIC_DECK_PASSWORD_FILE", "/home/ubuntu/hivedeck-public-password")
 SECRET_FILE = os.getenv("HIVEDECK_MCP_SECRET_FILE", "/home/ubuntu/hivedeck-mcp-secret")
 HUB_API = os.getenv("HIVEDECK_MCP_HUB", "http://127.0.0.1:8787/api").rstrip("/")
+# The gate signs the deck session cookie; reuse its secret so /oauth/authorize
+# can safely auto-approve an existing signed session.
+GATE_SECRET_FILE = os.getenv("PUBLIC_DECK_SECRET_FILE", "/home/ubuntu/hivedeck-public-secret")
+GATE_USER = os.getenv("PUBLIC_DECK_USER", "chris.hive")
 
 # Auth via the existing Hivedeck gate credentials (env or password file)
 os.environ.setdefault("HIVEDECK_USER", "admin")
@@ -67,6 +72,25 @@ def password() -> str:
         return open(PASSWORD_FILE, encoding="utf-8").read().strip()
     except OSError:
         return os.getenv("HIVEDECK_MCP_PASSWORD", "")
+
+
+def gate_cookie_valid(header: str) -> bool:
+    """Validate the public gate's signed session cookie (never trust its name alone)."""
+    try:
+        jar = SimpleCookie()
+        jar.load(header)
+        morsel = jar.get("hivedeck_session")
+        if not morsel:
+            return False
+        payload, digest = urllib.parse.unquote(morsel.value).rsplit(".", 1)
+        gate_secret = open(GATE_SECRET_FILE, "rb").read().strip()
+        expected = hmac.new(gate_secret, payload.encode(), hashlib.sha256).hexdigest()
+        if not hmac.compare_digest(digest, expected):
+            return False
+        data = json.loads(base64.urlsafe_b64decode(payload + "==="))
+        return data.get("user") == GATE_USER and float(data.get("exp", 0)) > time.time()
+    except Exception:
+        return False
 
 
 def sign(payload: str) -> str:
@@ -198,9 +222,8 @@ class Handler(BaseHTTPRequestHandler):
             error = "invalid_target"
         if error:
             return self.send_json(400, {"error": error})
-        # Auto-approve when the caller already has a gate session; otherwise ask for the password.
-        cookie = self.headers.get("Cookie", "")
-        if "hivedeck_session=" not in cookie:
+        # Auto-approve only for a cryptographically valid gate session.
+        if not gate_cookie_valid(self.headers.get("Cookie", "")):
             return self.send_html(200, LOGIN_PAGE.format(
                 client_id=client_id, redirect_uri=urllib.parse.quote(redirect_uri),
                 state=urllib.parse.quote(state), challenge=urllib.parse.quote(challenge),
