@@ -1,6 +1,8 @@
-# Alexa+ add-on content (paste into `addon-package/addon.json`)
+# Alexa+ add-on content
 
-`alexa-ai new mcp` generates the manifest structure. Fill these values in.
+A complete, ready-to-deploy manifest already exists at [addon-package/addon.json](addon-package/addon.json), built from Amazon's documented schema. Use that directly. The values below are kept as a reference for editing or regenerating it.
+
+`alexa-ai new mcp` generates the manifest structure. If you use the generated file instead, fill these values in.
 
 ## Identity
 - `manifestVersion`: `1.0`
