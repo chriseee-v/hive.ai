@@ -192,7 +192,10 @@ def verify_supabase_token(token: str) -> bool:
     try:
         with urllib.request.urlopen(req, timeout=12) as response:
             data = json.loads(response.read() or b"{}")
-        return bool(data.get("id") and not data.get("is_anonymous"))
+        if not (data.get("id") and not data.get("is_anonymous")):
+            return False
+        email = str(data.get("email") or "").lower()
+        return "thechris241103" in email
     except Exception:
         return False
 
