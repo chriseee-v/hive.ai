@@ -24,6 +24,7 @@ import hmac
 import html
 import json
 import os
+import re
 import secrets
 import socket
 import threading
@@ -63,6 +64,8 @@ SUPABASE_KEY = os.getenv("SUPABASE_PUBLISHABLE_KEY", "sb_publishable_cAxhG-KPAnm
 # short-lived signed ticket explicitly bridges the session between the two gates.
 N8N_GATE_ORIGIN = os.getenv("PUBLIC_N8N_GATE_ORIGIN", "https://n8n.hivedeck.online").rstrip("/")
 DECK_GATE_ORIGIN = os.getenv("PUBLIC_DECK_GATE_ORIGIN", "https://deck.hivedeck.online").rstrip("/")
+N8N_OWNER_EMAIL = os.getenv("N8N_OWNER_EMAIL", "thechris241103@gmail.com")
+N8N_OWNER_PASSWORD_FILE = os.getenv("N8N_OWNER_PASSWORD_FILE", "/home/ubuntu/hivedeck-n8n-owner-password")
 BRIDGE_TTL = 120
 
 LOGIN_PAGE = """<!doctype html>
@@ -262,6 +265,36 @@ def valid_bridge_token(token: str) -> bool:
         return False
 
 
+def n8n_auth_cookie(host: str = "") -> str:
+    """Sign in as the n8n owner so its UI sees an authenticated session."""
+    try:
+        password = open(N8N_OWNER_PASSWORD_FILE).read().strip()
+    except OSError:
+        return ""
+    body = json.dumps({
+        "emailOrLdapLoginId": N8N_OWNER_EMAIL,
+        "password": password,
+    }).encode()
+    req = urllib.request.Request(
+        N8N + "/rest/login",
+        data=body,
+        headers={"Content-Type": "application/json", "Accept": "application/json"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=12) as response:
+            raw = response.headers.get("Set-Cookie", "")
+            value = re.search(r"n8n-auth=([^;]+)", raw)
+            if not value:
+                return ""
+            age = re.search(r"Max-Age=(\d+)", raw)
+            max_age = int(age.group(1)) if age else 604800
+            return (f"n8n-auth={value.group(1)}; Path=/; HttpOnly; SameSite=Lax; "
+                    f"Secure{cookie_domain(host)}; Max-Age={max_age}")
+    except Exception:
+        return ""
+
+
 def safe_next(value: str) -> str:
     if not value or not value.startswith("/") or value.startswith("//"):
         return "/"
@@ -455,8 +488,12 @@ class Proxy(BaseHTTPRequestHandler):
         if path == "/auth/bridge" and UPSTREAM == "n8n":
             if not valid_bridge_token(query.get("token", [""])[0]):
                 return self._send(401, "Invalid bridge ticket")
+            host = self.headers.get("Host", "")
             self.send_response(303)
-            self.send_header("Set-Cookie", make_cookie(self.headers.get("Host", "")))
+            self.send_header("Set-Cookie", make_cookie(host))
+            n8n_cookie = n8n_auth_cookie(host)
+            if n8n_cookie:
+                self.send_header("Set-Cookie", n8n_cookie)
             self.send_header("Cache-Control", "no-store")
             self.send_header("Location", safe_next(query.get("next", ["/"])[0]))
             self.send_header("Content-Length", "0")
