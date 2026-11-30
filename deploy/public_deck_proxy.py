@@ -48,6 +48,11 @@ PASSWORD_FILE = os.getenv("PUBLIC_DECK_PASSWORD_FILE", "/home/ubuntu/hivedeck-pu
 SECRET_FILE = os.getenv("PUBLIC_DECK_SECRET_FILE", "/home/ubuntu/hivedeck-public-secret")
 COOKIE = "hivedeck_session"
 SESSION_DAYS = 30
+# Pages required to sign in / register must be reachable before a gate cookie exists.
+PUBLIC_PATHS = (
+    "/auth", "/demo", "/invite", "/assets/", "/favicon.ico",
+    "/manifest.webmanifest", "/sw.js", "/api/account/", "/api/share/info", "/api/invite/",
+)
 SUPABASE_URL = os.getenv("SUPABASE_URL", "https://nzlbqiecoivzuovbbsqu.supabase.co").rstrip("/")
 SUPABASE_KEY = os.getenv("SUPABASE_PUBLISHABLE_KEY", "sb_publishable_D4d_JMTii5HhpNFqduLUhQ_5Z1Vr764").strip()
 
@@ -343,6 +348,10 @@ class Proxy(BaseHTTPRequestHandler):
         if path == "/logout":
             self._send(302, b"", headers={"Set-Cookie": f"{COOKIE}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax; Secure", "Location": "/login"})
             return
+        if path.startswith(PUBLIC_PATHS):
+            return self._forward()
+        if path.startswith(PUBLIC_PATHS):
+            return self._forward()
         if not valid_cookie(self.headers.get("Cookie", "")):
             if path.startswith("/api/"):
                 return self._send(401, '{"error":"Sign in to Hivedeck"}', "application/json")
