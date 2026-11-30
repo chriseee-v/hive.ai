@@ -1,4 +1,4 @@
-import { createFileRoute, useNavigate } from "@tanstack/react-router";
+import { createFileRoute, useNavigate, Outlet, useRouterState } from "@tanstack/react-router";
 import AuthSectionOne from "@/components/ui/auth-section-1";
 
 export const Route = createFileRoute("/auth")({
@@ -9,5 +9,8 @@ export const Route = createFileRoute("/auth")({
 
 function AuthPage() {
   const navigate = useNavigate();
+  // /auth/callback is a child route in the generated tree — let it render.
+  const pathname = useRouterState({ select: (state) => state.location.pathname });
+  if (pathname.startsWith("/auth/callback")) return <Outlet />;
   return <AuthSectionOne onSignedIn={() => void navigate({ to: "/", search: { tab: "Chat" } })} />;
 }
