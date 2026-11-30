@@ -32,13 +32,22 @@ The `ewenchou/alexa-agent` repo is not used: it is a 2016 Python 2 script for a 
 
 ## What you must do (requires your Amazon login)
 
-1. **Amazon developer account** with Alexa+ Builder access: https://developer.amazon.com
-2. **Install and authenticate the CLI** on your machine:
+1. **Amazon developer account** with Alexa+ Builder access: https://developer.amazon.com, plus Alexa+ Builder **Private Preview** approval (the CLI is distributed privately).
+2. **Install and authenticate the Alexa AI CLI.** The public npm package named `alexa-ai` is an unrelated WhatsApp library — do **not** use it. The real CLI is `@alexa-ai/cli` from Amazon's private CodeArtifact registry and needs the AWS account supplied by your Alexa Solutions Architect:
    ```bash
-   npm install -g alexa-ai
-   alexa-ai configure
+   # Node.js 24+ required
+   aws configure --profile alexa-ai            # credentials from your Alexa Solutions Architect
+   aws codeartifact login \
+     --tool npm --domain alexa-ai \
+     --repository npm-packages --domain-owner 372468808636 \
+     --region us-west-2 --namespace @alexa-ai \
+     --profile alexa-ai
+   npm install -g @alexa-ai/cli
+   alexa-ai --version
+   alexa-ai configure                          # Login with Amazon in a browser
    ```
-   For a headless/SSH environment: `alexa-ai configure --no-browser`.
+   For a headless/SSH environment: `alexa-ai configure --no-browser`. Credentials are stored at `~/.alexa-ai/credentials`.
+   > EC2 currently runs Node 22 and has no AWS CLI/profile, so the CLI cannot be installed there yet. Doing these steps on your own machine (with Node 24+ and the AWS profile) is the quickest path; the MCP server and assets are already public and ready.
 3. **Scaffold the add-on**:
    ```bash
    alexa-ai new mcp --name "Hivedeck Control" --locale en-US \
