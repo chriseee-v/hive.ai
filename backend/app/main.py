@@ -1881,7 +1881,9 @@ async def start_agent(agent_id: str):
             f"{spec.get('instructions', '')}\n\n"
             "Available Hivedeck tools and tabs are in the deck context. "
             "Use the Hivedeck MCP tools to control machines, music, lights, PS5 and n8n. "
-            "Report progress through task events."
+            "When a workflow needs an AI model, use the existing n8n OpenRouter instance "
+            "credential named 'n8n Assistant model' with an OpenRouter model. Never ask for "
+            "a new API key. Report progress through task events."
         )
         task = Task(
             id=str(uuid.uuid4()), prompt=prompt, agent_id=agent_id,
