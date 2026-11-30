@@ -49,6 +49,7 @@ PASSWORD_FILE = os.getenv("PUBLIC_DECK_PASSWORD_FILE", "/home/ubuntu/hivedeck-pu
 SECRET_FILE = os.getenv("PUBLIC_DECK_SECRET_FILE", "/home/ubuntu/hivedeck-public-secret")
 COOKIE = "hivedeck_session"
 SESSION_DAYS = 30
+ALEXA_ASSETS_DIR = os.getenv("ALEXA_ASSETS_DIR", "/home/ubuntu/alexa-assets")
 # Pages required to sign in / register must be reachable before a gate cookie exists.
 PUBLIC_PATHS = (
     "/auth", "/demo", "/invite", "/assets/", "/favicon.ico",
@@ -124,6 +125,52 @@ button:after{content:'';position:absolute;top:0;left:-40%;width:35%;height:100%;
 </body></html>"""
 
 
+PRIVACY_PAGE = """<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Privacy Policy · Hivedeck</title>
+<style>body{background:#08090b;color:#f3f1eb;font:15px/1.7 system-ui,sans-serif;max-width:760px;margin:0 auto;padding:40px 24px}
+h1{font-size:28px}h2{font-size:18px;margin-top:32px;color:#ff9f1c}a{color:#ff9f1c}
+code{font-family:monospace;background:#15171c;padding:2px 6px}footer{margin-top:40px;color:#8a8f98;font-size:12px}</style>
+</head><body><h1>Hivedeck Privacy Policy</h1>
+<p>Last updated: 30 November 2026. This policy describes how Hivedeck handles data when you use the deck, the Hivedeck Alexa+ add-on, or the Hivedeck MCP tools.</p>
+<h2>What we collect</h2>
+<ul><li>Your Google email address and basic profile, when you sign in through Google.</li>
+<li>Device names, online status, and capability lists reported by machines connected to your Hivedeck hub.</li>
+<li>Commands you issue through the deck, Alexa+, or MCP tools (for example: play music, toggle lights, start a PS5 session, run a shell command).</li>
+<li>Short-lived OAuth authorization codes and access/refresh tokens used to link Alexa+ to your Hivedeck account.</li>
+<li>Operational logs (timestamps, tool names, results) stored in our Supabase project.</li></ul>
+<h2>How we use it</h2>
+<p>Data is used only to provide and secure the Hivedeck service: authenticating you, routing commands to the correct machine, showing status in the deck, and maintaining an audit trail. We do not sell your data and we do not use it for advertising.</p>
+<h2>Who receives it</h2>
+<p>Commands are relayed only to machines you have paired with your own Hivedeck hub. Authentication is provided by Supabase (Google sign-in). Alexa+ receives tool results needed to speak or display a response. We do not share your data with other third parties.</p>
+<h2>Retention and control</h2>
+<p>Access tokens expire after one hour; refresh tokens remain valid until you unlink the add-on or sign out. You can revoke access at any time by signing out of Hivedeck in the deck's account menu, unlinking the Alexa+ add-on in your Alexa app, or contacting us.</p>
+<h2>Security</h2>
+<p>All public traffic is served over HTTPS. The deck uses signed session cookies; MCP access uses OAuth 2.1 with PKCE (S256). Hardware actions are handled by your own Windows agent over a private Tailscale connection.</p>
+<h2>Contact</h2>
+<p>Questions about this policy: <a href="mailto:thechris241103@gmail.com">thechris241103@gmail.com</a>.</p>
+<footer>Hivedeck · Private control centre</footer></body></html>"""
+
+TERMS_PAGE = """<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Terms of Use · Hivedeck</title>
+<style>body{background:#08090b;color:#f3f1eb;font:15px/1.7 system-ui,sans-serif;max-width:760px;margin:0 auto;padding:40px 24px}
+h1{font-size:28px}h2{font-size:18px;margin-top:32px;color:#ff9f1c}footer{margin-top:40px;color:#8a8f98;font-size:12px}</style>
+</head><body><h1>Hivedeck Terms of Use</h1>
+<p>Last updated: 30 November 2026. By signing in to Hivedeck or using the Hivedeck Alexa+ add-on you agree to these terms.</p>
+<h2>The service</h2>
+<p>Hivedeck lets you monitor and control your own paired devices — including music, lighting, PlayStation 5, windows and processes, shell commands, and automation workflows — through a web deck, MCP tools, and voice commands via Alexa+.</p>
+<h2>Your responsibilities</h2>
+<p>You are responsible for the commands you issue and for securing your account and paired machines. Shell, PS5, and other hardware actions execute on your own equipment; review their effects before approving them. Do not use the service to violate any law or to access systems you do not own or are not authorised to control.</p>
+<h2>Availability</h2>
+<p>The service is provided for your personal use and may change or be interrupted for maintenance. We aim to keep the public endpoints available but do not guarantee uninterrupted operation.</p>
+<h2>Liability</h2>
+<p>Hivedeck is provided "as is". To the maximum extent permitted by law, we are not liable for damage arising from commands executed on your hardware or from unavailability of the service.</p>
+<h2>Changes</h2>
+<p>We may update these terms. The current version is always available at this URL.</p>
+<h2>Contact</h2>
+<p>thechris241103@gmail.com</p>
+<footer>Hivedeck · Private control centre</footer></body></html>"""
 
 
 def password() -> str:
@@ -354,6 +401,20 @@ class Proxy(BaseHTTPRequestHandler):
 
         if path == "/healthz":
             return self._send(200, '{"ok":true}', "application/json")
+        # Public compliance pages and Alexa+ add-on media (no gate cookie needed).
+        if path == "/privacy":
+            return self._send(200, PRIVACY_PAGE, "text/html; charset=utf-8", {"Cache-Control": "public, max-age=3600"})
+        if path == "/terms":
+            return self._send(200, TERMS_PAGE, "text/html; charset=utf-8", {"Cache-Control": "public, max-age=3600"})
+        if path.startswith("/alexa-assets/"):
+            name = os.path.basename(path)
+            if name and name.endswith(".png") and os.path.sep not in name:
+                try:
+                    payload = open(os.path.join(ALEXA_ASSETS_DIR, name), "rb").read()
+                    return self._send(200, payload, "image/png", {"Cache-Control": "public, max-age=86400"})
+                except OSError:
+                    return self._send(404, "not found")
+            return self._send(404, "not found")
         if path == "/login":
             err = query.get("error", [""])[0]
             return self._login(error="Google sign-in failed." if err else "", next_path=query.get("next", ["/"])[0])

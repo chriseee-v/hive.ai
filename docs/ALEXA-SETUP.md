@@ -1,63 +1,80 @@
-# Alexa+ control of Hivedeck — setup guide
+# Alexa+ control of Hivedeck
 
-## Reality check
+## Status
 
-- The `ewenchou/alexa-agent` repo is a 2016 Python 2 script for a **retired** AVS v1 endpoint. It is not usable for Alexa+ and has no MCP surface. We are not using it.
-- Correct architecture: **Alexa+ (voice + reasoning) → Alexa+ MCP add-on → Hivedeck MCP server (streamable HTTP + OAuth 2.1/PKCE) → hub → machines/backend**.
-- No separate OpenCode agent is needed for voice. Alexa+ does the language understanding; OpenCode keeps doing coding tasks and uses the same Hivedeck tools.
+Stages 1–2 are built, deployed and verified against the public endpoint.
 
-## Prerequisites you must do (I can't — they need your Amazon login)
+| Check | Result |
+| --- | --- |
+| `/.well-known/oauth-authorization-server` | 200, PKCE S256 + 3 grant types |
+| `/.well-known/oauth-protected-resource` | 200, resource `https://deck.hivedeck.online/mcp` |
+| Unauthenticated `POST /mcp` | 401 with **no** `WWW-Authenticate` header |
+| `client_credentials` (Alexa M2M discovery) | issues `mcp:service` token, no refresh token |
+| Service token `tools/list` | 19 tools |
+| Service token `tools/call` | denied (insufficient scope) |
+| Authorization code + PKCE (Alexa redirect URI) | 302 with code, token + refresh token issued |
+| User token `tools/call` | works through gate → hub → Windows agent |
+| `refresh_token` grant | issues a new access token |
+| Tool call latency | ~32 ms (requirement: < 500 ms) |
 
-1. **Amazon developer account** — https://developer.amazon.com (same one for Alexa+ Builder).
-2. **Alexa+ Builder access** — request/join the Alexa+ Builder programme in the developer console if not already enabled.
-3. **Install the Alexa AI CLI**:
+## Architecture
+
+```
+Alexa+ (voice + natural language)
+  → Alexa+ MCP add-on (deployed to development stage with alexa-ai)
+    → https://deck.hivedeck.online/mcp  (streamable HTTP, OAuth 2.1)
+      → gate → hub → EC2 backend / Windows hardware agent
+```
+
+Alexa+ does the language understanding and speaks responses. There is **no separate OpenCode "Alexa agent"** — OpenCode remains the coding agent and uses the same Hivedeck MCP tools. One tool surface, multiple clients.
+
+The `ewenchou/alexa-agent` repo is not used: it is a 2016 Python 2 script for a retired AVS v1 endpoint with no MCP support.
+
+## What you must do (requires your Amazon login)
+
+1. **Amazon developer account** with Alexa+ Builder access: https://developer.amazon.com
+2. **Install and authenticate the CLI** on your machine:
    ```bash
    npm install -g alexa-ai
-   alexa-ai --version
-   ```
-4. **Authenticate the CLI** (opens browser, Login with Amazon):
-   ```bash
    alexa-ai configure
    ```
-   Credentials land in `~/.alexa-ai/credentials`. For headless servers use `alexa-ai configure --no-browser` and follow the device-code flow.
-5. **Required add-on assets** (you provide or approve — I can generate simple ones with an image tool if you want):
-   - Privacy policy URL (HTTPS) — e.g. `https://deck.hivedeck.online/privacy`
-   - Terms of use URL (HTTPS) — e.g. `https://deck.hivedeck.online/terms`
-   - 6 icons: 72×72, 64×64, 88×88, 126×126, 180×180, 241×241 (PNG/JPG/WEBP)
-   - ≥1 carousel image 600×900 with alt text
-6. **Alexa device** signed into the same developer account for testing, or use the Alexa+ web simulator in the developer console.
+   For a headless/SSH environment: `alexa-ai configure --no-browser`.
+3. **Scaffold the add-on**:
+   ```bash
+   alexa-ai new mcp --name "Hivedeck Control" --locale en-US \
+     --mcp-server-url "https://deck.hivedeck.online/mcp"
+   ```
+   Answer **Yes** to "Does your Add-on require account linking?".
+4. **Edit `addon-package/addon.json`** using the exact values in [addon-content.md](../deploy/alexa/addon-content.md).
+5. **Configure account linking** after the add-on ID is known:
+   ```bash
+   alexa-ai configure-account-linking \
+     --addon-id <add-on-id> --stage development \
+     --client-id alexa-hivedeck-addon
+   ```
+   At the masked secret prompt, use:
+   ```bash
+   ssh ubuntu@ec2-13-61-143-44.eu-north-1.compute.amazonaws.com \
+     -i <your-key> "xxd -p -c 256 /home/ubuntu/hivedeck-mcp-client-secret"
+   ```
+   Alexa discovers the endpoints from the well-known document automatically. Register every redirect URI the CLI prints (normally `https://alexa.amazon.<tld>/api/skill/link/...`, already allowed by the server).
+6. **Deploy**:
+   ```bash
+   alexa-ai deploy
+   ```
+7. **Test** in the Alexa+ web simulator, then on a device signed into the same developer account. Example phrases are in [addon-content.md](../deploy/alexa/addon-content.md).
+8. **Submit for certification** with `alexa-ai submit` when ready.
 
-## What I will build
+## Notes
 
-### Stage 1 — Streamable HTTP MCP server (in progress)
-- Endpoint: `https://deck.hivedeck.online/mcp`
-- MCP spec **2025-11-25**, Streamable HTTP (JSON-RPC 2.0 over POST, plus GET for server-initiated messages)
-- Full tool set: status, machines, shell, music, lights, PS5, tasks, services, windows/processes, n8n/workflows, repos, connect/invite — everything the deck can do, gated by OAuth scopes
-- Each tool call relays to the hub at `127.0.0.1:8787/api`, same as the deck
+- **Full control** is enabled: scope `mcp:tools hivedeck:all` covers shell, PS5, lights, music, tasks, services and windows/processes. Use care with destructive voice commands.
+- Service tokens are deliberately restricted to `initialize`/`tools/list`; only linked user tokens can execute tools.
+- Public, unauthenticated compliance pages and placeholder media assets are already live at `/privacy`, `/terms` and `/alexa-assets/*`.
+- The Alexa client secret is generated on EC2 at `/home/ubuntu/hivedeck-mcp-client-secret` (mode 0600). The OAuth signing secret is at `/home/ubuntu/hivedeck-mcp-secret`.
 
-### Stage 2 — OAuth 2.1 + PKCE authorization server
-- `/.well-known/oauth-authorization-server` — auth server metadata, `code_challenge_methods_supported: ["S256"]`
-- `/.well-known/oauth-protected-resource` — PRM per RFC 9728, resource = `https://deck.hivedeck.online/mcp`
-- `/authorize` — login via existing Hivedeck gate (password or Google), issues authorization code bound to PKCE challenge + `resource`
-- `/token` — exchanges code + `code_verifier` + `resource` for a signed Bearer token
-- `/mcp` rejects unauthenticated requests with **401 and no `WWW-Authenticate` header** (per Alexa+ requirement)
-- Pre-registered public client for the Alexa add-on (DCR is not supported by Alexa+)
+## Relevant files
 
-### Stage 3 — Alexa+ add-on package
-- `addon.json` with MCP integration pointing at `https://deck.hivedeck.online/mcp`
-- Descriptions, example phrases (“Alexa, ask Hivedeck what's playing”, “…play Waka Waka”, “…turn the lights off”)
-- `alexa-ai deploy` to the development stage
-
-### Stage 4 — Test & certify
-- Alexa+ web simulator test → real device test
-- Submit for certification (requires the privacy/terms URLs and media assets to be live)
-
-## Important caveats
-
-- **Latency**: Alexa+ requires <500 ms round-trip. Most Hivedeck calls are fast locally; shell/PS5 actions may exceed that. I'll return fast “started” acknowledgements for long actions and log results to task events.
-- **Full control**: with scope `hivedeck:all`, Alexa can run shell commands and control PS5. Use voice confirmations for destructive actions where possible.
-- **Client registration**: Alexa+ does not support DCR, so the add-on must use a pre-registered client ID. The Add-on Agent Skill may handle registration during onboarding; if not, I'll register a fixed client in our OAuth server for you.
-
-## Your next action
-
-Run steps 1–4 above (Amazon account + `alexa-ai configure`), then tell me. Meanwhile I'll build Stages 1–2 and verify the MCP endpoint locally.
+- `deploy/alexa/mcp_server.py` — deployed as `/usr/local/bin/hivedeck-alexa-mcp` (service `hivedeck-alexa-mcp.service`)
+- `deploy/public_deck_proxy.py` — gate routes `/mcp`, `/oauth/*`, `/.well-known/*`, `/privacy`, `/terms`, `/alexa-assets/*`
+- `deploy/alexa/addon-content.md` — values for `addon.json`
+- `tools/hivedeck-mcp.py` — the 19 tool definitions shared with T3/OpenCode
