@@ -221,12 +221,21 @@ def expand(url):
     """One URL -> queue items. A playlist becomes its entries (at most MAX_QUEUE); a single song is resolved fully right away."""
     hit = _resolved.get(url)
     if hit: return [dict(hit)]
-    if not url.lower().startswith(('http://', 'https://')):
-        url = 'ytsearch1:' + url.strip()
-    try: d = run_json(["--flat-playlist", "-J", url] if is_list(url) else ["-f", "bestaudio/best", "--no-playlist", "-J", url], 60)
-    except Exception as e:
+    plain = not url.lower().startswith(('http://', 'https://'))
+    # SoundCloud works straight from EC2 (no residential proxy or cookies), so
+    # it is the default for song names. YouTube stays available for direct links
+    # and as a fallback when SoundCloud has nothing.
+    targets = ['scsearch1:' + url.strip(), 'ytsearch1:' + url.strip()] if plain else [url]
+    d = None; last = None
+    for target in targets:
+        try:
+            d = run_json(["--flat-playlist", "-J", target] if is_list(target) else ["-f", "bestaudio/best", "--no-playlist", "-J", target], 60)
+            break
+        except Exception as e:
+            last = e
+    if d is None:
         path = urlparse(url).path.lower()
-        if via_proxy(url) or not (path.endswith(AUDIO_EXT) or "Unsupported URL" in str(e)): raise
+        if via_proxy(url) or not (path.endswith(AUDIO_EXT) or "Unsupported URL" in str(last or "")): raise last
         log("not a page yt-dlp knows; playing it as a plain stream")
         return [{"id": uuid.uuid4().hex[:10], "url": url, "title": url.rsplit("/", 1)[-1][:120] or url, "duration": None}]
     items = []
@@ -401,6 +410,32 @@ def snapshot():
     return st
 
 
+def search_rows(q, limit=8):
+    """Search SoundCloud first (EC2-friendly), then YouTube as a fallback."""
+    last = None
+    for prefix in ("scsearch", "ytsearch"):
+        try:
+            with YT_LOCK:
+                p = subprocess.run(SEARCH_YTDLP + ['--flat-playlist', '-J', f'{prefix}{limit}:{q}'], capture_output=True, text=True, timeout=60)
+            if p.returncode != 0:
+                raise RuntimeError((p.stderr.strip().splitlines() or ['search failed'])[-1][:200])
+            d = json.loads(p.stdout)
+            rows = []
+            for e in (d.get("entries") or [])[:limit]:
+                u = e.get("url") or e.get("webpage_url")
+                if not u: continue
+                if not u.startswith('http') and e.get("ie_key") == "Youtube":
+                    u = 'https://www.youtube.com/watch?v=' + u
+                rows.append({"id": uuid.uuid4().hex[:10], "url": u,
+                             "title": (e.get("title") or u)[:200], "duration": e.get("duration")})
+            if rows:
+                log("search via", prefix, len(rows), "results")
+                return rows
+        except Exception as e:
+            last = e
+    raise last or RuntimeError("no search results")
+
+
 def apply(req):
     op = req.get("op")
     if op == "search":
@@ -410,18 +445,9 @@ def apply(req):
         if cached and time.time() - cached[0] < 300:
             return 200, {"results": cached[1]}
         try:
-            with YT_LOCK:
-                p = subprocess.run(SEARCH_YTDLP + ['--flat-playlist', '-J', 'ytsearch5:' + q], capture_output=True, text=True, timeout=60)
-            if p.returncode != 0: raise RuntimeError((p.stderr.strip().splitlines() or ['search failed'])[-1][:200])
-            d = json.loads(p.stdout)
+            rows = search_rows(q)
         except Exception as e:
             return 502, {"error": f"Search failed: {str(e)[:200]}"}
-        rows = []
-        for e in (d.get("entries") or [])[:8]:
-            u = e.get("url") or e.get("webpage_url")
-            if not u: continue
-            if not u.startswith('http') and e.get("ie_key") == "Youtube": u = 'https://www.youtube.com/watch?v=' + u
-            rows.append({"id": uuid.uuid4().hex[:10], "url": u, "title": (e.get("title") or u)[:200], "duration": e.get("duration")})
         _search_cache[q.lower()] = (time.time(), rows)
         def warm_rows():
             for item in rows:
