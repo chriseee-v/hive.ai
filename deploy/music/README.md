@@ -33,13 +33,13 @@ reads it (`COMMAND_CENTRE_MUSIC_TOKEN_FILE`) and talks to the player at
 - **Any browser** (iPad, phone): open `http://<host>:1780` — snapweb plays the same stream.
 - **Mac / Linux / Android**: `snapclient --hostID <name> tcp://<host>:1704`.
 
-Paste a YouTube link (video or playlist) or a direct audio link into the Music tab. The player
-fetches it with yt-dlp, decodes with ffmpeg and feeds snapserver, which syncs every client.
+Type a song name (searched on SoundCloud) or paste a direct audio link into the Music tab. The
+player fetches it with yt-dlp, decodes with ffmpeg and feeds snapserver, which syncs every client.
 
 ## Notes
 
-- YouTube is fetched from this host's own address, so no proxy is configured. If YouTube answers
-  with a bot check, set `COMMAND_CENTRE_MUSIC_PROXY=http://<host>:8899` before starting.
+- No proxy, cookies or account are needed — SoundCloud and direct audio URLs are fetched from the
+  host's own address.
 - `deploy/music/player.py`, `Dockerfile` and `snapserver.conf` are the reference board's own files
   (`deploy/portal/music/`), with the bind addresses changed so Docker Desktop can publish them.
 - Film mode (the reference's Mac mini app-audio mode) is not ported; it needs the Mac helper.

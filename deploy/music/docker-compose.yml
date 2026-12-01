@@ -16,7 +16,6 @@ services:
       - MUSIC_DATA=/data/music
       - MUSIC_API_HOST=0.0.0.0
       - MUSIC_API_PORT=1791
-      - MUSIC_PROXY=${COMMAND_CENTRE_MUSIC_PROXY:-http://172.17.0.1:8899}
     ports:
       # Player control API: host loopback only (the backend reads the token from the same folder).
       - "127.0.0.1:1791:1791"

@@ -1,7 +1,7 @@
 """Music on the portal: snapserver (synced playback on every device) fed by a small URL player.
 
 Runs as the container's main process: starts snapserver as a child, holds the snapserver pipe open, and plays a queue of URLs
-(YouTube video or playlist, or a direct audio URL) through yt-dlp + ffmpeg into that pipe as 48 kHz 16-bit stereo PCM.
+(SoundCloud track or a direct audio URL) through yt-dlp + ffmpeg into that pipe as 48 kHz 16-bit stereo PCM. No proxy, cookies or external account needed.
 Snapserver encodes it (opus) and sends it to every snapclient with the same clock, so all devices play the same sample together.
 
 Control API for the board only: http://127.0.0.1:1791 (loopback), every call needs "Authorization: Bearer <token>" where the
@@ -21,31 +21,11 @@ API = (os.environ.get("MUSIC_API_HOST", "127.0.0.1"), int(os.environ.get("MUSIC_
 SNAPSERVER = os.environ.get("SNAPSERVER", "snapserver")
 MAX_QUEUE = 300
 NAMES = {"macmini": "Mac mini", "macbook": "MacBook"}  # snapclient --hostID on the Macs -> the name the board shows
-# The android player client yields stream URLs ffmpeg can actually play from
-# this host (default/web, android_vr, mweb and web_embedded all 403). Flat
-# searches carry no stream URL, so android_vr is safe there and about 2x faster.
-# Cache lives on the mounted volume so solved challenges survive restarts.
-YTDLP = ["yt-dlp", "--no-warnings", "--cache-dir", "/data/music/ytdlp", "--socket-timeout", "15", "--extractor-args", "youtube:player_client=android"]
-SEARCH_YTDLP = ["yt-dlp", "--no-warnings", "--cache-dir", "/data/music/ytdlp", "--socket-timeout", "15", "--extractor-args", "youtube:player_client=android_vr"]
+YTDLP = ["yt-dlp", "--no-warnings", "--cache-dir", "/data/music/ytdlp", "--socket-timeout", "15"]
+SEARCH_YTDLP = ["yt-dlp", "--no-warnings", "--cache-dir", "/data/music/ytdlp", "--socket-timeout", "15"]
 _resolved = {}  # url -> item with a cached _src, warmed by /search
 _search_cache = {}  # query -> (timestamp, rows)
-# YouTube refuses the portal's datacenter address, so YouTube requests (yt-dlp and ffmpeg) go through the Mac mini's
-# music proxy (musicproxy.py, CONNECT to YouTube/Google hosts only). Everything else is fetched by the portal directly.
-PROXY = os.environ.get("MUSIC_PROXY", "")
-YT_HOSTS = (".youtube.com", ".youtu.be", ".googlevideo.com", ".youtube-nocookie.com", ".ytimg.com")
 AUDIO_EXT = (".mp3", ".m4a", ".aac", ".ogg", ".opus", ".flac", ".wav", ".m3u8", ".pls", ".m3u")
-
-
-def via_proxy(url):
-    if not PROXY:
-        return False
-    value = (url or "").strip().lower()
-    # ytsearch1:... has no hostname, but still hits YouTube and needs the
-    # residential proxy — otherwise EC2 gets bot-checked and bestaudio is empty.
-    if value.startswith(("ytsearch", "youtube:")):
-        return True
-    h = "." + (urlparse(url).hostname or "").lower()
-    return any(h.endswith(s) for s in YT_HOSTS)
 
 
 def log(*a): print(time.strftime("%H:%M:%S"), *a, file=sys.stderr, flush=True)
@@ -184,18 +164,14 @@ def push_all():
         except Exception as e: log("volume", c["id"], e)
 
 
-# ---- resolving URLs (metadata on add; the actual stream URL just before it plays, since YouTube's links expire)
-YT_LOCK = threading.Lock()  # one yt-dlp at a time: its JS solver (deno) takes 200-300 MB and a whole core for a few seconds
+# ---- resolving URLs (metadata on add; the actual stream URL just before it plays, since signed links expire)
+YT_LOCK = threading.Lock()  # one yt-dlp at a time; its cache/JS work is memory-heavy
 
 
 def run_json(args, timeout):
-    url = args[-1]
-    with YT_LOCK: p = subprocess.run(YTDLP + (["--proxy", PROXY] if via_proxy(url) else []) + args, capture_output=True, text=True, timeout=timeout)
+    with YT_LOCK: p = subprocess.run(YTDLP + args, capture_output=True, text=True, timeout=timeout)
     if p.returncode != 0:
-        err = (p.stderr.strip().splitlines() or ["yt-dlp failed"])[-1][:300]
-        if via_proxy(url) and ("Connection refused" in err or "Unable to connect to proxy" in err or "timed out" in err):
-            err = "YouTube plays through the Mac mini, and it isn't reachable right now (asleep or off?)."
-        raise RuntimeError(err)
+        raise RuntimeError((p.stderr.strip().splitlines() or ["yt-dlp failed"])[-1][:300])
     return json.loads(p.stdout)
 
 
@@ -221,21 +197,12 @@ def expand(url):
     """One URL -> queue items. A playlist becomes its entries (at most MAX_QUEUE); a single song is resolved fully right away."""
     hit = _resolved.get(url)
     if hit: return [dict(hit)]
-    plain = not url.lower().startswith(('http://', 'https://'))
-    # SoundCloud works straight from EC2 (no residential proxy or cookies), so
-    # it is the default for song names. YouTube stays available for direct links
-    # and as a fallback when SoundCloud has nothing.
-    targets = ['scsearch1:' + url.strip(), 'ytsearch1:' + url.strip()] if plain else [url]
-    d = None; last = None
-    for target in targets:
-        try:
-            d = run_json(["--flat-playlist", "-J", target] if is_list(target) else ["-f", "bestaudio/best", "--no-playlist", "-J", target], 60)
-            break
-        except Exception as e:
-            last = e
-    if d is None:
+    target = ('scsearch1:' + url.strip()) if not url.lower().startswith(('http://', 'https://')) else url
+    try:
+        d = run_json(["--flat-playlist", "-J", target] if is_list(target) else ["-f", "bestaudio/best", "--no-playlist", "-J", target], 60)
+    except Exception as e:
         path = urlparse(url).path.lower()
-        if via_proxy(url) or not (path.endswith(AUDIO_EXT) or "Unsupported URL" in str(last or "")): raise last
+        if not (path.endswith(AUDIO_EXT) or "Unsupported URL" in str(e)): raise
         log("not a page yt-dlp knows; playing it as a plain stream")
         return [{"id": uuid.uuid4().hex[:10], "url": url, "title": url.rsplit("/", 1)[-1][:120] or url, "duration": None}]
     items = []
@@ -243,7 +210,6 @@ def expand(url):
         for e in d["entries"][:MAX_QUEUE]:
             u = e.get("url") or e.get("webpage_url")
             if not u: continue
-            if not u.startswith("http") and e.get("ie_key") == "Youtube": u = f"https://www.youtube.com/watch?v={u}"
             items.append({"id": uuid.uuid4().hex[:10], "url": u, "title": (e.get("title") or u)[:200], "duration": e.get("duration")})
     else:
         items.append(item_of(d, url))
@@ -252,14 +218,14 @@ def expand(url):
 
 def stream_of(item, fresh=False):
     src = item.get("_src")
-    if src and not fresh and time.time() - src[2] < 3 * 3600: return src[0], src[1]  # YouTube links last about 6 h
+    if src and not fresh and time.time() - src[2] < 3 * 3600: return src[0], src[1]  # stream links last a few hours
     try:
         it = item_of(run_json(["-f", "bestaudio/best", "--no-playlist", "-J", item["url"]], 60), item["url"])
         if it.get("duration") and not item.get("duration"): item["duration"] = it["duration"]
         item["_src"] = it["_src"]
         return it["_src"][0], it["_src"][1]
     except Exception as e:
-        if not via_proxy(item["url"]) and public_url(item["url"]): log("resolve failed, playing the URL directly:", e); return item["url"], {}
+        if public_url(item["url"]): log("resolve failed, playing the URL directly:", e); return item["url"], {}
         raise
 
 
@@ -294,7 +260,6 @@ class Player:
         url, hdrs, _ = self.src
         log("ffmpeg source", url[:140])
         cmd = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin"]
-        if via_proxy(url): cmd += ["-http_proxy", PROXY]
         if hdrs: cmd += ["-headers", "".join(f"{k}: {v}\r\n" for k, v in hdrs.items() if "\n" not in f"{k}{v}")]
         if url.startswith("http"): cmd += ["-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_on_network_error", "1", "-reconnect_delay_max", "5"]
         if pos > 0.5: cmd += ["-ss", f"{pos:.2f}"]
@@ -342,7 +307,7 @@ class Player:
         self.fails += 1
         log("ffmpeg stopped", rc, f"at {S.pos():.0f}/{dur}s", err)
         if self.fails == 1: return self.start(S.pos(), fresh=False)  # a dropped link: the same link again first (about 1 s)
-        if self.fails <= 3: return self.start(S.pos(), fresh=True)  # then a fresh link from YouTube
+        if self.fails <= 3: return self.start(S.pos(), fresh=True)  # then resolve a fresh stream link
         self.fails = 0
         with S.lock: S.error = f"Stream failed: {err}"[:300]; S.current = None
         self.start(0.0)
@@ -411,29 +376,19 @@ def snapshot():
 
 
 def search_rows(q, limit=8):
-    """Search SoundCloud first (EC2-friendly), then YouTube as a fallback."""
-    last = None
-    for prefix in ("scsearch", "ytsearch"):
-        try:
-            with YT_LOCK:
-                p = subprocess.run(SEARCH_YTDLP + ['--flat-playlist', '-J', f'{prefix}{limit}:{q}'], capture_output=True, text=True, timeout=60)
-            if p.returncode != 0:
-                raise RuntimeError((p.stderr.strip().splitlines() or ['search failed'])[-1][:200])
-            d = json.loads(p.stdout)
-            rows = []
-            for e in (d.get("entries") or [])[:limit]:
-                u = e.get("url") or e.get("webpage_url")
-                if not u: continue
-                if not u.startswith('http') and e.get("ie_key") == "Youtube":
-                    u = 'https://www.youtube.com/watch?v=' + u
-                rows.append({"id": uuid.uuid4().hex[:10], "url": u,
-                             "title": (e.get("title") or u)[:200], "duration": e.get("duration")})
-            if rows:
-                log("search via", prefix, len(rows), "results")
-                return rows
-        except Exception as e:
-            last = e
-    raise last or RuntimeError("no search results")
+    """Search SoundCloud directly from EC2 — no proxy, cookies or account."""
+    with YT_LOCK:
+        p = subprocess.run(SEARCH_YTDLP + ['--flat-playlist', '-J', f'scsearch{limit}:{q}'], capture_output=True, text=True, timeout=60)
+    if p.returncode != 0:
+        raise RuntimeError((p.stderr.strip().splitlines() or ['search failed'])[-1][:200])
+    d = json.loads(p.stdout)
+    rows = []
+    for e in (d.get("entries") or [])[:limit]:
+        u = e.get("url") or e.get("webpage_url")
+        if not u: continue
+        rows.append({"id": uuid.uuid4().hex[:10], "url": u,
+                     "title": (e.get("title") or u)[:200], "duration": e.get("duration")})
+    return rows
 
 
 def apply(req):
