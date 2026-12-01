@@ -39,7 +39,7 @@
         {
           "name": "PlaySongIntent",
           "slots": [
-            { "name": "SONG", "type": "AMAZON.SearchQuery", "samples": ["{SONG}"] }
+            { "name": "SONG", "type": "AMAZON.SearchQuery" }
           ],
           "samples": [
             "play {SONG}",
@@ -51,7 +51,7 @@
         {
           "name": "MusicControlIntent",
           "slots": [
-            { "name": "ACTION", "type": "MUSIC_ACTION", "samples": ["{ACTION}"] }
+            { "name": "ACTION", "type": "MUSIC_ACTION" }
           ],
           "samples": [
             "{ACTION} the music",
@@ -62,7 +62,7 @@
         {
           "name": "VolumeIntent",
           "slots": [
-            { "name": "NUMBER", "type": "AMAZON.NUMBER", "samples": ["{NUMBER}"] }
+            { "name": "NUMBER", "type": "AMAZON.NUMBER" }
           ],
           "samples": [
             "set volume to {NUMBER}",
@@ -74,7 +74,7 @@
         {
           "name": "LightsIntent",
           "slots": [
-            { "name": "STATE", "type": "ON_OFF", "samples": ["{STATE}"] }
+            { "name": "STATE", "type": "ON_OFF" }
           ],
           "samples": [
             "turn the lights {STATE}",
@@ -84,15 +84,15 @@
           ]
         },
         {
-          "name": "PS5Intent",
+          "name": "PSFiveIntent",
           "slots": [
-            { "name": "ACTION", "type": "PS5_ACTION", "samples": ["{ACTION}"] }
+            { "name": "PS_ACTION", "type": "PSActionType" }
           ],
           "samples": [
-            "PS five {ACTION}",
-            "playstation {ACTION}",
+            "PS five {PS_ACTION}",
+            "playstation {PS_ACTION}",
             "check the PS five status",
-            "{ACTION} the PS five"
+            "{PS_ACTION} the PS five"
           ]
         },
         {
@@ -114,7 +114,7 @@
         {
           "name": "ShellIntent",
           "slots": [
-            { "name": "COMMAND", "type": "AMAZON.SearchQuery", "samples": ["{COMMAND}"] }
+            { "name": "COMMAND", "type": "AMAZON.SearchQuery" }
           ],
           "samples": [
             "run the command {COMMAND}",
@@ -145,7 +145,7 @@
           ]
         },
         {
-          "name": "PS5_ACTION",
+          "name": "PSActionType",
           "values": [
             { "name": { "value": "status" } },
             { "name": { "value": "home" } },

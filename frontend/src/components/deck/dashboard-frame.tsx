@@ -8,6 +8,7 @@ import { TABS, type Tab } from "@/components/deck/hive-provider";
 import { BrandIcon, SECTION_META, TodayIcon } from "@/components/deck/navigation-data";
 import { cn } from "@/lib/utils";
 import { UserMenu } from "@/components/deck/user-menu";
+import { VoiceControl } from "@/components/deck/voice-control";
 
 export function DashboardFrame({ active, children, contained = false, actions }: {
   active: Tab | "Today"; children: ReactNode; contained?: boolean;
@@ -68,6 +69,7 @@ export function DashboardFrame({ active, children, contained = false, actions }:
       </header>
       <div className={cn("min-w-0", contained && "flex min-h-0 flex-1 flex-col overflow-hidden")}>{children}</div>
     </div>
+    <VoiceControl active={active} />
 
   </div>;
 }

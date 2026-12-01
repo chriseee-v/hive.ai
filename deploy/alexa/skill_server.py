@@ -265,8 +265,8 @@ class Handler(BaseHTTPRequestHandler):
             if state not in ("on", "off"):
                 return None, None, None
             return "hivedeck_lights", {"on": state == "on"}, f"Lights {state}. "
-        if name == "PS5Intent":
-            action = slot(event, "ACTION").lower()
+        if name == "PSFiveIntent":
+            action = slot(event, "PS_ACTION").lower()
             if action in ("status", "state"):
                 return "hivedeck_ps5_status", {}, "Here is the PS five status. "
             if action in ("home", "start", "stop", "wake"):

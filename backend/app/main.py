@@ -101,6 +101,7 @@ from . import cloud_db
 from . import service_catalog
 from . import snapclient_control
 from . import lights
+from . import voice_commands
 
 
 agents = {
@@ -504,6 +505,22 @@ async def handy_transcribe(audio_file: str = Body(...)):
         raise HTTPException(400, str(e))
     except Exception as e:
         raise HTTPException(500, str(e))
+
+
+@app.post("/api/voice/command")
+async def voice_command(body: dict[str, Any] = Body(default={})):
+    """Browser-speech transcript -> MCP tool call (or knowledge lookup).
+
+    No paid key needed: the browser transcribes, and the deck's own MCP tool
+    registry executes the action through the hub gateway.
+    """
+    text = str(body.get("text") or "").strip()
+    if not text:
+        raise HTTPException(400, "text is required")
+    try:
+        return await asyncio.to_thread(voice_commands.handle, text, body.get("context"))
+    except Exception as exc:
+        raise HTTPException(500, str(exc))
 
 
 @app.get("/api/orchestrator/status")
