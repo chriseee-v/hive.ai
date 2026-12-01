@@ -37,8 +37,15 @@ AUDIO_EXT = (".mp3", ".m4a", ".aac", ".ogg", ".opus", ".flac", ".wav", ".m3u8", 
 
 
 def via_proxy(url):
+    if not PROXY:
+        return False
+    value = (url or "").strip().lower()
+    # ytsearch1:... has no hostname, but still hits YouTube and needs the
+    # residential proxy — otherwise EC2 gets bot-checked and bestaudio is empty.
+    if value.startswith(("ytsearch", "youtube:")):
+        return True
     h = "." + (urlparse(url).hostname or "").lower()
-    return bool(PROXY) and any(h.endswith(s) for s in YT_HOSTS)
+    return any(h.endswith(s) for s in YT_HOSTS)
 
 
 def log(*a): print(time.strftime("%H:%M:%S"), *a, file=sys.stderr, flush=True)
@@ -276,6 +283,7 @@ class Player:
             self.src = None
             return self.start(0.0)
         url, hdrs, _ = self.src
+        log("ffmpeg source", url[:140])
         cmd = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin"]
         if via_proxy(url): cmd += ["-http_proxy", PROXY]
         if hdrs: cmd += ["-headers", "".join(f"{k}: {v}\r\n" for k, v in hdrs.items() if "\n" not in f"{k}{v}")]
