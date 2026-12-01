@@ -86,7 +86,7 @@ def _sections() -> list[dict[str, str]]:
 
 
 STOPWORDS = {"the", "and", "for", "with", "what", "does", "do", "how", "can",
-             "you", "your", "from", "this", "that", "is", "are", "my", "it"}
+             "you", "your", "from", "this", "that", "is", "are", "my", "it", "tab", "tabs"}
 
 
 def retrieve(query: str, limit: int = 2) -> list[str]:
