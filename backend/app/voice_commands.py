@@ -130,15 +130,16 @@ def _tool_call(name: str, args: dict[str, Any]) -> str:
 
 def parse_music_target(text: str, context: dict[str, Any] | None) -> str | None:
     """Resolve a playback target from context or voice words."""
-    configured = (context or {}).get("musicTarget")
-    if configured and str(configured).strip():
-        return str(configured).strip()
     value = text.lower()
-    if re.search(r"\b(all|every)\s+(devices?|speakers?|rooms?)\b|\beverywhere\b|\ball\b", value):
+    # An explicit spoken target beats the saved selector.
+    if re.search(r"\b(all|every)\s+(devices?|speakers?|rooms?)\b|\beverywhere\b", value):
         return "all"
     for key in ("windows", "this pc", "ipad", "mac", "phone", "laptop"):
         if key in value:
             return key
+    configured = (context or {}).get("musicTarget")
+    if configured and str(configured).strip():
+        return str(configured).strip()
     return None
 
 
