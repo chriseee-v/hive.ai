@@ -37,7 +37,13 @@ export function VoiceControl({ active }: { active: Tab | "Today" }) {
       const response = await fetch(`${API}/api/voice/command`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ text: command, context: { tab: active } }),
+        body: JSON.stringify({
+          text: command,
+          context: {
+            tab: active,
+            musicTarget: window.localStorage.getItem("hivedeck.musicTarget") || "",
+          },
+        }),
       });
       const data = (await response.json()) as Reply;
       if (!response.ok) throw new Error((data as unknown as { detail?: string }).detail || "Voice command failed");

@@ -126,6 +126,8 @@ export function MusicView() {
   // jumping every 600ms. The server position re-syncs it on each poll.
   const [smoothPos, setSmoothPos] = useState<number | null>(null);
   const [deviceInfo, setDeviceInfo] = useState<DeviceStatus | null>(null);
+  const [target, setTarget] = useState(() =>
+    typeof window === "undefined" ? "all" : (window.localStorage.getItem("hivedeck.musicTarget") || "all"));
   const [searchText, setSearchText] = useState("");
   const [results, setResults] = useState<Track[]>([]);
   const [searching, setSearching] = useState(false);
@@ -155,6 +157,25 @@ export function MusicView() {
     const timer = setInterval(() => void load(), 600);
     return () => clearInterval(timer);
   }, [load, loadDevices]);
+
+  const chooseTarget = async (value: string) => {
+    setTarget(value);
+    window.localStorage.setItem("hivedeck.musicTarget", value);
+    const list = state?.speakers ?? [];
+    if (!list.length) return;
+    try {
+      for (const speaker of list) {
+        await post({ op: "on", id: speaker.id, value: value === "all" || speaker.id === value });
+      }
+      await load();
+      const label = value === "all"
+        ? "all devices"
+        : (list.find((speaker) => speaker.id === value)?.name ?? value);
+      setMessage(`Playing on ${label}.`);
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "Could not change playback target.");
+    }
+  };
 
   useEffect(() => {
     if (state?.status !== "playing" || seek !== null) return;
@@ -540,8 +561,23 @@ export function MusicView() {
         </div>
 
         <div className="border border-border bg-card p-4">
-          <div className="flex items-center gap-2 font-mono text-[11px] text-muted-foreground">
-            <SpeakerIcon className="h-4 w-4" />SPEAKERS · {speakers.length}
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 font-mono text-[11px] text-muted-foreground">
+              <SpeakerIcon className="h-4 w-4" />PLAYBACK TARGET · {speakers.length} device(s)
+            </div>
+            <select
+              aria-label="Playback target"
+              value={target}
+              onChange={(event) => void chooseTarget(event.target.value)}
+              className="h-9 border border-border bg-background px-2 text-xs outline-none focus:border-primary"
+            >
+              <option value="all">All connected devices</option>
+              {speakers.map((speaker) => (
+                <option key={speaker.id} value={speaker.id}>
+                  {speaker.name}{speaker.connected ? "" : " (away)"}
+                </option>
+              ))}
+            </select>
           </div>
           <div className="mt-2 space-y-2">
             {speakers.map((speaker) => (

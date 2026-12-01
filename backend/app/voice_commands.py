@@ -10,6 +10,7 @@ Destructive operations (shell, kill, delete) are intentionally not exposed.
 from __future__ import annotations
 
 import importlib.util
+import json
 import os
 import re
 from pathlib import Path
@@ -46,7 +47,8 @@ LIGHT_PRESETS = {
 }
 
 EXAMPLES = [
-    "what's playing", "play Waka Waka", "pause music", "next track",
+    "what's playing", "play Waka Waka", "play on all devices",
+    "play Waka Waka on Windows", "pause music", "next track",
     "set volume to 40", "lights on", "PS5 status", "list machines",
     "list tasks", "open Music", "what does the Compute tab do?",
 ]
@@ -107,15 +109,63 @@ def retrieve(query: str, limit: int = 2) -> list[str]:
     ]
 
 
-def _tool_call(name: str, args: dict[str, Any]) -> str:
-    result = _registry().call_tool(name, args)
+def _tool_result(name: str, args: dict[str, Any]) -> Any:
+    return _registry().call_tool(name, args)
+
+
+def _tool_text(result: Any) -> str:
     if not isinstance(result, dict):
         return str(result)[:2000]
     texts = [str(part.get("text", "")) for part in result.get("content", []) if isinstance(part, dict)]
-    answer = " ".join(texts).strip() or "Done."
-    if result.get("isError"):
+    return " ".join(texts).strip()
+
+
+def _tool_call(name: str, args: dict[str, Any]) -> str:
+    result = _tool_result(name, args)
+    answer = _tool_text(result) or "Done."
+    if isinstance(result, dict) and result.get("isError"):
         return "Hivedeck tool reported an error: " + answer[:400]
     return answer[:2500]
+
+
+def parse_music_target(text: str, context: dict[str, Any] | None) -> str | None:
+    """Resolve a playback target from context or voice words."""
+    configured = (context or {}).get("musicTarget")
+    if configured and str(configured).strip():
+        return str(configured).strip()
+    value = text.lower()
+    if re.search(r"\b(all|every)\s+(devices?|speakers?|rooms?)\b|\beverywhere\b|\ball\b", value):
+        return "all"
+    for key in ("windows", "this pc", "ipad", "mac", "phone", "laptop"):
+        if key in value:
+            return key
+    return None
+
+
+def route_music(target: str) -> str | None:
+    """Unmute the chosen snapcast client(s), mute the rest. Returns label."""
+    raw = _tool_text(_tool_result("hivedeck_api", {"path": "/music", "method": "GET"}))
+    try:
+        speakers = json.loads(raw).get("speakers") or []
+    except (ValueError, AttributeError):
+        return None
+    if not speakers:
+        return None
+    if target == "all":
+        chosen = speakers
+    else:
+        needle = target.lower().replace("this pc", "this-pc")
+        chosen = [s for s in speakers if needle in str(s.get("id", "")).lower()
+                  or needle in str(s.get("name", "")).lower()]
+    if not chosen:
+        return None
+    chosen_ids = {s.get("id") for s in chosen}
+    for speaker in speakers:
+        _tool_result("hivedeck_api", {
+            "path": "/music", "method": "POST",
+            "body": {"op": "on", "id": speaker.get("id"), "value": speaker.get("id") in chosen_ids},
+        })
+    return ", ".join(str(s.get("name") or s.get("id")) for s in chosen)
 
 
 def classify(text: str) -> tuple[str | None, dict[str, Any], str | None]:
@@ -144,7 +194,9 @@ def classify(text: str) -> tuple[str | None, dict[str, Any], str | None]:
 
     if re.search(r"\b(play|resume)\b", value):
         query = re.sub(r"^(play|resume)\s+", "", value).strip(" .!")
-        query = re.sub(r"\b(on|some music|a song|the music)\b", "", query).strip()
+        query = re.sub(r"\bon\s+(all|every)\s+(devices?|speakers?|rooms?)\b|\beverywhere\b", "", query)
+        query = re.sub(r"\bon\s+(windows|this\s*pc|ipad|mac|phone|laptop)\b", "", query)
+        query = re.sub(r"\b(on|some music|a song|the music)\b", "", query).strip(" .!")
         if query:
             return "music_search_play", {"query": query}, None
         return "music_resume", {}, None
@@ -212,7 +264,7 @@ def handle(text: str, context: dict[str, Any] | None = None) -> dict[str, Any]:
     }
 
     if intent == "help":
-        result["response"] = "I can control music, lights, PS5, tasks and machines, open any tab, and explain what each tab does. Try: " + ", ".join(EXAMPLES[:6])
+        result["response"] = "I can play music on the selected device or all devices, control lights, PS5, tasks and machines, open any tab, and explain what each tab does. Try: " + ", ".join(EXAMPLES[:6])
         return result
 
     if intent == "open_tab":
@@ -224,7 +276,15 @@ def handle(text: str, context: dict[str, Any] | None = None) -> dict[str, Any]:
         tool_name, build_args = TOOL_ACTIONS[intent]
         args = build_args(params)
         result["action"] = {"type": "mcp_tool", "tool": tool_name, "arguments": args}
-        result["response"] = _tool_call(tool_name, args)
+        prefix = ""
+        if intent in ("music_search_play", "music_resume", "music_play"):
+            target = parse_music_target(text, context)
+            if target:
+                routed = route_music(target)
+                if routed:
+                    prefix = f"Playing on {routed}. "
+                result["action"]["target"] = target
+        result["response"] = prefix + _tool_call(tool_name, args)
         return result
 
     result["knowledge"] = retrieve(text)
