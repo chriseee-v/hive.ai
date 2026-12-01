@@ -1,6 +1,6 @@
 # Hivedeck Deck — Tabs, Data, and What Happens in Each
 
-The deck is served from **EC2** at `https://hivedeck.perch-kingsnake.ts.net/`.
+The deck is served from **EC2** at `https://deck.hivedeck.online/`.
 
 ## Where the data comes from (important)
 
@@ -36,6 +36,10 @@ All API calls use `VITE_COMMAND_CENTRE_API_PORT=443` (the deck origin) and go th
 | **Music** | `/api/music`, `/api/music/search`, `/api/music/devices`, `POST /api/music` (EC2 Docker snapcast) | Now playing, queue, duration/position, master volume, speakers (connected/level/on), search results, stream port. | Search/add URL, play/pause/stop/next/prev, reorder queue, set master and per-speaker volume, toggle speakers. |
 | **Chat** | Embedded T3 Code iframe `https://hivedeck.perch-kingsnake.ts.net:3776/`; `/api/t3/status`, `/api/t3/telemetry` | T3 Code UI, provider availability, thread/run/subagent telemetry. | Chat with T3 Code, run tasks, use the **hivedeck MCP tools** (`hivedeck_shell`, `hivedeck_music_play`, etc.) to control machines and services. |
 | **Lights** | `/api/lights` (Windows agent) | Light availability, connected device, color, brightness, on/off, reactive mode. | Connect, turn on/off, presets (Red/Green/Blue/White/Warm/Purple/Cyan/Off), custom color, brightness, GRB/reactive mode. |
+| **Repos** | `/api/github` (EC2) | GitHub repository analysis, issues and code search. | Browse repositories, inspect issues and code. |
+| **Connect** | `/api/share`, `/api/invite`, device pairing (EC2 + hub) | Share QR codes, nearby WiFi devices, invitations and pairing links. | Share access, scan devices, invite users. |
+| **Automations** | n8n on the sibling subdomain `https://n8n.hivedeck.online/`, reached through the gate bridge `/n8n/bridge` | Embedded n8n workflow editor. | Create, edit and run n8n workflows that call back into the deck. |
+| **Compute** | `/api/compute/*`, `/api/compute/providers` (EC2) | External compute hosts: Kaggle, Colab and backup machines. | Start/stop compute sessions, check provider status, run jobs on backup hosts. |
 
 ---
 
