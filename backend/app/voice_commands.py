@@ -130,7 +130,7 @@ def _tool_call(name: str, args: dict[str, Any]) -> str:
 
 def parse_music_target(text: str, context: dict[str, Any] | None) -> str | None:
     """Resolve a playback target from context or voice words."""
-    value = text.lower()
+    value = text.lower().replace("-", " ")
     # An explicit spoken target beats the saved selector.
     if re.search(r"\b(all|every)\s+(devices?|speakers?|rooms?)\b|\beverywhere\b", value):
         return "all"
@@ -196,7 +196,7 @@ def classify(text: str) -> tuple[str | None, dict[str, Any], str | None]:
     if re.search(r"\b(play|resume)\b", value):
         query = re.sub(r"^(play|resume)\s+", "", value).strip(" .!")
         query = re.sub(r"\bon\s+(all|every)\s+(devices?|speakers?|rooms?)\b|\beverywhere\b", "", query)
-        query = re.sub(r"\bon\s+(windows|this\s*pc|ipad|mac|phone|laptop)\b", "", query)
+        query = re.sub(r"\bon\s+(windows|this[-\s]*pc|ipad|mac|phone|laptop)\b", "", query)
         query = re.sub(r"\b(on|some music|a song|the music)\b", "", query).strip(" .!")
         if query:
             return "music_search_play", {"query": query}, None
