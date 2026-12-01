@@ -63,7 +63,6 @@ import { DashboardFrame } from "@/components/deck/dashboard-frame";
 import { useWorkspace } from "@/components/deck/workspace-provider";
 import { SECTION_META } from "@/components/deck/navigation-data";
 import { AgentStatus } from "@/components/deck/agent-status";
-import { DemoAgents } from "@/components/deck/demo-agents";
 import { AgentDetails } from "@/components/deck/agent-details";
 import { AgentAvatarEditor } from "@/components/deck/agent-avatar-editor";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -130,14 +129,23 @@ type T3State = {
 };
 type T3Telemetry = {
   available: boolean;
+  threads?: { thread_id: string; title?: string; updated_at?: string }[];
   runs?: {
     run_id: string;
+    thread_id?: string;
     provider: string;
     status: string;
     requested_at: string;
     completed_at?: string | null;
   }[];
-  subagents?: { subagent_id: string; provider: string; status: string; updated_at: string }[];
+  subagents?: {
+    subagent_id: string;
+    thread_id?: string;
+    provider: string;
+    status: string;
+    origin?: string;
+    updated_at: string;
+  }[];
   provider_sessions?: {
     provider_session_id: string;
     provider: string;
@@ -146,6 +154,38 @@ type T3Telemetry = {
     updated_at: string;
   }[];
 };
+
+const T3_ACTIVE = new Set(["preparing", "queued", "starting", "running", "waiting", "in_progress", "pending"]);
+
+/** Swarm shows only live T3 Code runs and delegated subagents. */
+function liveT3Agents(telemetry: T3Telemetry | null): BackendAgent[] {
+  if (!telemetry?.available) return [];
+  const title = (id?: string) =>
+    telemetry.threads?.find((thread) => thread.thread_id === id)?.title || id?.slice(0, 8) || "thread";
+  const runs = (telemetry.runs ?? [])
+    .filter((run) => T3_ACTIVE.has(run.status.toLowerCase()))
+    .map<BackendAgent>((run) => ({
+      id: `t3-run-${run.run_id}`,
+      name: `T3 run · ${run.provider}`,
+      kind: "t3-code",
+      description: `${run.status} · ${title(run.thread_id)} · ${run.requested_at}`,
+      state: "running",
+      enabled: true,
+      requires_approval: false,
+    }));
+  const subagents = (telemetry.subagents ?? [])
+    .filter((agent) => T3_ACTIVE.has(agent.status.toLowerCase()))
+    .map<BackendAgent>((agent) => ({
+      id: `t3-sub-${agent.subagent_id}`,
+      name: `T3 subagent · ${agent.provider}`,
+      kind: "t3-code",
+      description: `${agent.status} · ${agent.origin ?? "delegated"} · ${title(agent.thread_id)}`,
+      state: "running",
+      enabled: true,
+      requires_approval: false,
+    }));
+  return [...runs, ...subagents];
+}
 
 function Deck() {
   const { state, dispatch } = useWorkspace();
@@ -345,6 +385,7 @@ function DeckPane({ paneTab }: { paneTab: Tab }) {
   const agent = s.agents.find((g) => g.id === sel) ?? null;
   const container = s.containers.find((c) => c.id === box) ?? null;
   const live = liveCount(s);
+  const t3AgentsList = liveT3Agents(t3Telemetry);
   const ask = (id: string) => {
     setSel(id);
     setInputFor(id);
@@ -361,11 +402,10 @@ function DeckPane({ paneTab }: { paneTab: Tab }) {
       onStopAll={() => void toggleSwarmPause()}
       swarmPaused={swarmPaused}
       dockerStatus={dockerStatus}
-      backendAgents={backendAgents}
+      backendAgents={t3AgentsList}
     >
       {tab !== "Chat" && tab !== "Inbox" && tab !== "Automations" && (
         <div className="flex justify-end gap-2">
-          {tab === "Swarm" && <Button variant="outline" className="h-11" onClick={() => setBuildOpen(true)}><Plus />Build an agent</Button>}
           <Button className="h-11" onClick={() => setDispatchOpen(true)}><Plus />Dispatch task</Button>
           <Button variant="secondary" size="icon" title={swarmPaused ? "Resume all tasks" : "Pause all running tasks"} aria-label={swarmPaused ? "Resume all tasks" : "Pause all running tasks"} onClick={() => void toggleSwarmPause()} disabled={stoppingAll} className="flex h-11 w-11 items-center justify-center rounded-md">
             {stoppingAll ? <LoaderCircle className="animate-spin" /> : swarmPaused ? <Play /> : <Pause />}
@@ -374,20 +414,19 @@ function DeckPane({ paneTab }: { paneTab: Tab }) {
       )}
       {tab === "Swarm" && (
         <>
-          <DemoAgents />
           <LiveSwarmOverview
-            agents={backendAgents}
+            agents={t3AgentsList}
             dockerStatus={dockerStatus}
             t3State={t3State}
             t3Telemetry={t3Telemetry}
           />
           <section className="grid min-h-0 flex-1 grid-cols-1 gap-4 @xl:grid-cols-3 @5xl:grid-cols-[1fr_1fr_1fr_1.18fr]">
-            {backendAgents.map((item) => (
+            {t3AgentsList.map((item) => (
               <BackendAgentCard key={item.id} agent={item} />
             ))}
-            {!backendAgents.length && (
+            {!t3AgentsList.length && (
               <div className="grid min-h-48 place-items-center border border-dashed border-border p-6 text-center text-sm text-muted-foreground @xl:col-span-3">
-                No backend agent state is available.
+                No active T3 Code agents. Start a thread or delegate a subagent in T3 Code — preview and built agents are not shown here.
               </div>
             )}
           </section>
@@ -477,7 +516,7 @@ function LiveSwarmOverview({
     <>
       <section className="grid grid-cols-2 gap-3 @xl:grid-cols-4">
         <div className="border border-border bg-card p-5">
-          <div className="font-mono text-[11px] text-muted-foreground">REGISTERED AGENTS</div>
+          <div className="font-mono text-[11px] text-muted-foreground">T3 CODE AGENTS</div>
           <div className="mt-2 font-mono text-4xl">{agents.length}</div>
         </div>
         <div className="border border-border bg-card p-5">

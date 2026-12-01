@@ -39,7 +39,7 @@ export function ConsoleShell({
 
   const meta: Record<Tab, { kicker: string; title: string; stats: Stat[] }> = {
     Swarm: {
-      kicker: "BACKEND AGENTS",
+      kicker: "T3 CODE AGENTS",
       title: agent ? `${agent.name} - ${agent.kind}` : "Swarm",
       stats: [
         { label: "Status", value: agent?.state ?? "-" },

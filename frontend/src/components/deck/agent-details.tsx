@@ -14,10 +14,16 @@ import { cn } from "@/lib/utils";
 const API = typeof window !== "undefined" ? `${window.location.protocol}//${window.location.hostname}:${import.meta.env["VITE_COMMAND_CENTRE_API_PORT"] ?? "8001"}` : "http://127.0.0.1:8001";
 export type InspectableAgent = { id: string; name: string; kind: string; state: "running" | "idle" | "stopped" | "blocked"; description?: string; demo?: boolean };
 async function read(path: string, method = "GET") {
-  const { data, error } = await supabase.auth.getSession();
-  if (error) throw error;
-  if (!data.session) throw new Error("Sign in to read private agent tasks and logs.");
-  const response = await fetch(`${API}${path}`, { method, headers: { Authorization: `Bearer ${data.session.access_token}` } });
+  const headers: Record<string, string> = {};
+  try {
+    const { data } = await supabase.auth.getSession();
+    const token = data.session?.access_token
+      ?? window.localStorage.getItem("command-centre-remote-token");
+    if (token) headers.Authorization = `Bearer ${token}`;
+  } catch {
+    // A missing Supabase session is fine — the deck gate already gates /api.
+  }
+  const response = await fetch(`${API}${path}`, { method, headers });
   const value = await response.json().catch(() => ({}));
   if (!response.ok) throw new Error(typeof value.detail === "string" ? value.detail : "Your Command Centre does not support agent logs yet.");
   return value;
@@ -37,7 +43,7 @@ export function AgentDetails({ agent, onClose }: { agent: InspectableAgent | nul
 
   useEffect(() => {
     setTasks([]); setChosenTask(null); setRows([]); setError(""); setFollow(true); setConnection(agent?.demo ? "Demo preview" : "Connecting");
-    if (!agent || agent.demo) return;
+    if (!agent || agent.demo || agent.id.startsWith("t3-")) return;
     let disposed = false;
     const load = async () => {
       try {
@@ -46,6 +52,52 @@ export function AgentDetails({ agent, onClose }: { agent: InspectableAgent | nul
       } catch (reason) { if (!disposed) { setError(reason instanceof Error ? reason.message : "Could not read agent tasks."); setConnection("Disconnected"); } }
     };
     void load(); const timer = window.setInterval(() => void load(), 5000);
+    return () => { disposed = true; window.clearInterval(timer); };
+  }, [agent?.id, retry]);
+
+  // T3 Code runs/subagents have no backend task log; show their live telemetry
+  // state instead so selecting an agent still produces useful output.
+  useEffect(() => {
+    if (!agent?.id.startsWith("t3-")) return;
+    let disposed = false;
+    const load = async () => {
+      try {
+        const telemetry = await read("/api/t3/telemetry");
+        const id = agent.id.replace(/^t3-(run|sub)-/, "");
+        const isRun = agent.id.startsWith("t3-run-");
+        const item = isRun
+          ? (telemetry.runs ?? []).find((run: { run_id: string }) => run.run_id === id)
+          : (telemetry.subagents ?? []).find((sub: { subagent_id: string }) => sub.subagent_id === id);
+        const thread = (telemetry.threads ?? []).find(
+          (entry: { thread_id?: string }) => entry.thread_id === item?.thread_id,
+        );
+        const rows: AgentLogRow[] = [];
+        let sequence = 0;
+        const add = (event: string, text: string, at?: string) => rows.push({
+          id: `t3-${sequence}`, at: at ?? new Date().toISOString(), event,
+          text, level: "info", sequence: ++sequence,
+        });
+        add("t3.agent", `${agent.name} (${id})`);
+        if (thread?.title) add("t3.thread", `Thread: ${thread.title}`);
+        add("t3.status", `Status: ${item?.status ?? "no longer in telemetry"}`);
+        if (item?.requested_at) add("t3.requested", `Requested: ${item.requested_at}`, item.requested_at);
+        if (item?.updated_at) add("t3.updated", `Updated: ${item.updated_at}`, item.updated_at);
+        if (item?.completed_at) add("t3.completed", `Completed: ${item.completed_at}`, item.completed_at);
+        if (!disposed) {
+          setTasks([]);
+          setRows(rows);
+          setConnection(telemetry.available ? "T3 telemetry" : "T3 telemetry unavailable");
+          setError("");
+        }
+      } catch (reason) {
+        if (!disposed) {
+          setConnection("Disconnected");
+          setError(reason instanceof Error ? reason.message : "Could not read T3 telemetry.");
+        }
+      }
+    };
+    void load();
+    const timer = window.setInterval(() => void load(), 5000);
     return () => { disposed = true; window.clearInterval(timer); };
   }, [agent?.id, retry]);
 

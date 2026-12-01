@@ -243,6 +243,12 @@ export function MusicView() {
           </div>
         )}
 
+        {state?.available && !speakers.some((speaker) => speaker.connected) && (
+          <div className="border border-foreground/40 bg-secondary/10 p-4 text-sm text-foreground">
+            No speaker is connected. Sound comes from the Windows snapclient (this-pc), not this browser — start the Windows agent to hear playback.
+          </div>
+        )}
+
         <div className="border border-border bg-card p-4">
           <div className="flex items-center gap-2 font-mono text-[11px] text-muted-foreground">
             <Music2 className="h-4 w-4" />
@@ -270,6 +276,7 @@ export function MusicView() {
               Resolving the link — play starts as soon as the stream is ready.
             </div>
           )}
+          {state?.error && <p className="mt-2 text-xs text-destructive">{state.error}</p>}
           <div className="mt-3 flex flex-wrap items-center gap-2">
             <DeckButton
               type="button"
@@ -281,8 +288,8 @@ export function MusicView() {
             </DeckButton>
             <DeckButton
               type="button"
-              disabled={busy || !state?.available || state?.status === "loading"}
-              title={state?.status === "loading" ? "The link is still being resolved" : undefined}
+              disabled={busy || !state?.available || state?.status === "loading" || (!current && !queue.length)}
+              title={state?.status === "loading" ? "The link is still being resolved" : !current && !queue.length ? "Add a song first" : undefined}
               onClick={() => void act({ op: state?.status === "playing" ? "pause" : "play" })}
               className="h-11 rounded-full bg-foreground px-5 font-mono text-[11px] uppercase text-background disabled:opacity-40"
             >
