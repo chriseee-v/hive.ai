@@ -85,6 +85,7 @@ from . import blueprints
 from . import input_control
 from . import remote_pairing
 from . import compute_providers
+from . import fan_control
 from . import sessions
 from . import changes
 from . import network_status
@@ -2830,4 +2831,39 @@ async def api_compute_template(provider: str, request: Request, authorization: s
         return await asyncio.to_thread(compute_providers.worker_template, provider)
     except ValueError as exc:
         raise HTTPException(404, str(exc))
+
+
+# -- Fan / thermal controls --
+
+@app.get("/api/fan/status")
+async def api_fan_status(request: Request, authorization: str | None = Header(default=None)):
+    _compute_guard(request, authorization)
+    return await asyncio.to_thread(fan_control.status)
+
+
+@app.get("/api/fan/hogs")
+async def api_fan_hogs(request: Request, authorization: str | None = Header(default=None)):
+    _compute_guard(request, authorization)
+    return await asyncio.to_thread(fan_control.find_cpu_hogs)
+
+
+@app.post("/api/fan/power-plan")
+async def api_fan_power_plan(request: Request, body: dict[str, Any] = Body(default={}), authorization: str | None = Header(default=None)):
+    _compute_guard(request, authorization)
+    try:
+        return await asyncio.to_thread(fan_control.set_power_plan, str(body.get("plan") or ""))
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+
+
+@app.post("/api/fan/cooler-boost")
+async def api_fan_cooler_boost(request: Request, authorization: str | None = Header(default=None)):
+    _compute_guard(request, authorization)
+    return await asyncio.to_thread(fan_control.cooler_boost)
+
+
+@app.post("/api/fan/folding")
+async def api_fan_folding(request: Request, body: dict[str, Any] = Body(default={}), authorization: str | None = Header(default=None)):
+    _compute_guard(request, authorization)
+    return await asyncio.to_thread(fan_control.stop_folding, bool(body.get("enable", False)))
 

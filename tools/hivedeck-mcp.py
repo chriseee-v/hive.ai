@@ -579,6 +579,50 @@ def t_services(args):
     return "\n".join(out) or "No services"
 
 
+def t_fan_status(args):
+    data = api("GET", "/fan/status", timeout=60)
+    lines = ["=== Fan / Thermal ===",
+             "CPU load: %s%%" % data.get("cpu_load_percent"),
+             "CPU temp: %s" % (("%s C" % data["cpu_temp_c"]) if data.get("cpu_temp_c") is not None else "unavailable"),
+             "Power plan: %s" % data.get("power_plan"),
+             "GPU: %s" % data.get("gpu", "unavailable")]
+    procs = data.get("top_processes_by_cpu_time") or []
+    if procs:
+        lines.append("\nTop processes by total CPU time:")
+        lines += ["  %-20s %s s" % (p.get("name"), p.get("cpu_seconds")) for p in procs]
+    if data.get("note"):
+        lines.append("\n" + data["note"])
+    return "\n".join(lines)
+
+
+def t_fan_hogs(args):
+    data = api("GET", "/fan/hogs", timeout=60)
+    hogs = data.get("hogs") or []
+    if not hogs:
+        return "No known CPU-heavy processes detected"
+    return "\n".join("%-18s %6s%% of one core (machine has %s logical cores)" %
+                     (h["process"], h["cpu_percent"], data.get("cpu_cores")) for h in hogs)
+
+
+def t_fan_power(args):
+    plan = (args.get("plan") or "").strip()
+    if not plan:
+        raise ApiError(400, "plan is required: balanced, power-saver, high-performance, ultimate")
+    data = api("POST", "/fan/power-plan", {"plan": plan}, timeout=40)
+    return "Power plan set to %s\n%s" % (data.get("plan"), data.get("active", ""))
+
+
+def t_fan_boost(args):
+    data = api("POST", "/fan/cooler-boost", {}, timeout=40)
+    return "Cooler Boost toggle: %s\n%s" % (data.get("action"), data.get("note", ""))
+
+
+def t_fan_folding(args):
+    enable = bool(args.get("enable", False))
+    data = api("POST", "/fan/folding", {"enable": enable}, timeout=60)
+    return "%s\n%s" % (data.get("action"), data.get("note", ""))
+
+
 def t_install_mcp(args):
     dev = resolve(args.get("machine", ""))
     if dev.get("_local"):
@@ -751,6 +795,36 @@ TOOLS = [
         "description": "Full catalog of Hivedeck services and their API endpoints.",
         "inputSchema": _obj(),
         "_fn": t_services,
+    },
+    {
+        "name": "hivedeck_fan_status",
+        "description": "Windows fan/thermal status: CPU load, temperature, power plan, GPU and top CPU consumers. Explains why the fan is loud.",
+        "inputSchema": _obj(),
+        "_fn": t_fan_status,
+    },
+    {
+        "name": "hivedeck_fan_hogs",
+        "description": "Sample per-process CPU usage to find what is actually loading the CPU and spinning the fan.",
+        "inputSchema": _obj(),
+        "_fn": t_fan_hogs,
+    },
+    {
+        "name": "hivedeck_fan_power_plan",
+        "description": "Set the Windows power plan to influence heat/fan: balanced, power-saver, high-performance, ultimate.",
+        "inputSchema": _obj({"plan": {"type": "string", "description": "Power plan name."}}, ["plan"]),
+        "_fn": t_fan_power,
+    },
+    {
+        "name": "hivedeck_fan_cooler_boost",
+        "description": "Toggle MSI Cooler Boost (Fn+F7) to force maximum fan on MSI laptops.",
+        "inputSchema": _obj(),
+        "_fn": t_fan_boost,
+    },
+    {
+        "name": "hivedeck_fan_folding",
+        "description": "Stop or start the WinZip Folding@Home CPU worker — a common cause of an always-running fan.",
+        "inputSchema": _obj({"enable": {"type": "boolean", "description": "true = start it, false = stop it."}}, ["enable"]),
+        "_fn": t_fan_folding,
     },
     {
         "name": "hivedeck_install_mcp",
