@@ -242,13 +242,16 @@ export function ConnectView() {
                 {invite.expires_at && <p className="mt-1 text-[11px] text-muted-foreground">Expires {String(invite.expires_at).slice(0, 16).replace("T", " ")}</p>}
               </div>
               <div className="grid gap-2 sm:grid-cols-2">
-                {(["windows", "linux"] as const).map((os) => (
-                  <div key={os}>
-                    <div className="font-mono text-[10px] uppercase tracking-widest text-muted-foreground">{os}</div>
-                    <pre className="mt-1 overflow-x-auto border border-border bg-background p-2 font-mono text-[10px] whitespace-pre-wrap">{invite.commands[os]}</pre>
-                    <button onClick={() => copy(invite.commands[os], `${os} command`)} className="mt-1 border border-border px-2 py-1 font-mono text-[10px]">copy</button>
-                  </div>
-                ))}
+                <div>
+                  <div className="font-mono text-[10px] uppercase tracking-widest text-muted-foreground">windows</div>
+                  <button onClick={() => downloadWindowsSetup(invite.code)} className="mt-1 w-full border border-border bg-background px-3 py-2 font-mono text-[11px] hover:bg-muted/40">Download Windows setup</button>
+                  <p className="mt-1 text-[10px] text-muted-foreground">Downloads a .ps1 that sets the pairing code and runs the installer.</p>
+                </div>
+                <div>
+                  <div className="font-mono text-[10px] uppercase tracking-widest text-muted-foreground">linux</div>
+                  <pre className="mt-1 overflow-x-auto border border-border bg-background p-2 font-mono text-[10px] whitespace-pre-wrap">{invite.commands.linux}</pre>
+                  <button onClick={() => copy(invite.commands.linux, "linux command")} className="mt-1 border border-border px-2 py-1 font-mono text-[10px]">copy</button>
+                </div>
               </div>
             </div>
           </div>
