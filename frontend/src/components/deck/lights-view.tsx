@@ -7,11 +7,9 @@ import { Slider } from "@/components/ui/slider";
 import { toast } from "sonner";
 import { LedColorPicker } from "@/components/deck/led-color-picker";
 import { ledColorRequest } from "@/lib/led-color";
+import { commandCentreApi } from "@/lib/command-centre-api";
 
-const API =
-  typeof window !== "undefined"
-    ? `${window.location.protocol}//${window.location.hostname}:${import.meta.env["VITE_COMMAND_CENTRE_API_PORT"] ?? "8001"}`
-    : (import.meta.env["VITE_COMMAND_CENTRE_API"] ?? "http://127.0.0.1:8001");
+const API = commandCentreApi();
 
 type LightsState = {
   available: boolean;

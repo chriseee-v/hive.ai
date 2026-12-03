@@ -1,10 +1,8 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { toast } from "sonner";
+import { commandCentreApi } from "@/lib/command-centre-api";
 
-const API =
-  typeof window !== "undefined"
-    ? `${window.location.protocol}//${window.location.hostname}:${import.meta.env["VITE_COMMAND_CENTRE_API_PORT"] ?? "8001"}`
-    : "http://127.0.0.1:8001";
+const API = commandCentreApi();
 
 type ShareInfo = {
   public_url: string;
@@ -45,6 +43,17 @@ const post = <T,>(path: string, body: unknown) =>
 
 function copy(text: string, label: string) {
   navigator.clipboard.writeText(text).then(() => toast.success(`${label} copied`)).catch(() => toast.error("Copy failed"));
+}
+
+function downloadWindowsSetup(code: string) {
+  const script = `$ErrorActionPreference = 'Stop'\n$env:HIVEDECK_PAIRING_CODE = '${code.replaceAll("'", "''")}'\nirm https://raw.githubusercontent.com/chriseee-v/hive.ai/main/installer/join.ps1 | iex\n`;
+  const url = URL.createObjectURL(new Blob([script], { type: "text/plain" }));
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = "hivedeck-setup.ps1";
+  link.click();
+  URL.revokeObjectURL(url);
+  toast.success("Windows setup script downloaded");
 }
 
 function QR({ src, caption }: { src: string; caption: string }) {
@@ -228,6 +237,7 @@ export function ConnectView() {
                 <div className="flex items-center gap-2">
                   <code className="text-sm">{invite.code}</code>
                   <button onClick={() => copy(invite.code, "Pairing code")} className="border border-border px-2 py-1 font-mono text-[10px]">copy</button>
+                  <button onClick={() => downloadWindowsSetup(invite.code)} className="border border-border px-2 py-1 font-mono text-[10px]">download Windows setup</button>
                 </div>
                 {invite.expires_at && <p className="mt-1 text-[11px] text-muted-foreground">Expires {String(invite.expires_at).slice(0, 16).replace("T", " ")}</p>}
               </div>
