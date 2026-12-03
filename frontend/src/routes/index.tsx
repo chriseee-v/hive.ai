@@ -66,7 +66,7 @@ import { AgentStatus } from "@/components/deck/agent-status";
 import { AgentDetails } from "@/components/deck/agent-details";
 import { AgentAvatarEditor } from "@/components/deck/agent-avatar-editor";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { Cpu, LoaderCircle, Pause, Play, Plus, SkipBack, SkipForward, Square, Volume2, VolumeX, X, Columns2, Rows2, LayoutGrid, Pencil, ScrollText } from "lucide-react";
+import { Bot, Cpu, LoaderCircle, Pause, Play, Plus, SkipBack, SkipForward, Square, Volume2, VolumeX, X, Columns2, Rows2, LayoutGrid, Pencil, ScrollText } from "lucide-react";
 
 const API =
   typeof window !== "undefined"
@@ -407,6 +407,9 @@ function DeckPane({ paneTab }: { paneTab: Tab }) {
       {tab !== "Chat" && tab !== "Inbox" && tab !== "Automations" && (
         <div className="flex justify-end gap-2">
           <Button className="h-11" onClick={() => setDispatchOpen(true)}><Plus />Dispatch task</Button>
+          {tab === "Swarm" && (
+            <Button variant="secondary" className="h-11" title="Build a new agent" onClick={() => setBuildOpen(true)}><Bot />Build agent</Button>
+          )}
           <Button variant="secondary" size="icon" title={swarmPaused ? "Resume all tasks" : "Pause all running tasks"} aria-label={swarmPaused ? "Resume all tasks" : "Pause all running tasks"} onClick={() => void toggleSwarmPause()} disabled={stoppingAll} className="flex h-11 w-11 items-center justify-center rounded-md">
             {stoppingAll ? <LoaderCircle className="animate-spin" /> : swarmPaused ? <Play /> : <Pause />}
           </Button>
