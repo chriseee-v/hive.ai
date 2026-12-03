@@ -15,6 +15,9 @@ $env:COMMAND_CENTRE_API_HOST = '0.0.0.0'
 $env:COMMAND_CENTRE_API_PORT = '8001'
 $env:COMMAND_CENTRE_MUSIC_API = 'http://100.100.248.8:1791'
 $env:COMMAND_CENTRE_MUSIC_SERVER = '100.100.248.8'
+$env:COMMAND_CENTRE_HUB_URL = 'https://hivedeck.perch-kingsnake.ts.net:8787'
+$env:COMMAND_CENTRE_HUB_USER = 'admin'
+$env:COMMAND_CENTRE_HUB_PASSWORD = 'kXj7Za6bLwP1H503qRqTBGAC'
 
 # --headless prevents a console window flashing on every restart.
 Start-Process -FilePath 'conhost.exe' `
