@@ -49,6 +49,7 @@ const post = (body: unknown) =>
 export function LightsView() {
   const [state, setState] = useState<LightsState | null>(null);
   const [loading, setLoading] = useState(false);
+  const [connectionAction, setConnectionAction] = useState<"connect" | "disconnect" | null>(null);
   const [colorInput, setColorInput] = useState("FFFFFF");
   const colorDirty = useRef(false);
   const [grb, setGrb] = useState(false);
@@ -67,14 +68,23 @@ export function LightsView() {
   useEffect(() => {
     // Auto-connect on mount
     (async () => {
+      setLoading(true);
+      setConnectionAction("connect");
       try { await post({ op: "connect", grb }); } catch { /* ignore */ }
-      await refresh();
+      try {
+        await refresh();
+      } finally {
+        setLoading(false);
+        setConnectionAction(null);
+      }
     })();
     const id = setInterval(refresh, 5000);
     return () => clearInterval(id);
   }, [refresh]);
 
   const act = async (body: unknown, msg?: string) => {
+    const op = (body as { op?: string }).op;
+    if (op === "connect" || op === "disconnect") setConnectionAction(op);
     setLoading(true);
     try {
       await post({ ...(body as object), grb });
@@ -84,6 +94,7 @@ export function LightsView() {
       toast.error((e as Error).message);
     } finally {
       setLoading(false);
+      setConnectionAction(null);
     }
   };
 
@@ -109,7 +120,9 @@ export function LightsView() {
           <CardTitle className="flex items-center justify-between">
             <span>Lights</span>
             <span className="text-xs text-muted-foreground">
-              {state?.available ? (state?.name || state?.device || "connected") : "unavailable"}
+              {state?.available
+                ? `${state?.name || state?.device || "Light controller"} · ${state?.connected ? "connected" : "not connected"}`
+                : "unavailable"}
             </span>
           </CardTitle>
         </CardHeader>
@@ -117,8 +130,13 @@ export function LightsView() {
           {!state?.available ? (
             <p className="text-sm text-destructive">{state?.error || "Light controller not available."}</p>
           ) : null}
-          {state?.reactiveError ? (
+          {state?.reactive && state?.reactiveError ? (
             <p className="text-sm text-foreground">Reactive: {state.reactiveError}</p>
+          ) : null}
+          {state?.available && !state.connected ? (
+            <p className="text-sm text-muted-foreground">
+              The saved controller is not connected. Make sure the light is powered on and disconnected from its phone app, then press Connect.
+            </p>
           ) : null}
 
           <div className="flex items-center gap-3">
@@ -127,8 +145,22 @@ export function LightsView() {
               style={{ backgroundColor: `#${color}` }}
             />
             <div className="flex flex-wrap gap-2">
-              <Button size="sm" disabled={loading || !state?.available} onClick={() => act({ op: "connect" }, "Connecting...")}>
-                Connect
+              <Button
+                size="sm"
+                disabled={loading || !state?.available}
+                className={state?.connected ? "text-red-500 disabled:opacity-100" : undefined}
+                onClick={() => act(
+                  { op: state?.connected ? "disconnect" : "connect" },
+                  state?.connected ? "Disconnected" : "Connected",
+                )}
+              >
+                {connectionAction === "connect"
+                  ? "Connecting..."
+                  : connectionAction === "disconnect"
+                    ? "Disconnecting..."
+                    : state?.connected
+                      ? "Disconnect"
+                      : "Connect"}
               </Button>
               <Button size="sm" disabled={loading || !state?.available} onClick={() => act({ op: "on" }, "Lights on")}>
                 On

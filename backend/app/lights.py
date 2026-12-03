@@ -112,14 +112,39 @@ def _disconnect_light() -> None:
         _light = None
 
 
+def _stop_reactive() -> None:
+    global _reactive_proc
+    process = _reactive_proc
+    if process is None:
+        return
+    if process.poll() is not None:
+        _reactive_proc = None
+        return
+
+    stop_file = ROOT / "bojia_stop.txt"
+    stop_file.write_text("stop", encoding="utf-8")
+    try:
+        try:
+            process.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait(timeout=3)
+        _reactive_proc = None
+    finally:
+        try:
+            stop_file.unlink()
+        except FileNotFoundError:
+            pass
+
+
 def view() -> dict[str, Any]:
     cfg = _config()
-    connected = False
-    try:
-        connected = _light is not None and _light.client is not None and _light.client.is_connected
-    except Exception:
-        connected = False
     reactive = _reactive_proc is not None and _reactive_proc.poll() is None
+    connected = reactive
+    try:
+        connected = connected or (_light is not None and _light.client is not None and _light.client.is_connected)
+    except Exception:
+        pass
     reactive_error = None
     if not reactive and (ROOT / "bojia_reactive.log").exists():
         try:
@@ -154,6 +179,18 @@ def apply(body: dict[str, Any]) -> dict[str, Any]:
     elif grb is False:
         bc.CHANNEL_ORDER = "rgb"
 
+    if op == "disconnect":
+        try:
+            _stop_reactive()
+            with _lock:
+                light = _light
+                if light is not None and light.client is not None and light.client.is_connected:
+                    _submit(light.disconnect(), timeout=10.0)
+                _light = None
+            return {"ok": True, "connected": False, "reactive": False}
+        except Exception as exc:  # noqa: BLE001
+            return {"ok": False, "error": str(exc)}
+
     if op == "reactive":
         action = str(body.get("action") or "start").lower()
         if action == "start":
@@ -170,7 +207,7 @@ def apply(body: dict[str, Any]) -> dict[str, Any]:
                 pass
             sensitivity = float(body.get("sensitivity", 1.0))
             use_mic = bool(body.get("mic", False))
-            args = [sys.executable if False else "py", str(ROOT / "bojia_control.py"), "--reactive",
+            args = [sys.executable, str(ROOT / "bojia_control.py"), "--reactive",
                     "--reactive-sensitivity", str(sensitivity)]
             if use_mic:
                 args.append("--reactive-mic")
@@ -198,21 +235,10 @@ def apply(body: dict[str, Any]) -> dict[str, Any]:
                 return {"ok": False, "error": f"reactive failed: {err.strip() or 'unknown error'}"}
             return {"ok": True, "reactive": True}
         if action == "stop":
-            stop_file = ROOT / "bojia_stop.txt"
             try:
-                stop_file.write_text("stop", encoding="utf-8")
-            except OSError:
-                pass
-            if _reactive_proc is not None:
-                try:
-                    _reactive_proc.wait(timeout=10)
-                except subprocess.TimeoutExpired:
-                    _reactive_proc.kill()
-                _reactive_proc = None
-            try:
-                stop_file.unlink()
-            except FileNotFoundError:
-                pass
+                _stop_reactive()
+            except Exception as exc:  # noqa: BLE001
+                return {"ok": False, "error": str(exc)}
             return {"ok": True, "reactive": False}
         return {"ok": False, "error": f"unknown reactive action: {action}"}
 

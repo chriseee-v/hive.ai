@@ -23,6 +23,17 @@ export function DashboardFrame({ active, children, contained = false, actions }:
   const [now, setNow] = useState<Date | null>(null);
   const tabs = useRef<HTMLElement>(null);
   useEffect(() => { tabs.current?.querySelector('[aria-current="page"]')?.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "instant" }); }, [active]);
+  useEffect(() => {
+    const node = tabs.current;
+    if (!node) return;
+    const handleWheel = (event: WheelEvent) => {
+      if (Math.abs(event.deltaY) <= Math.abs(event.deltaX) || node.scrollWidth <= node.clientWidth) return;
+      event.preventDefault();
+      node.scrollLeft += event.deltaY;
+    };
+    node.addEventListener("wheel", handleWheel, { passive: false });
+    return () => node.removeEventListener("wheel", handleWheel);
+  }, []);
   useEffect(() => { setNow(new Date()); const id = setInterval(() => setNow(new Date()), 30000); return () => clearInterval(id); }, []);
   const go = (tab: Tab, split = false) => { setSearchOpen(false); setQuery(""); workspace.dispatch({ type: "open", tab, current, split }); void navigate({ to: "/", search: { tab } }); };
   const hits = TABS.filter((tab) => `${tab} ${SECTION_META[tab].label} ${SECTION_META[tab].hint}`.toLowerCase().includes(query.trim().toLowerCase()));
@@ -54,14 +65,7 @@ export function DashboardFrame({ active, children, contained = false, actions }:
           <span className="ml-auto hidden shrink-0 font-mono text-[11px] text-muted-foreground sm:block">{now?.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) ?? "--:--"}</span>
         </div>
         <nav ref={tabs} aria-label="Top tabs"
-          onWheel={(event) => {
-            const node = tabs.current;
-            if (!node) return;
-            if (Math.abs(event.deltaY) > Math.abs(event.deltaX)) {
-              node.scrollLeft += event.deltaY;
-            }
-          }}
-          className="no-scrollbar flex w-full min-w-0 snap-x gap-1 overflow-x-auto overscroll-x-contain px-4 lg:px-7 [scrollbar-width:thin]">
+          className="no-scrollbar flex w-full min-w-0 snap-x gap-1 overflow-x-auto overscroll-x-contain overscroll-y-contain px-4 lg:px-7 [scrollbar-width:thin]">
           {["Today" as const, ...TABS.filter((tab) => tab !== "Chat")].map((tab) => { const Icon = tab === "Today" ? TodayIcon : SECTION_META[tab].icon; return <Button key={tab} asChild={tab === "Today"} variant="ghost" onClick={tab === "Today" ? undefined : () => go(tab)} aria-current={active === tab ? "page" : undefined} className={cn("h-12 shrink-0 snap-start rounded-none border-b-2 px-3 text-xs hover:bg-secondary hover:text-foreground", active === tab ? "border-foreground text-foreground" : "border-transparent text-muted-foreground")}>
             {tab === "Today" ? <Link to="/today"><Icon />Today</Link> : <><Icon />{SECTION_META[tab].label}{workspace.state.enabled && workspace.state.tabs.includes(tab) && <span className="h-1 w-1 shrink-0 bg-foreground" aria-label="Open in workspace" />}</>}
           </Button>; })}

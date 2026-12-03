@@ -56,6 +56,15 @@ function downloadWindowsSetup(code: string) {
   toast.success("Windows setup script downloaded");
 }
 
+function localUrl(path = "") {
+  if (typeof window === "undefined") return path;
+  return `${window.location.origin}${path}`;
+}
+
+function localInviteUrl(code: string) {
+  return localUrl(`/invite?code=${encodeURIComponent(code)}`);
+}
+
 function QR({ src, caption }: { src: string; caption: string }) {
   return (
     <div className="flex flex-col items-center gap-2">
@@ -85,8 +94,8 @@ export function ConnectView() {
       try {
         const data = await call<ShareInfo>("/api/share/info");
         if (alive) setInfo(data);
-        if (alive && data.public_url) {
-          const qr = await call<{ qr: string }>("/api/share/qr?text=" + encodeURIComponent(data.public_url));
+        if (alive) {
+          const qr = await call<{ qr: string }>("/api/share/qr?text=" + encodeURIComponent(localUrl("/")));
           if (alive) setDeckQR(qr.qr);
         }
       } catch (e) {
@@ -130,7 +139,7 @@ export function ConnectView() {
   useEffect(() => {
     let alive = true;
     if (invite?.url) {
-      call<{ qr: string }>("/api/share/qr?text=" + encodeURIComponent(invite.url))
+      call<{ qr: string }>("/api/share/qr?text=" + encodeURIComponent(localInviteUrl(invite.code)))
         .then((d) => { if (alive) setInviteQR(d.qr); })
         .catch(() => {});
     }
@@ -150,10 +159,10 @@ export function ConnectView() {
             {deckQR ? <QR src={deckQR} caption="scan to open" /> : <div className="h-44 w-44 animate-pulse bg-muted" />}
             <div className="min-w-0 flex-1 space-y-3">
               <div>
-                <div className="font-mono text-[10px] uppercase tracking-widest text-muted-foreground">Public URL</div>
+                <div className="font-mono text-[10px] uppercase tracking-widest text-muted-foreground">Local LAN URL</div>
                 <div className="flex items-center gap-2">
-                  <code className="min-w-0 flex-1 truncate text-xs">{info?.public_url || "—"}</code>
-                  <button onClick={() => copy(info?.public_url || "", "URL")} className="shrink-0 border border-border px-2 py-1 font-mono text-[10px]">copy</button>
+                  <code className="min-w-0 flex-1 truncate text-xs">{localUrl("/")}</code>
+                  <button onClick={() => copy(localUrl("/"), "URL")} className="shrink-0 border border-border px-2 py-1 font-mono text-[10px]">copy</button>
                 </div>
               </div>
               <div>
@@ -228,8 +237,8 @@ export function ConnectView() {
               <div>
                 <div className="font-mono text-[10px] uppercase tracking-widest text-muted-foreground">Invite link</div>
                 <div className="flex items-center gap-2">
-                  <code className="min-w-0 flex-1 truncate text-xs">{invite.url}</code>
-                  <button onClick={() => copy(invite.url, "Invite link")} className="border border-border px-2 py-1 font-mono text-[10px]">copy</button>
+                  <code className="min-w-0 flex-1 truncate text-xs">{localInviteUrl(invite.code)}</code>
+                  <button onClick={() => copy(localInviteUrl(invite.code), "Invite link")} className="border border-border px-2 py-1 font-mono text-[10px]">copy</button>
                 </div>
               </div>
               <div>
