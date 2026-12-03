@@ -85,6 +85,7 @@ from . import blueprints
 from . import input_control
 from . import remote_pairing
 from . import compute_providers
+from . import wake_on_lan
 from . import sessions
 from . import changes
 from . import network_status
@@ -2830,4 +2831,44 @@ async def api_compute_template(provider: str, request: Request, authorization: s
         return await asyncio.to_thread(compute_providers.worker_template, provider)
     except ValueError as exc:
         raise HTTPException(404, str(exc))
+
+
+# -- Wake-on-LAN --
+
+@app.get("/api/wol/targets")
+async def api_wol_targets(request: Request, authorization: str | None = Header(default=None)):
+    _compute_guard(request, authorization)
+    return {"targets": await asyncio.to_thread(wake_on_lan.targets)}
+
+
+@app.post("/api/wol/targets")
+async def api_wol_set_target(request: Request, body: dict[str, Any] = Body(default={}), authorization: str | None = Header(default=None)):
+    _compute_guard(request, authorization)
+    try:
+        return await asyncio.to_thread(
+            wake_on_lan.set_target,
+            str(body.get("name") or ""),
+            str(body.get("mac") or ""),
+            str(body.get("broadcast") or "255.255.255.255"),
+            int(body.get("port") or 9),
+            str(body.get("ip") or ""),
+            str(body.get("note") or ""),
+        )
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+
+
+@app.post("/api/wol/wake")
+async def api_wol_wake(request: Request, body: dict[str, Any] = Body(default={}), authorization: str | None = Header(default=None)):
+    _compute_guard(request, authorization)
+    try:
+        return await asyncio.to_thread(
+            wake_on_lan.wake,
+            str(body.get("name") or ""),
+            str(body.get("mac") or ""),
+            str(body.get("broadcast") or ""),
+            int(body.get("port") or 0),
+        )
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
 

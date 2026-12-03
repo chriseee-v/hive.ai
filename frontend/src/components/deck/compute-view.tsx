@@ -59,8 +59,59 @@ function Field({ label, value, onChange, type = "text" }: { label: string; value
   );
 }
 
+function WakePanel() {
+  const [targets, setTargets] = useState<Record<string, any>>({});
+  const [name, setName] = useState("PC");
+  const [mac, setMac] = useState("");
+  const [result, setResult] = useState("");
+
+  const load = useCallback(async () => {
+    try { const r = await api<any>("/api/wol/targets"); setTargets(r.targets || {}); }
+    catch (e: any) { toast.error(e.message); }
+  }, []);
+  useEffect(() => { void load(); }, [load]);
+
+  const save = async () => {
+    try {
+      await api("/api/wol/targets", { method: "POST", body: JSON.stringify({ name, mac }) });
+      toast.success("Wake target saved"); setMac(""); await load();
+    } catch (e: any) { toast.error(e.message); }
+  };
+  const wake = async (targetName: string, targetMac: string) => {
+    try {
+      const r = await api<any>("/api/wol/wake", { method: "POST", body: JSON.stringify({ name: targetName, mac: targetMac }) });
+      setResult(`Sent to ${r.mac || targetMac} via ${(r.sent_to || []).join(", ")}\n${r.note || ""}`);
+      toast.success("Wake packet sent");
+    } catch (e: any) { setResult(`Error: ${e.message}`); toast.error(e.message); }
+  };
+
+  return (
+    <div className="space-y-4">
+      <div className="grid gap-3 md:grid-cols-2">
+        <Field label="Target name" value={name} onChange={setName} />
+        <Field label="MAC address" value={mac} onChange={setMac} />
+      </div>
+      <div className="flex flex-wrap gap-2">
+        <button onClick={() => void save()} className="border border-border px-3 py-2 font-mono text-[11px]">SAVE TARGET</button>
+      </div>
+      {Object.entries(targets).map(([key, val]: any) => (
+        <div key={key} className="flex items-center justify-between border border-border p-3">
+          <div className="font-mono text-xs">{key} · {val.mac}</div>
+          <button onClick={() => void wake(key, "")} className="border border-border px-3 py-2 font-mono text-[11px]">WAKE</button>
+        </div>
+      ))}
+      {mac && <button onClick={() => void wake("", mac)} className="border border-border px-3 py-2 font-mono text-[11px]">WAKE THIS MAC</button>}
+      {result && <pre className="whitespace-pre-wrap border border-border bg-background p-2 font-mono text-[10px]">{result}</pre>}
+      <div className="text-xs text-muted-foreground">
+        The target PC must have WoL enabled in BIOS/UEFI and in its network adapter driver, and must be on the same LAN
+        as the sender. Wi-Fi WoL (WoWLAN) is unreliable; use Ethernet where possible.
+      </div>
+    </div>
+  );
+}
+
 export function ComputeView() {
-  const [open, setOpen] = useState<"kaggle" | "colab" | "fly" | "railway">("kaggle");
+  const [open, setOpen] = useState<"kaggle" | "colab" | "fly" | "railway" | "wake">("kaggle");
   const [status, setStatus] = useState<Status | null>(null);
   const [kaggleUser, setKaggleUser] = useState("");
   const [kaggleKey, setKaggleKey] = useState("");
@@ -158,10 +209,10 @@ export function ComputeView() {
       </div>
 
       <div className="flex flex-wrap gap-2">
-        {(["kaggle", "colab", "fly", "railway"] as const).map((k) => (
+        {(["kaggle", "colab", "fly", "railway", "wake"] as const).map((k) => (
           <button key={k} onClick={() => { setOpen(k); setTemplate(null); }}
             className={`border px-4 py-2 font-mono text-[11px] ${open === k ? "bg-foreground text-background" : "border-border"}`}>
-            {k.toUpperCase()}
+            {k === "wake" ? "WAKE PC" : k.toUpperCase()}
           </button>
         ))}
         <button onClick={() => void refresh()} className="ml-auto border border-border px-4 py-2 font-mono text-[11px]">REFRESH</button>
@@ -260,6 +311,15 @@ export function ComputeView() {
               <div className="text-xs text-muted-foreground">{template.note}</div>
             </>
           )}
+        </Card>
+      )}
+      {open === "wake" && (
+        <Card kicker="WAKE-ON-LAN · REMOTE POWER" title="Wake PC">
+          <p className="text-xs text-muted-foreground">
+            Sends a magic packet from the Hivedeck host. This only works when the sender is on the same physical LAN as
+            the sleeping PC. Your EC2 hub is not on that LAN, so you need an always-on device at home running the sender.
+          </p>
+          <WakePanel />
         </Card>
       )}
     </section>

@@ -579,6 +579,19 @@ def t_services(args):
     return "\n".join(out) or "No services"
 
 
+def t_wake(args):
+    target = (args.get("name") or "").strip()
+    mac = (args.get("mac") or "").strip()
+    if not target and not mac:
+        raise ApiError(400, "provide a saved wake target name or a MAC address")
+    body = {"name": target, "mac": mac, "broadcast": args.get("broadcast", "")}
+    if args.get("port"):
+        body["port"] = int(args["port"])
+    data = api("POST", "/wol/wake", body, timeout=30)
+    return "Wake packet sent to %s via %s\n%s" % (
+        data.get("mac", mac), ", ".join(data.get("sent_to") or []), data.get("note", ""))
+
+
 def t_install_mcp(args):
     dev = resolve(args.get("machine", ""))
     if dev.get("_local"):
@@ -751,6 +764,18 @@ TOOLS = [
         "description": "Full catalog of Hivedeck services and their API endpoints.",
         "inputSchema": _obj(),
         "_fn": t_services,
+    },
+    {
+        "name": "hivedeck_wake",
+        "description": ("Send a Wake-on-LAN magic packet to wake a PC. Provide a saved target name or a MAC address. "
+                        "Requires an always-on sender on the same LAN as the target."),
+        "inputSchema": _obj({
+            "name": {"type": "string", "description": "Saved wake target name (from /api/wol/targets)."},
+            "mac": {"type": "string", "description": "MAC address, e.g. 14:85:7F:23:15:3B."},
+            "broadcast": {"type": "string", "description": "Broadcast address (default 255.255.255.255)."},
+            "port": {"type": "integer", "description": "UDP port (default 9)."},
+        }),
+        "_fn": t_wake,
     },
     {
         "name": "hivedeck_install_mcp",
