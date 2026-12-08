@@ -140,21 +140,4 @@ export function AgentWorkflow({
   );
 }
 
-/** Minimal markdown-ish renderer for agent messages (safe, no HTML injection). */
-export function Markdown({ text, className }: { text: string; className?: string }) {
-  const lines = String(text || "").split("\n");
-  return (
-    <div className={cn("space-y-2 whitespace-pre-wrap", className)}>
-      {lines.map((line, i) => {
-        const bullet = /^\s*[-*]\s+/.test(line);
-        const heading = /^#{1,3}\s+/.test(line);
-        const clean = line.replace(/^#{1,3}\s+/, "").replace(/^\s*[-*]\s+/, "");
-        return (
-          <div key={i} className={cn(heading && "font-semibold", bullet && "pl-4")}>
-            {bullet ? `• ${clean}` : clean}
-          </div>
-        );
-      })}
-    </div>
-  );
-}
+export { Markdown } from "./markdown";

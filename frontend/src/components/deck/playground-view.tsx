@@ -2,6 +2,7 @@
 import { Bot, Globe, Mic, Pencil, Plus, Search, Send, Sparkles, Trash2, Upload, Users, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { ThinkingState, type TraceNode } from "@/components/ui/ai-thinking-and-tool-calls";
+import { Markdown } from "@/components/ui/markdown";
 import { commandCentreApi } from "@/lib/command-centre-api";
 import { captureVoice } from "@/lib/voice-capture";
 import { deletePlaygroundChat, loadPlaygroundChat, savePlaygroundChat } from "@/lib/playground-persistence";
@@ -289,7 +290,7 @@ export function PlaygroundView({ onBuild }: { onBuild?: () => void }) {
             {messages.map((m, i) => (
               <div key={i} className={`max-w-[85%] rounded-lg border px-3 py-2 text-sm ${m.role === "user" ? "ml-auto border-primary/30 bg-primary/10" : "border-border bg-background/50"}`}>
                 <div className="mb-1 font-mono text-[10px] uppercase tracking-widest text-muted-foreground">{m.role === "user" ? "You" : agent?.name || "Agent"}</div>
-                <div className="whitespace-pre-wrap">{m.text}</div>
+                {m.role === "assistant" ? <Markdown text={m.text} /> : <div className="whitespace-pre-wrap">{m.text}</div>}
               </div>
             ))}
             {error && <div className="border border-destructive/30 bg-destructive/5 p-2 text-xs text-destructive">{error}</div>}
