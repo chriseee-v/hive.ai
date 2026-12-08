@@ -18,6 +18,8 @@ import { AutomationsView } from "@/components/deck/automations-view";
 import { ComputeView } from "@/components/deck/compute-view";
 import { TestTabsView } from "@/components/deck/test-tabs-view";
 import { BrowserView } from "@/components/deck/browser-view";
+import { BrainView } from "@/components/deck/brain-view";
+import { JobsView } from "@/components/deck/jobs-view";
 import { WorkTasks } from "@/components/deck/work-tasks";
 import { useHive, TABS, type Tab } from "@/components/deck/hive-provider";
 import { toast } from "sonner";
@@ -476,7 +478,8 @@ function DeckPane({ paneTab }: { paneTab: Tab }) {
       )}
       {tab === "Logs" && <Logs s={s} ask={ask} />}
       {tab === "Map" && <MachinesMap />}
-      {tab === "Work" && <WorkView />}
+      {tab === "Work" && <JobsView />}
+      {tab === "Brain" && <BrainView />}
       {tab === "Hours" && <HoursView />}
       {tab === "Money" && <MoneyView />}
       {tab === "Devices" && <DevicesView />}

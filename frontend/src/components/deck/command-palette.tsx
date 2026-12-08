@@ -38,6 +38,8 @@ const HINTS: Record<Tab, string> = {
   Connect: "Share QR, scan WiFi devices, invite",
   Automations: "n8n workflow automation",
   Compute: "Kaggle, Colab, backup hosts",
+  Browser: "in-app browser preview and control",
+  Brain: "second brain memory sources wiki",
   TestTabs: "test tab",
 };
 

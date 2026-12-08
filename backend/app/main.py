@@ -88,6 +88,7 @@ from . import compute_providers
 from . import fan_control
 from . import sessions
 from . import changes
+from . import second_brain
 from . import network_status
 from . import workspace_items
 from . import windows_audio
@@ -453,7 +454,7 @@ async def owner_guard(request: Request, call_next):
     # Endpoints that are tenant-scoped: any authenticated user may access, but handlers must filter by tenant.
     tenant_scoped_prefixes = (
         "/api/machines", "/api/windows", "/api/hardware", "/api/devices/action", "/api/remote/pair",
-        "/api/ps5", "/api/browser",
+        "/api/ps5", "/api/browser", "/api/brain",
     )
     # Endpoints that remain owner-only until per-tenant isolation is implemented.
     owner_only_prefixes = (
@@ -2349,6 +2350,72 @@ async def decide(task_id: str, body: ApprovalDecision, request: Request):
     launch_job(task_id, execute(task_id))
     return task
 
+
+
+# -- Second Brain (tenant-scoped) --------------------------------------------
+
+@app.get("/api/brain")
+async def brain_view(request: Request, q: str = ""):
+    tid = (getattr(request.state, "user", None) or {}).get("tenant_id")
+    return await asyncio.to_thread(second_brain.view, q, tid)
+
+
+@app.get("/api/brain/notes/{area}/{note_id}")
+async def brain_read_note(area: str, note_id: str, request: Request):
+    tid = (getattr(request.state, "user", None) or {}).get("tenant_id")
+    try:
+        return await asyncio.to_thread(second_brain.read_note, area, note_id, tid)
+    except FileNotFoundError as exc:
+        raise HTTPException(404, str(exc))
+
+
+@app.post("/api/brain/remember")
+async def brain_remember(request: Request, body: dict[str, Any] = Body(default={})):
+    tid = (getattr(request.state, "user", None) or {}).get("tenant_id")
+    try:
+        fact = await asyncio.to_thread(
+            second_brain.remember,
+            str(body.get("text") or ""),
+            str(body.get("kind") or "fact"),
+            str(body.get("source") or "manual"),
+            body.get("tags") if isinstance(body.get("tags"), list) else [],
+            tid,
+        )
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+    return {"ok": True, "fact": fact, "brain": await asyncio.to_thread(second_brain.view, "", tid)}
+
+
+@app.post("/api/brain/ingest")
+async def brain_ingest(request: Request, body: dict[str, Any] = Body(default={})):
+    tid = (getattr(request.state, "user", None) or {}).get("tenant_id")
+    try:
+        result = await asyncio.to_thread(
+            second_brain.ingest,
+            str(body.get("title") or "Untitled"),
+            str(body.get("content") or ""),
+            bool(body.get("remember", True)),
+            tid,
+        )
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+    return {"ok": True, **result, "brain": await asyncio.to_thread(second_brain.view, "", tid)}
+
+
+@app.post("/api/brain/notes")
+async def brain_write_note(request: Request, body: dict[str, Any] = Body(default={})):
+    tid = (getattr(request.state, "user", None) or {}).get("tenant_id")
+    try:
+        note = await asyncio.to_thread(
+            second_brain.write_note,
+            str(body.get("area") or "sources"),
+            str(body.get("title") or ""),
+            str(body.get("content") or ""),
+            tid,
+        )
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+    return {"ok": True, "note": note, "brain": await asyncio.to_thread(second_brain.view, "", tid)}
 
 
 # -- Browser control (tenant-scoped; brain on EC2, execution local/agent-capable) --

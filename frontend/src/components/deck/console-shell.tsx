@@ -240,6 +240,8 @@ export function ConsoleShell({
     },
     Automations: { kicker: "WORKFLOW AUTOMATION", title: "Automations", stats: [] },
     Compute: { kicker: "FREE COMPUTE", title: "Compute", stats: [] },
+    Browser: { kicker: "IN-APP BROWSER", title: "Browser", stats: [{ label: "Mode", value: "No relay" }, { label: "Execution", value: "Local agent" }, { label: "Control", value: "Click / type / scroll" }] },
+    Brain: { kicker: "SECOND BRAIN", title: "Brain", stats: [{ label: "Memory", value: "Facts" }, { label: "Knowledge", value: "Sources + wiki" }, { label: "Scope", value: "Per tenant" }] },
     TestTabs: { kicker: "TEST", title: "Test tabs", stats: [] },
   };
   const m = meta[tab];
