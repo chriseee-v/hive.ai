@@ -86,6 +86,11 @@ def remember_fact(text: str, source: str = "voice", tags: list[str] | None = Non
     data["facts"].append(fact)
     data["facts"] = data["facts"][-MAX_FACTS:]
     _save(data)
+    try:
+        from . import second_brain
+        second_brain.remember(text, kind="voice_fact", source=source, tags=list(tags or ["voice"]), tenant_id="local")
+    except Exception:
+        pass
     return {"ok": True, "fact": fact}
 
 
@@ -178,6 +183,23 @@ def recall(query: str, limit: int = 6) -> list[str]:
         score = len(q & hay)
         if score:
             scored.append((score, f"RECENT: user said '{ep.get('user','')}' -> assistant '{ep.get('assistant','')[:160]}'"))
+    # merge second brain facts/notes (tenant-local voice context)
+    try:
+        from . import second_brain
+        for f in second_brain.list_facts(q=query, limit=8, tenant_id="local"):
+            text = str(f.get("text", ""))
+            hay = _tokens(text)
+            score = len(q & hay) if q else 1
+            if score:
+                scored.append((score, f"BRAIN: {text}"))
+        for n in (second_brain.list_notes("wiki", q=query, limit=2, tenant_id="local") + second_brain.list_notes("sources", q=query, limit=2, tenant_id="local")):
+            text = f"{n.get('title','')} {n.get('snippet','')}"
+            hay = _tokens(text)
+            score = len(q & hay) if q else 1
+            if score:
+                scored.append((score, f"BRAIN_NOTE: {n.get('title','')} - {n.get('snippet','')[:160]}"))
+    except Exception:
+        pass
     scored.sort(key=lambda x: -x[0])
     out = []
     seen = set()

@@ -355,6 +355,13 @@ async def execute(task_id: str) -> None:
     workers = {"demo": DemoWorker(), "codex": CodexWorker(), "ollama": OllamaWorker(), "proxy": ProxyWorker(), "hybrid": HybridWorker(), "langsearch": LangSearchWorker(), "opencode": OpenCodeWorker()}
     try:
         execution_prompt = task.prompt
+        brain_ctx = ""
+        try:
+            brain_ctx = await asyncio.to_thread(second_brain.context_for, task.prompt, task.tenant_id, 6)
+        except Exception:
+            brain_ctx = ""
+        if brain_ctx:
+            execution_prompt += "\n\n" + brain_ctx[:4000]
         if agent.kind == "ollama" and task.context.strip():
             execution_prompt += "\n\nRelevant recent conversation context (use only when it helps answer the current request):\n" + task.context.strip()[:12000]
         async for chunk in workers[agent.kind].run(execution_prompt):
@@ -367,6 +374,12 @@ async def execute(task_id: str) -> None:
         task.status = "completed"
         agent.state = AgentState.idle
         await publish(Event(type="task.completed", task_id=task_id, payload={"result": task.result, "agent": agent.name, "snapshot": snapshot(task)}))
+        try:
+            summary = (task.result or "").strip().replace("\n", " ")[:280]
+            if summary:
+                await asyncio.to_thread(second_brain.remember, f"Completed task: {task.prompt[:180]} -> {summary}", "task_outcome", "task", ["task", agent.id], task.tenant_id)
+        except Exception:
+            pass
     except asyncio.CancelledError:
         task.status = "cancelled"
         task.error = "Stopped by the user."
@@ -634,16 +647,30 @@ async def voice_transcribe(request: Request):
 
 
 @app.get("/api/voice/brain")
-async def voice_brain_view():
-    return await asyncio.to_thread(voice_brain.view)
+async def voice_brain_view(request: Request):
+    base = await asyncio.to_thread(voice_brain.view)
+    tid = (getattr(request.state, "user", None) or {}).get("tenant_id")
+    try:
+        sb = await asyncio.to_thread(second_brain.view, "", tid)
+        base["second_brain"] = sb.get("stats", {})
+        base["second_brain_facts"] = sb.get("facts", [])[:20]
+    except Exception:
+        pass
+    return base
 
 
 @app.post("/api/voice/brain")
-async def voice_brain_action(body: dict[str, Any] = Body(default={})):
+async def voice_brain_action(request: Request, body: dict[str, Any] = Body(default={})):
     op = str(body.get("op") or "remember").strip().lower()
+    tid = (getattr(request.state, "user", None) or {}).get("tenant_id")
     try:
         if op == "remember":
-            fact = await asyncio.to_thread(voice_brain.remember_fact, str(body.get("text") or ""), source="ui", tags=["manual"])
+            text = str(body.get("text") or "")
+            fact = await asyncio.to_thread(voice_brain.remember_fact, text, source="ui", tags=["manual"])
+            try:
+                await asyncio.to_thread(second_brain.remember, text, "voice_fact", "voice", ["voice", "manual"], tid)
+            except Exception:
+                pass
             return {"ok": True, "fact": fact, "brain": await asyncio.to_thread(voice_brain.view)}
         if op == "forget":
             removed = await asyncio.to_thread(voice_brain.forget_fact, str(body.get("text") or body.get("query") or ""))
