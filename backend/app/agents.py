@@ -317,6 +317,39 @@ class OpenCodeWorker:
         if new_thread and self.agent_id:
             threads[self.agent_id] = new_thread
             store.write_json("t3_agent_threads.json", threads)
+        # Systematic tracing: pull the real T3 thread transcript so the UI can
+        # show what the agent actually did (tool calls, searches, file reads).
+        trace_thread = new_thread or thread_id
+        if trace_thread:
+            try:
+                shown = await asyncio.to_thread(
+                    subprocess.run,
+                    [self.binary, "thread", "show", trace_thread, "--json", "--messages", "30"],
+                    capture_output=True, text=True, timeout=60,
+                )
+                if shown.returncode == 0:
+                    transcript = json.loads(shown.stdout or "{}")
+                    for m in (transcript.get("messages") or [])[-30:]:
+                        role = str(m.get("role") or "agent")
+                        calls = m.get("toolCalls") or m.get("tool_calls") or []
+                        for call in calls:
+                            if not isinstance(call, dict):
+                                continue
+                            name = str(call.get("name") or call.get("toolName") or call.get("tool") or "tool")
+                            args = call.get("arguments") if isinstance(call.get("arguments"), dict) else call.get("args") or {}
+                            yield "[trace] " + json.dumps({
+                                "kind": "tool", "title": name,
+                                "detail": json.dumps(args, ensure_ascii=False)[:2000],
+                            }, ensure_ascii=False)
+                        text = str(m.get("text") or "").strip()
+                        if text:
+                            yield "[trace] " + json.dumps({
+                                "kind": "reasoning" if role == "assistant" else "step",
+                                "title": "Agent reasoning" if role == "assistant" else "Request",
+                                "detail": text[:2000],
+                            }, ensure_ascii=False)
+            except Exception:
+                pass
         if reply:
             yield "[thinking] T3 Code finished; summarizing outcome."
             yield str(reply)[:12000]

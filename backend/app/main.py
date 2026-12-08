@@ -417,6 +417,14 @@ async def execute(task_id: str) -> None:
                 await publish(Event(type="task.thinking", task_id=task_id,
                                     payload={"text": chunk[len("[thinking]"):].strip(), "agent": agent.name}))
                 continue
+            if isinstance(chunk, str) and chunk.startswith("[trace]"):
+                try:
+                    detail = json.loads(chunk[len("[trace]"):].strip())
+                except Exception:
+                    detail = {"kind": "step", "title": chunk[len("[trace]"):].strip()}
+                await publish(Event(type="task.trace", task_id=task_id,
+                                    payload={"text": str(detail.get("title") or "Tool call"), "trace": detail, "agent": agent.name}))
+                continue
             task.result = (task.result or "") + chunk + "\n"
             await publish(Event(type="task.progress", task_id=task_id, payload={"text": chunk, "agent": agent.name}))
         task.status = "completed"

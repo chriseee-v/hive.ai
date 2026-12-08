@@ -28,6 +28,10 @@ function mapEvents(events: any[], prompt: string, agentName: string): TraceNode[
     else if (type === "task.route_selected") node = { ...node, title: text || "Agent selected", detail: snap.reason || "" };
     else if (type === "task.progress") node = { ...node, type: "output", title: p.agent ? `${p.agent} output` : "Agent output", detail: text };
     else if (type === "task.brain_context") node = { ...node, type: "reasoning", title: "Second Brain context attached", detail: typeof p.context === "string" ? p.context : text };
+    else if (type === "task.trace") {
+      const tr = (p.trace && typeof p.trace === "object" && p.trace) || {};
+      node = { ...node, type: tr.kind === "tool" ? "tool" : tr.kind === "reasoning" ? "reasoning" : "step", title: String(tr.title || text || "T3 activity"), detail: String(tr.detail || text || ""), status: "completed" };
+    }
     else if (type === "task.awaiting_approval") node = { ...node, title: "Waiting for approval", detail: text };
     else if (type === "task.completed") node = { ...node, type: "done", title: "Completed", detail: typeof p.result === "string" ? p.result : "" };
     else if (type === "task.failed" || type === "task.cancelled") node = { ...node, type: "error", title: type.replace("task.", ""), detail: String(p.error || text || "") };
