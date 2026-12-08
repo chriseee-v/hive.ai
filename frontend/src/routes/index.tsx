@@ -20,6 +20,7 @@ import { TestTabsView } from "@/components/deck/test-tabs-view";
 import { BrowserView } from "@/components/deck/browser-view";
 import { BrainView } from "@/components/deck/brain-view";
 import { JobsView } from "@/components/deck/jobs-view";
+import { PlaygroundView } from "@/components/deck/playground-view";
 import { WorkTasks } from "@/components/deck/work-tasks";
 import { useHive, TABS, type Tab } from "@/components/deck/hive-provider";
 import { toast } from "sonner";
@@ -454,24 +455,7 @@ function DeckPane({ paneTab }: { paneTab: Tab }) {
           </Button>
         </div>
       )}
-      {tab === "Swarm" && (
-        <section className="grid min-h-0 flex-1 grid-cols-1 gap-4 @xl:grid-cols-3 @5xl:grid-cols-[1fr_1fr_1fr_1.18fr]">
-          {backendAgents.map((item) => (
-            <BackendAgentCard
-              key={item.id}
-              agent={item}
-              onStart={() => void startAgent(item.id)}
-              onStop={() => void stopAgent(item.id)}
-              onDelete={() => void deleteAgent(item.id)}
-            />
-          ))}
-          {!backendAgents.length && (
-            <div className="grid min-h-48 place-items-center border border-dashed border-border p-6 text-center text-sm text-muted-foreground @xl:col-span-3">
-              No agents registered. Build an agent or check your Command Centre connection.
-            </div>
-          )}
-        </section>
-      )}
+      {tab === "Swarm" && <PlaygroundView onBuild={() => setBuildOpen(true)} />}
       {tab === "Hardware" && <Hardware s={s} />}
       {tab === "Containers" && (
         <Containers s={s} pick={setBox} d={dispatch} dockerStatus={dockerStatus} />

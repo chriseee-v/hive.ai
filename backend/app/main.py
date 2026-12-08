@@ -313,6 +313,12 @@ async def prepare_task(task_id: str, requested_agent: str, context: str = "") ->
             route.agent_id = requested_agent
             route.mode = "local" if requested_agent == "ollama" else "cloud"
             route.reason = f"Using the model selected in the command composer ({requested_agent})."
+        elif requested_agent and requested_agent not in {"auto", "router"} and requested_agent in agents:
+            # Explicit agent chosen in the Agent Playground: run it directly.
+            route.agent_id = requested_agent
+            built = _AGENT_SPECS.get(requested_agent, {})
+            route.mode = "local" if built.get("kind") in {"ollama", "opencode"} else "cloud"
+            route.reason = f"Using the selected agent ({agents[requested_agent].name})."
         if route.agent_id not in agents:
             raise WorkerError(f"The router selected an unavailable agent: {route.agent_id}")
         task.agent_id, task.mode, task.reason, task.plan = route.agent_id, route.mode, route.reason, route.plan
@@ -2028,6 +2034,52 @@ async def system_status():
         "agents": agent_details,
         "openai_api_key_configured": bool(openai_key),
     }
+
+
+@app.get("/api/agents/config")
+async def agents_config(request: Request):
+    """Built-agent settings for the Agent Playground (tenant-scoped)."""
+    u = current_user(request)
+    rows = []
+    for aid, spec in _AGENT_SPECS.items():
+        if u["is_owner"] or (spec.get("tenant_id") or "") == u["tenant_id"]:
+            rows.append({
+                "id": aid,
+                "name": spec.get("name") or aid,
+                "description": spec.get("description") or "",
+                "instructions": spec.get("instructions") or "",
+                "model": spec.get("model") or "",
+                "provider": spec.get("provider") or spec.get("kind") or "ollama",
+                "tools": spec.get("tools") or [],
+                "enabled": bool(spec.get("enabled")),
+                "tenant_id": spec.get("tenant_id") or "",
+            })
+    return {"agents": rows}
+
+
+@app.patch("/api/agents/{agent_id}/settings")
+async def agent_settings(agent_id: str, request: Request, body: dict[str, Any] = Body(default={})):
+    """Update a built agent's role/system prompt/skills from the playground."""
+    u = current_user(request)
+    spec = _AGENT_SPECS.get(agent_id)
+    if not isinstance(spec, dict):
+        raise HTTPException(404, "Unknown built agent")
+    if not u["is_owner"] and (spec.get("tenant_id") or "") != u["tenant_id"]:
+        raise HTTPException(404, "Unknown built agent")
+    for key in ("name", "description", "instructions", "model"):
+        if key in body:
+            spec[key] = str(body.get(key) or "")[:8000 if key == "instructions" else 500]
+    if "tools" in body and isinstance(body.get("tools"), list):
+        spec["tools"] = [str(t)[:80] for t in body["tools"]][:40]
+    if "enabled" in body:
+        spec["enabled"] = bool(body.get("enabled"))
+        if agent_id in agents:
+            agents[agent_id].enabled = spec["enabled"]
+            agents[agent_id].state = AgentState.idle if spec["enabled"] else AgentState.stopped
+            agents[agent_id].name = str(spec.get("name") or agent_id)
+            agents[agent_id].description = str(spec.get("description") or "")
+    _save_built_agents()
+    return {"ok": True, "agent": {"id": agent_id, **{k: spec.get(k) for k in ("name","description","instructions","model","provider","tools","enabled")}}}
 
 
 @app.get("/api/agents/detailed")
