@@ -9,3 +9,4 @@ windows-use==0.8.1
 pycaw>=20240516
 comtypes>=1.4
 
+fastembed>=0.9.1

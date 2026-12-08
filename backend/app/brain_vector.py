@@ -225,6 +225,19 @@ def reuse_block(query: str, tenant: str | None = None, limit: int = 3) -> str:
     for h in hits:
         lines.append(f"- [{h.get('score')}] Task: {str(h.get('prompt', ''))[:300]}")
         lines.append(f"  Result: {str(h.get('result_preview', ''))[:500]}")
+    # Real reuse telemetry: count every injection, so metrics reflect usage.
+    try:
+        used = {h.get("id") for h in hits}
+        rows = _rows(tenant)
+        changed = False
+        for row in rows:
+            if row.get("id") in used:
+                row["hits"] = int(row.get("hits") or 0) + 1
+                changed = True
+        if changed:
+            _save(rows, tenant)
+    except Exception:
+        pass
     return "\n".join(lines)
 
 

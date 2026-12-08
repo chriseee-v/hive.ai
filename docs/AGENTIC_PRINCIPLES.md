@@ -53,6 +53,31 @@ User goal
 5. **Approval for the irreversible.** Broad deletions and sensitive actions pause
    for a human decision.
 
+## Audit findings (December 2026)
+
+Each item was checked against the running system, not assumed.
+
+### Fixed during the audit
+
+| Finding | Principle violated | Fix |
+| --- | --- | --- |
+| Task events lived only in memory (`TaskLogStore` deque); a backend restart erased every trace | Durable Execution, Observability | Events are mirrored to `task_events/<id>.jsonl`, tasks to `tasks/<id>.json`; they are reloaded on startup and lazy-hydrated on read. Verified by restarting the backend and reading the same task's 6 events back. |
+| Tasks disappeared from `/api/tasks` after a restart | Durable Execution | Task snapshots are persisted from event snapshots and restored in `lifespan`. Tasks interrupted by the restart are marked cancelled with an explicit error instead of pretending to run. |
+| The UI showed `Local Router - qwen3.5:4b` even though routing had moved to T3 Code | Observability (truthful status) | The task reason now uses the actual router engine name. |
+| Brain had memory but no measurable reuse | Evaluation & Monitoring | `/api/metrics` reports task counts, success rate, average duration, brain episodes and reuse hits; reuse injections increment per-episode hit counts. |
+| Brain retrieval could inject irrelevant work for vague queries | Knowledge Retrieval | Hybrid scoring (0.7 embedding + 0.3 lexical) with a 0.45 reuse threshold; verified that a vague query scores ~0.35 and is dropped. |
+
+### Open gaps (known, not yet fixed)
+
+| Gap | Principle | Why it matters / next step |
+| --- | --- | --- |
+| No automated output-quality evaluation; metrics measure success/failure, not answer quality | Evaluation | Add rubric-based evals (LLM-as-judge with a reference answer) before release gates. |
+| T3 web server listens on `0.0.0.0:3773` | Security | Restrict to localhost/tailnet or front it with the audited proxy; depends on how you reach it. |
+| Contradiction resolution for vault facts is basic (dedupe by text, no supersession) | Memory Consolidation | Stamp facts with event time and invalidate superseded ones instead of deleting. |
+| Agent-to-agent calls happen through the generic API tool, not a first-class delegation tool | Multi-Agent | Add a `hivedeck_delegate(agent_id, prompt)` MCP tool with approval semantics. |
+| No prompt-injection delimiting for untrusted text injected into prompts (web pages, notes) | Security & Privacy | Wrap untrusted content in explicit untrusted-data markers and strip instruction-like spans. |
+| Supabase tables for chat persistence are not provisioned in the project | Durable Execution | Run `supabase/migrations/001_playground_chat.sql`; until then server-side JSON persistence is the source of truth. |
+
 ## Where to read more
 
 - [FEATURES.md](./FEATURES.md) — what each surface does.

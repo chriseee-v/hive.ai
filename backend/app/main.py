@@ -90,6 +90,7 @@ from . import sessions
 from . import changes
 from . import second_brain
 from . import brain_vector
+from . import task_persistence
 from . import network_status
 from . import workspace_items
 from . import windows_audio
@@ -206,6 +207,12 @@ async def publish(event: Event) -> None:
     global_event_history.append((global_event_sequence, message))
     try:
         task_logs_store.record(event.model_dump())
+    except Exception:
+        pass
+    try:
+        snap = event.payload.get("snapshot") if isinstance(event.payload, dict) else None
+        if isinstance(snap, dict) and snap.get("id"):
+            await asyncio.to_thread(task_persistence.save_task, snap)
     except Exception:
         pass
     try:
@@ -475,6 +482,20 @@ async def execute(task_id: str) -> None:
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     _load_built_agents()
+    # Restore task history so restarts do not erase what agents did.
+    try:
+        for row in await asyncio.to_thread(task_persistence.load_tasks):
+            task_id = str(row.get("id") or "")
+            if not task_id or task_id in tasks:
+                continue
+            restored = Task.model_validate(row)
+            if restored.status in {"queued", "running", "routing", "awaiting_approval"}:
+                restored.status = "cancelled"
+                restored.error = "Backend restarted while this task was running."
+            tasks[task_id] = restored
+        logger.info("restored %s tasks from disk", len(tasks))
+    except Exception as exc:
+        logger.warning("could not restore tasks: %s", exc)
     async def warm_ollama() -> None:
         try:
             await OllamaClient().chat(
@@ -825,7 +846,7 @@ async def orchestrate(body: TaskCreate, request: Request):
         return task
     task = Task(
         id=str(uuid.uuid4()), prompt=body.prompt, context=body.context, agent_id="router", status="routing", mode="routing",
-        reason=f"Local Router - {OllamaWorker().model} is classifying the request.",
+        reason=f"{LocalOrchestrator().engine_name} is classifying the request.",
         plan=["Understand the request", "Select the agent", "Prepare the next action"],
         tenant_id=u["tenant_id"], owner_email=u["email"],
     )
@@ -2513,6 +2534,39 @@ async def decide(task_id: str, body: ApprovalDecision, request: Request):
     launch_job(task_id, execute(task_id))
     return task
 
+
+
+# -- Evaluation metrics (tenant-scoped) ---------------------------------------
+
+@app.get("/api/metrics")
+async def api_metrics(request: Request):
+    """Success rate, latency and reuse stats from durable task history."""
+    u = current_user(request)
+    rows = [t for t in tasks.values() if u["is_owner"] or t.tenant_id == u["tenant_id"]]
+    by_status: dict[str, int] = {}
+    by_agent: dict[str, int] = {}
+    durations: list[float] = []
+    for t in rows:
+        by_status[t.status] = by_status.get(t.status, 0) + 1
+        by_agent[t.agent_id] = by_agent.get(t.agent_id, 0) + 1
+        if t.status == "completed" and t.created_at and t.updated_at:
+            durations.append(max(0.0, (t.updated_at - t.created_at).total_seconds()))
+    finished = sum(v for k, v in by_status.items() if k in {"completed", "failed", "cancelled", "rejected"})
+    completed = by_status.get("completed", 0)
+    try:
+        outcomes = await asyncio.to_thread(brain_vector._rows, u["tenant_id"])
+        reuse_hits = sum(int(r.get("hits") or 0) for r in outcomes)
+    except Exception:
+        outcomes, reuse_hits = [], 0
+    return {
+        "tasks_total": len(rows),
+        "by_status": by_status,
+        "by_agent": by_agent,
+        "success_rate": round(completed / finished, 3) if finished else None,
+        "avg_duration_seconds": round(sum(durations) / len(durations), 1) if durations else None,
+        "brain_episodes": len(outcomes),
+        "brain_reuse_hits": reuse_hits,
+    }
 
 
 # -- Agent Playground conversations (tenant-scoped) ---------------------------
