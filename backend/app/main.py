@@ -271,10 +271,16 @@ async def prepare_task(task_id: str, requested_agent: str, context: str = "") ->
                         lines = ["Quick how-to knowledge (prefer these direct methods when relevant):"]
                         lines.extend(f"- {item['content']}" for item in proc)
                         hints.append("\n".join(lines))
+                try:
+                    brain_ctx = await asyncio.to_thread(second_brain.context_for, task.prompt, task.tenant_id, 6)
+                except Exception:
+                    brain_ctx = ""
+                if brain_ctx:
+                    hints.append(brain_ctx)
                 if hints:
                     proposal.arguments["request"] = task.prompt + "\n\n" + "\n\n".join(hints)
                     task.tool_proposal = proposal.model_dump()
-                    logger.info("[%s] attached memory/procedural hints to desktop task", task_id)
+                    logger.info("[%s] attached memory/procedural/brain hints to desktop task", task_id)
             task.approval_required = requires_approval(proposal)
             task.status = "awaiting_approval" if task.approval_required else "running"
             execution_agent = "Windows background agent" if proposal.tool == "open_windows_path" else "Windows desktop agent"

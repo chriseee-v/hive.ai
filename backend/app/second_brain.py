@@ -135,6 +135,25 @@ def ingest(title: str, content: str, remember_fact: bool = True, tenant_id: str 
     return {"source": note, "wiki": wiki, "fact": fact}
 
 
+def context_for(prompt: str, tenant_id: str | None = None, limit: int = 6) -> str:
+    """Small context block for agent prompts."""
+    q = (prompt or "").strip()
+    facts = list_facts(q=q, limit=limit, tenant_id=tenant_id)
+    if not facts:
+        facts = list_facts(q="", limit=min(4, limit), tenant_id=tenant_id)
+    notes = list_notes("wiki", q=q, limit=2, tenant_id=tenant_id) + list_notes("sources", q=q, limit=2, tenant_id=tenant_id)
+    lines: list[str] = []
+    if facts:
+        lines.append("Second Brain memory:")
+        for f in facts[:limit]:
+            lines.append(f"- {str(f.get('text',''))[:300]}")
+    if notes:
+        lines.append("Relevant brain notes:")
+        for n in notes[:4]:
+            lines.append(f"- [{n.get('area')}] {n.get('title')}: {n.get('snippet','')[:180]}")
+    return "\n".join(lines).strip()
+
+
 def view(q: str = "", tenant_id: str | None = None) -> dict[str, Any]:
     root = _root(tenant_id)
     return {
