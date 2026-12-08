@@ -117,6 +117,7 @@ Latest:
 ## 📚 Documentation
 
 - [Features & Architecture](./docs/FEATURES.md)
+- [Agentic Design Principles](./docs/AGENTIC_PRINCIPLES.md)
 - [Version History](./docs/VERSION_HISTORY.md)
 
 ---
