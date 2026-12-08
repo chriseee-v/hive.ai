@@ -47,6 +47,16 @@ def remember(text: str, kind: str = "fact", source: str = "manual", tags: list[s
     text = str(text or "").strip()
     if not text:
         raise ValueError("text is required")
+    rows = _facts(tenant_id)
+    # Consolidation: an identical fact updates the existing record instead of
+    # piling up duplicates (every retry used to add another copy).
+    norm = re.sub(r"\s+", " ", text).strip().lower()
+    for existing in rows:
+        if re.sub(r"\s+", " ", str(existing.get("text", ""))).strip().lower() == norm:
+            existing["updated_at"] = now_iso()
+            existing["count"] = int(existing.get("count") or 1) + 1
+            _save_facts(rows, tenant_id)
+            return existing
     row = {
         "id": new_id(),
         "text": text[:4000],
@@ -54,8 +64,9 @@ def remember(text: str, kind: str = "fact", source: str = "manual", tags: list[s
         "source": str(source or "manual")[:40],
         "tags": [str(t)[:40] for t in (tags or [])][:12],
         "created_at": now_iso(),
+        "updated_at": now_iso(),
+        "count": 1,
     }
-    rows = _facts(tenant_id)
     rows.insert(0, row)
     _save_facts(rows, tenant_id)
     mem = _root(tenant_id) / "memory" / "MEMORY.md"

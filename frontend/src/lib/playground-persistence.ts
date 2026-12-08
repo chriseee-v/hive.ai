@@ -36,6 +36,18 @@ export async function loadPlaygroundChat(agentId: string, title: string): Promis
   }));
 }
 
+export async function deletePlaygroundChat(agentId: string): Promise<void> {
+  const uid = await userId();
+  if (!uid) return;
+  const tid = localStorage.getItem(threadKey(uid, agentId));
+  if (tid) {
+    await supabase.from("chat_messages").delete().eq("thread_id", tid);
+    await supabase.from("chat_threads").delete().eq("id", tid);
+    localStorage.removeItem(threadKey(uid, agentId));
+  }
+}
+
+
 export async function savePlaygroundChat(agentId: string, title: string, messages: PlaygroundMsg[]): Promise<void> {
   const uid = await userId();
   if (!uid) return;

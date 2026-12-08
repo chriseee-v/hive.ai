@@ -453,9 +453,9 @@ async def execute(task_id: str) -> None:
         agent.state = AgentState.idle
         await publish(Event(type="task.completed", task_id=task_id, payload={"result": task.result, "agent": agent.name, "snapshot": snapshot(task)}))
         try:
-            summary = (task.result or "").strip().replace("\n", " ")[:280]
-            if summary:
-                await asyncio.to_thread(second_brain.remember, f"Completed task: {task.prompt[:180]} -> {summary}", "task_outcome", "task", ["task", agent.id], task.tenant_id)
+            full = (task.result or "").strip()
+            if full:
+                await asyncio.to_thread(second_brain.remember, f"Completed task: {task.prompt[:300]} -> {full[:3500]}", "task_outcome", "task", ["task", agent.id], task.tenant_id)
                 # Index the full outcome so similar future tasks can reuse it.
                 await asyncio.to_thread(brain_vector.record_outcome, task.prompt, task.result or "", agent.name, task.tenant_id)
         except Exception:
@@ -2571,12 +2571,48 @@ async def api_metrics(request: Request):
 
 # -- Agent Playground conversations (tenant-scoped) ---------------------------
 
+def _conversation_messages(value: Any) -> list[dict[str, Any]]:
+    if isinstance(value, list):
+        return [m for m in value if isinstance(m, dict)]
+    if isinstance(value, dict) and isinstance(value.get("messages"), list):
+        return [m for m in value["messages"] if isinstance(m, dict)]
+    return []
+
+
 @app.get("/api/playground/conversations")
 async def playground_conversations(request: Request, agent_id: str = ""):
     u = current_user(request)
     data = store.read_json("playground_conversations.json", {}) or {}
     row = (data.get(u["tenant_id"]) or {}) if isinstance(data, dict) else {}
-    return {"agent_id": agent_id, "messages": row.get(agent_id, []) if isinstance(row, dict) else []}
+    if not isinstance(row, dict):
+        row = {}
+    if agent_id:
+        return {"agent_id": agent_id, "messages": _conversation_messages(row.get(agent_id))}
+    items = []
+    for aid, value in row.items():
+        msgs = _conversation_messages(value)
+        items.append({
+            "agent_id": aid,
+            "count": len(msgs),
+            "updated_at": value.get("updated_at") if isinstance(value, dict) else "",
+            "last_text": str(msgs[-1].get("text") or "")[:160] if msgs else "",
+        })
+    items.sort(key=lambda x: str(x.get("updated_at") or ""), reverse=True)
+    return {"conversations": items}
+
+
+@app.delete("/api/playground/conversations")
+async def playground_conversations_delete(request: Request, agent_id: str = ""):
+    if not agent_id:
+        raise HTTPException(400, "agent_id is required")
+    u = current_user(request)
+    data = store.read_json("playground_conversations.json", {}) or {}
+    if isinstance(data, dict):
+        tenant = dict(data.get(u["tenant_id"]) or {})
+        tenant.pop(agent_id, None)
+        data[u["tenant_id"]] = tenant
+        store.write_json("playground_conversations.json", data)
+    return {"ok": True, "agent_id": agent_id}
 
 
 @app.post("/api/playground/conversations")
@@ -2597,7 +2633,7 @@ async def playground_conversations_save(request: Request, body: dict[str, Any] =
     if not isinstance(data, dict):
         data = {}
     tenant = dict(data.get(u["tenant_id"]) or {})
-    tenant[agent_id] = clean
+    tenant[agent_id] = {"messages": clean, "updated_at": store.now_iso()}
     data[u["tenant_id"]] = tenant
     store.write_json("playground_conversations.json", data)
     return {"ok": True, "agent_id": agent_id, "messages": clean}
