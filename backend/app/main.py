@@ -89,6 +89,7 @@ from . import fan_control
 from . import sessions
 from . import changes
 from . import second_brain
+from . import brain_vector
 from . import network_status
 from . import workspace_items
 from . import windows_audio
@@ -384,6 +385,20 @@ async def execute(task_id: str) -> None:
     }
     try:
         execution_prompt = task.prompt
+        # Ask the brain first: reuse a similar completed task instead of
+        # repeating every step from scratch.
+        reuse = ""
+        try:
+            reuse = await asyncio.to_thread(brain_vector.reuse_block, task.prompt, task.tenant_id, 3)
+        except Exception:
+            reuse = ""
+        if reuse:
+            execution_prompt += "\n\n" + reuse[:6000]
+            await publish(Event(type="task.brain_reuse", task_id=task_id, payload={
+                "text": "Reusing similar completed work from the Second Brain.",
+                "context": reuse[:3000],
+                "snapshot": snapshot(task),
+            }))
         brain_ctx = ""
         try:
             brain_ctx = await asyncio.to_thread(second_brain.context_for, task.prompt, task.tenant_id, 6)
@@ -434,6 +449,8 @@ async def execute(task_id: str) -> None:
             summary = (task.result or "").strip().replace("\n", " ")[:280]
             if summary:
                 await asyncio.to_thread(second_brain.remember, f"Completed task: {task.prompt[:180]} -> {summary}", "task_outcome", "task", ["task", agent.id], task.tenant_id)
+                # Index the full outcome so similar future tasks can reuse it.
+                await asyncio.to_thread(brain_vector.record_outcome, task.prompt, task.result or "", agent.name, task.tenant_id)
         except Exception:
             pass
     except asyncio.CancelledError:
@@ -2538,6 +2555,24 @@ async def playground_conversations_save(request: Request, body: dict[str, Any] =
 async def brain_view(request: Request, q: str = ""):
     tid = (getattr(request.state, "user", None) or {}).get("tenant_id")
     return await asyncio.to_thread(second_brain.view, q, tid)
+
+
+@app.get("/api/brain/search")
+async def brain_search(request: Request, q: str = "", limit: int = 5):
+    """Vector-like retrieval over prior task outcomes (what the orchestrator uses)."""
+    tid = (getattr(request.state, "user", None) or {}).get("tenant_id")
+    if not q.strip():
+        raise HTTPException(400, "q is required")
+    hits = await asyncio.to_thread(brain_vector.search, q, tid, max(1, min(limit, 20)))
+    return {"query": q, "hits": hits, "count": len(hits)}
+
+
+@app.post("/api/brain/backfill")
+async def brain_backfill(request: Request):
+    """Import legacy auto-captured task facts into the reusable vector store."""
+    tid = (getattr(request.state, "user", None) or {}).get("tenant_id")
+    added = await asyncio.to_thread(brain_vector.backfill_from_facts, tid)
+    return {"ok": True, "added": added}
 
 
 @app.get("/api/brain/notes/{area}/{note_id}")
