@@ -1,6 +1,7 @@
 ﻿import { useEffect, useMemo, useState } from "react";
 import { Bot, ChevronDown, Globe, LayoutGrid, Mic, Plus, Search, Send, Settings2, Sparkles, Upload, Users } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { ThinkingState, type TraceNode } from "@/components/ui/ai-thinking-and-tool-calls";
 import { commandCentreApi } from "@/lib/command-centre-api";
 
 const API = commandCentreApi();
@@ -8,6 +9,31 @@ const API = commandCentreApi();
 type Agent = { id: string; name: string; kind: string; description?: string; state?: string; enabled?: boolean };
 type AgentConfig = { id: string; name: string; description: string; instructions: string; model: string; provider: string; tools: string[]; enabled: boolean };
 type Msg = { role: "user" | "assistant"; text: string };
+
+function mapEvents(events: any[], prompt: string, agentName: string): TraceNode[] {
+  const nodes: TraceNode[] = [
+    { id: "prompt", type: "step", title: "Request", detail: prompt, status: "completed" },
+    { id: "agent", type: "step", title: `Agent: ${agentName}`, status: "completed" },
+  ];
+  for (const [i, e] of events.entries()) {
+    const p = (e && typeof e.payload === "object" && e.payload) || {};
+    const snap = (p.snapshot && typeof p.snapshot === "object" && p.snapshot) || {};
+    const type = String(e?.type || "task.step");
+    const text = typeof p.text === "string" ? p.text : "";
+    let node: TraceNode = { id: `e${i}-${type}`, type: "step", title: type.replace(/^task\./, "").replaceAll(".", " "), detail: text, status: "completed" };
+    if (type === "task.routing") node = { ...node, type: "reasoning", title: "Routing the request", detail: text || snap.reason || "" };
+    else if (type === "task.thinking") node = { ...node, type: "reasoning", title: "Model thinking", detail: text };
+    else if (type === "task.route_selected") node = { ...node, title: text || "Agent selected", detail: snap.reason || "" };
+    else if (type === "task.progress") node = { ...node, type: "output", title: p.agent ? `${p.agent} output` : "Agent output", detail: text };
+    else if (type === "task.awaiting_approval") node = { ...node, title: "Waiting for approval", detail: text };
+    else if (type === "task.completed") node = { ...node, type: "done", title: "Completed", detail: typeof p.result === "string" ? p.result : "" };
+    else if (type === "task.failed" || type === "task.cancelled") node = { ...node, type: "error", title: type.replace("task.", ""), detail: String(p.error || text || "") };
+    else node = { ...node, type: "tool", title: type.replace(/^task\./, "").replaceAll(".", " "), detail: text };
+    if (type === "task.started" || type === "task.routing") node.status = "running";
+    nodes.push(node);
+  }
+  return nodes;
+}
 
 async function j(method: string, path: string, body?: any) {
   const init: RequestInit = { method, credentials: "include" };
@@ -30,6 +56,8 @@ export function PlaygroundView({ onBuild }: { onBuild?: () => void }) {
   const [error, setError] = useState("");
   const [form, setForm] = useState({ name: "", description: "", instructions: "", tools: "" });
   const [saved, setSaved] = useState(false);
+  const [trace, setTrace] = useState<TraceNode[]>([]);
+  const [traceLabel, setTraceLabel] = useState("");
 
   const load = async () => {
     setError("");
@@ -80,16 +108,25 @@ export function PlaygroundView({ onBuild }: { onBuild?: () => void }) {
     if (!text || !agent || busy) return;
     setBusy(true); setError(""); setPrompt("");
     setMessages((m) => [...m, { role: "user", text }]);
+    setTrace(mapEvents([], text, agent.name));
+    setTraceLabel(`${agent.kind || "opencode"} • ${agent.name} • working...`);
     try {
       const task = await j("POST", "/api/orchestrate", { prompt: text, agent_id: agent.id });
       const deadline = Date.now() + 180000;
       let current = task;
       while (Date.now() < deadline && ["routing", "queued", "running", "awaiting_approval"].includes(String(current?.status))) {
         await new Promise((r) => window.setTimeout(r, 1000));
-        const next = await j("GET", `/api/tasks/${task.id}`);
+        const [next, ev] = await Promise.all([
+          j("GET", `/api/tasks/${task.id}`),
+          j("GET", `/api/tasks/${task.id}/events`).catch(() => null),
+        ]);
         current = next;
+        if (ev && Array.isArray(ev.events)) setTrace(mapEvents(ev.events, text, agent.name));
         if (next.status === "awaiting_approval") break;
       }
+      const ev = await j("GET", `/api/tasks/${task.id}/events`).catch(() => null);
+      if (ev && Array.isArray(ev.events)) setTrace(mapEvents(ev.events, text, agent.name));
+      setTraceLabel(`${agent.kind || "opencode"} • ${agent.name} • ${String(current?.status || "done")}`);
       const reply = current?.status === "completed"
         ? (typeof current.result === "string" ? current.result : "Completed.")
         : current?.status === "awaiting_approval"
@@ -154,6 +191,7 @@ export function PlaygroundView({ onBuild }: { onBuild?: () => void }) {
               <div className="whitespace-pre-wrap">{m.text}</div>
             </div>
           ))}
+          {trace.length > 0 && <ThinkingState nodes={trace} workingLabel={traceLabel || `${agent?.kind || "opencode"} • working...`} defaultExpanded />}
           {error && <div className="border border-destructive/30 bg-destructive/5 p-2 text-xs text-destructive">{error}</div>}
         </div>
         <div className="border-t border-border p-3">
