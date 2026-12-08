@@ -45,7 +45,7 @@ function mapEvents(events: any[], prompt: string, agentName: string): TraceNode[
       node = { ...node, type: tr.kind === "tool" ? "tool" : tr.kind === "reasoning" ? "reasoning" : "step", title: String(tr.title || text || "T3 activity"), detail: String(tr.detail || text || ""), status: "completed" };
     }
     else if (type === "task.awaiting_approval") node = { ...node, title: "Waiting for approval", detail: text };
-    else if (type === "task.completed") node = { ...node, type: "done", title: "Completed", detail: typeof p.result === "string" ? p.result : "" };
+    else if (type === "task.completed") node = { ...node, type: "done", title: "Completed", detail: "" };
     else if (type === "task.failed" || type === "task.cancelled") node = { ...node, type: "error", title: type.replace("task.", ""), detail: String(p.error || text || "") };
     else node = { ...node, type: "tool", title: type.replace(/^task\./, "").replaceAll(".", " "), detail: text };
     if (type === "task.started" || type === "task.routing") node.status = "running";
@@ -280,19 +280,20 @@ export function PlaygroundView({ onBuild }: { onBuild?: () => void }) {
               <Button variant="outline" size="sm" onClick={newConversation} disabled={!agent}>New conversation</Button>
             </div>
           </div>
-          {trace.length > 0 && (
-            <div className="border-b border-border px-4 py-2">
-              <ThinkingState nodes={trace} workingLabel={traceLabel || `${agent?.kind || "opencode"} • working...`} defaultExpanded />
-            </div>
-          )}
           <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-auto p-4">
             {!messages.length && <div className="grid flex-1 place-items-center text-center text-sm text-muted-foreground"><div><Bot className="mx-auto mb-3 h-10 w-10 opacity-40"/><p>Speak or type to start a conversation with {agent?.name || "your agent"}.</p></div></div>}
             {messages.map((m, i) => (
-              <div key={i} className={`max-w-[85%] rounded-lg border px-3 py-2 text-sm ${m.role === "user" ? "ml-auto border-primary/30 bg-primary/10" : "border-border bg-background/50"}`}>
+              <div key={i} className={`max-w-[90%] rounded-lg border px-3 py-2 text-xs ${m.role === "user" ? "ml-auto border-primary/30 bg-primary/10" : "border-border bg-background/50"}`}>
                 <div className="mb-1 font-mono text-[10px] uppercase tracking-widest text-muted-foreground">{m.role === "user" ? "You" : agent?.name || "Agent"}</div>
                 {m.role === "assistant" ? <Markdown text={m.text} /> : <div className="whitespace-pre-wrap">{m.text}</div>}
+                {m.role === "assistant" && Array.isArray(m.trace) && m.trace.length > 0 && (
+                  <div className="mt-2"><ThinkingState nodes={m.trace} workingLabel={agent?.name} defaultExpanded={false} /></div>
+                )}
               </div>
             ))}
+            {busy && trace.length > 0 && (
+              <ThinkingState nodes={trace} workingLabel={traceLabel || `${agent?.kind || "opencode"} • working...`} defaultExpanded />
+            )}
             {error && <div className="border border-destructive/30 bg-destructive/5 p-2 text-xs text-destructive">{error}</div>}
           </div>
           <div className="border-t border-border p-3">

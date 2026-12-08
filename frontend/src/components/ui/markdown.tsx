@@ -57,7 +57,7 @@ export function Markdown({ text, className }: { text: string; className?: string
       while (i < lines.length && !/^\s*```/.test(lines[i] ?? "")) code.push(lines[i++] ?? "");
       i++;
       blocks.push(
-        <pre key={key++} className="overflow-auto rounded-md border border-border bg-background/70 p-3 font-mono text-[11px] leading-5">
+        <pre key={key++} className="overflow-auto rounded-md border border-border bg-background/70 p-2 font-mono text-[10px] leading-4">
           <code>{code.join("\n")}</code>
         </pre>,
       );
@@ -72,9 +72,9 @@ export function Markdown({ text, className }: { text: string; className?: string
       while (i < lines.length && (lines[i] ?? "").includes("|") && !/^\s*$/.test(lines[i] ?? "")) rows.push(splitRow(lines[i++] ?? ""));
       blocks.push(
         <div key={key++} className="overflow-auto rounded-md border border-border">
-          <table className="w-full border-collapse text-left text-xs">
+          <table className="w-full border-collapse text-left text-[11px]">
             <thead className="bg-muted/40">
-              <tr>{header.map((h, c) => <th key={c} className="border-b border-border px-3 py-2 font-mono text-[10px] uppercase tracking-wider text-muted-foreground">{inline(h, `h${c}`)}</th>)}</tr>
+              <tr>{header.map((h, c) => <th key={c} className="border-b border-border px-3 py-2 font-mono text-[9px] uppercase tracking-wider text-muted-foreground">{inline(h, `h${c}`)}</th>)}</tr>
             </thead>
             <tbody>
               {rows.map((r, rk) => (
@@ -93,7 +93,7 @@ export function Markdown({ text, className }: { text: string; className?: string
     const heading = line.match(/^(#{1,4})\s+(.*)$/);
     if (heading && heading[1]) {
       const level = heading[1].length;
-      const cls = level === 1 ? "text-lg font-semibold" : level === 2 ? "text-base font-semibold" : "text-sm font-semibold";
+      const cls = level === 1 ? "text-sm font-semibold" : level === 2 ? "text-xs font-semibold" : "text-[11px] font-semibold";
       blocks.push(<div key={key++} className={cn("mt-2 first:mt-0", cls)}>{inline(heading[2] ?? "", "h")}</div>);
       i++;
       continue;
@@ -117,8 +117,8 @@ export function Markdown({ text, className }: { text: string; className?: string
       while (i < lines.length && /^\s*([-*]|\d+\.)\s+/.test(lines[i] ?? "")) items.push((lines[i++] ?? "").replace(/^\s*([-*]|\d+\.)\s+/, ""));
       blocks.push(
         ordered
-          ? <ol key={key++} className="list-decimal space-y-1 pl-5 text-sm">{items.map((it, n) => <li key={n}>{inline(it, `li${n}`)}</li>)}</ol>
-          : <ul key={key++} className="list-disc space-y-1 pl-5 text-sm">{items.map((it, n) => <li key={n}>{inline(it, `li${n}`)}</li>)}</ul>,
+          ? <ol key={key++} className="list-decimal space-y-1 pl-5 text-xs">{items.map((it, n) => <li key={n}>{inline(it, `li${n}`)}</li>)}</ol>
+          : <ul key={key++} className="list-disc space-y-1 pl-5 text-xs">{items.map((it, n) => <li key={n}>{inline(it, `li${n}`)}</li>)}</ul>,
       );
       continue;
     }
@@ -127,7 +127,7 @@ export function Markdown({ text, className }: { text: string; className?: string
     const paragraph: string[] = [];
     while (i < lines.length && !/^\s*$/.test(lines[i] ?? "") && !/^\s*(```|#{1,4}\s|[-*]\s|\d+\.\s|>)/.test(lines[i] ?? "")) paragraph.push(lines[i++] ?? "");
     if (!paragraph.length) paragraph.push(lines[i++] ?? "");
-    blocks.push(<p key={key++} className="text-sm leading-relaxed">{inline(paragraph.join(" "), "p")}</p>);
+    blocks.push(<p key={key++} className="text-xs leading-relaxed">{inline(paragraph.join(" "), "p")}</p>);
   }
 
   return <div className={cn("space-y-2", className)}>{blocks}</div>;

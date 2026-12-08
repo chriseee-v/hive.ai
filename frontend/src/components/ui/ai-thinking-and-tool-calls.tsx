@@ -86,10 +86,10 @@ export function ThinkingState({
                   <NodeIcon type={node.type} status={node.status} />
                   <div className="min-w-0 flex-1">
                     <div className="flex flex-wrap items-center gap-2">
-                      <span className="text-xs font-medium">{title}</span>
+                      <span className="text-[11px] font-medium">{title}</span>
                       {node.status && <span className="font-mono text-[9px] uppercase text-muted-foreground">{node.status}</span>}
                     </div>
-                    {hasDetail && !isOpen && <div className="mt-0.5 truncate text-[11px] text-muted-foreground">{String(rawDetail).replace(/\s+/g, " ").slice(0, 140)}</div>}
+                    {hasDetail && !isOpen && <div className="mt-0.5 truncate text-[10px] text-muted-foreground">{String(rawDetail).replace(/\s+/g, " ").slice(0, 140)}</div>}
                   </div>
                   {hasDetail && (
                     <button
@@ -103,7 +103,7 @@ export function ThinkingState({
                   )}
                 </div>
                 {hasDetail && isOpen && (
-                  <pre className="mx-2 mb-2 max-h-48 overflow-auto whitespace-pre-wrap rounded-md border border-border bg-background/60 p-2 font-mono text-[10px] leading-4 text-muted-foreground">
+                  <pre className="mx-2 mb-2 max-h-56 overflow-auto whitespace-pre-wrap rounded-md border border-border bg-background/60 p-2 font-mono text-[9px] leading-4 text-muted-foreground">
                     {String(rawDetail)}
                   </pre>
                 )}
