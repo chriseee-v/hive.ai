@@ -52,6 +52,7 @@ export const TABS: Tab[] = [
   "Logs",
   "Map",
   "Work",
+  "Brain",
   "Hours",
   "Money",
   "Devices",

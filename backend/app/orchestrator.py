@@ -145,9 +145,61 @@ class ProxyClient:
         return await asyncio.to_thread(request)
 
 
+class T3CodeClient:
+    """Use T3 Code itself as the reasoning/routing brain.
+
+    It runs the same real T3 Code agent used by OpenCodeWorker, but with a
+    short, JSON-only router prompt. Falls back to Ollama when T3 is disabled
+    or unavailable.
+    """
+
+    def __init__(self) -> None:
+        self.binary = os.getenv("COMMAND_CENTRE_T3_BIN", "/home/ubuntu/.local/bin/t3").strip()
+        self.workspace = os.getenv("COMMAND_CENTRE_OPENCODE_WORKSPACE", "/home/ubuntu/hivedeck-agent-workspace").strip()
+        self.model = os.getenv("COMMAND_CENTRE_OPENCODE_MODEL", "opencode/iceman-free").strip()
+        self.timeout = int(os.getenv("COMMAND_CENTRE_ROUTER_TIMEOUT", "90"))
+
+    @property
+    def label(self) -> str:
+        return f"T3 Code ({self.model})"
+
+    async def chat(self, messages: list[dict[str, str]], num_predict: int = 120, json_mode: bool = True) -> str:
+        import subprocess
+        from pathlib import Path
+
+        brief = "\n\n".join(f"{m.get('role', 'user')}: {m.get('content', '')}" for m in messages)
+        brief += "\n\nReply with ONLY the requested JSON object. No prose, no markdown fences."
+        try:
+            Path(self.workspace).mkdir(parents=True, exist_ok=True)
+        except Exception:
+            pass
+
+        def run() -> str:
+            result = subprocess.run(
+                [self.binary, "thread", "start", self.workspace, brief,
+                 "--wait", "--json", "--provider", "opencode", "--model", self.model],
+                capture_output=True, text=True, timeout=self.timeout,
+            )
+            if result.returncode != 0:
+                raise WorkerError((result.stderr or result.stdout or "T3 Code router failed").strip()[:400])
+            text = (result.stdout or "").strip()
+            try:
+                data = json.loads(text)
+                return str(data.get("reply") or text)
+            except ValueError:
+                return text
+
+        return await asyncio.to_thread(run)
+
+
 class LocalOrchestrator:
     def __init__(self) -> None:
-        self.client = OllamaClient()
+        self.engine = os.getenv("COMMAND_CENTRE_ROUTER", "opencode").strip().lower()
+        self.client = T3CodeClient() if self.engine in {"opencode", "t3", "t3code"} else OllamaClient()
+
+    @property
+    def engine_name(self) -> str:
+        return self.client.label if isinstance(self.client, T3CodeClient) else f"Local Router - {getattr(self.client, 'model', 'model')}"
 
     @staticmethod
     def _plan(value: object) -> list[str]:

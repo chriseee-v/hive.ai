@@ -1,4 +1,4 @@
-﻿import { useEffect, useMemo, useState } from "react";
+﻿import { useEffect, useMemo, useRef, useState } from "react";
 import { Bot, ChevronDown, Globe, LayoutGrid, Mic, Plus, Search, Send, Settings2, Sparkles, Upload, Users } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { ThinkingState, type TraceNode } from "@/components/ui/ai-thinking-and-tool-calls";
@@ -25,6 +25,7 @@ function mapEvents(events: any[], prompt: string, agentName: string): TraceNode[
     else if (type === "task.thinking") node = { ...node, type: "reasoning", title: "Model thinking", detail: text };
     else if (type === "task.route_selected") node = { ...node, title: text || "Agent selected", detail: snap.reason || "" };
     else if (type === "task.progress") node = { ...node, type: "output", title: p.agent ? `${p.agent} output` : "Agent output", detail: text };
+    else if (type === "task.brain_context") node = { ...node, type: "reasoning", title: "Second Brain context attached", detail: typeof p.context === "string" ? p.context : text };
     else if (type === "task.awaiting_approval") node = { ...node, title: "Waiting for approval", detail: text };
     else if (type === "task.completed") node = { ...node, type: "done", title: "Completed", detail: typeof p.result === "string" ? p.result : "" };
     else if (type === "task.failed" || type === "task.cancelled") node = { ...node, type: "error", title: type.replace("task.", ""), detail: String(p.error || text || "") };
@@ -58,6 +59,8 @@ export function PlaygroundView({ onBuild }: { onBuild?: () => void }) {
   const [saved, setSaved] = useState(false);
   const [trace, setTrace] = useState<TraceNode[]>([]);
   const [traceLabel, setTraceLabel] = useState("");
+  const messagesRef = useRef<Msg[]>([]);
+  useEffect(() => { messagesRef.current = messages; }, [messages]);
 
   const load = async () => {
     setError("");
@@ -72,6 +75,16 @@ export function PlaygroundView({ onBuild }: { onBuild?: () => void }) {
     } catch (e: any) { setError(e?.message || "Failed to load agents"); }
   };
   useEffect(() => { void load(); }, []);
+
+  // Restore the persisted conversation whenever the selected agent changes.
+  useEffect(() => {
+    if (!selected) return;
+    let alive = true;
+    j("GET", `/api/playground/conversations?agent_id=${encodeURIComponent(selected)}`)
+      .then((d) => { if (alive && Array.isArray(d?.messages)) { setMessages(d.messages); setTrace([]); } })
+      .catch(() => {});
+    return () => { alive = false; };
+  }, [selected]);
 
   const agent = useMemo(() => agents.find((a) => a.id === selected) || null, [agents, selected]);
   const cfg = selected ? configs[selected] : undefined;
@@ -136,7 +149,10 @@ export function PlaygroundView({ onBuild }: { onBuild?: () => void }) {
     } catch (e: any) {
       const msg = e?.message || "Agent run failed";
       setError(msg); setMessages((m) => [...m, { role: "assistant", text: msg }]);
-    } finally { setBusy(false); }
+    } finally {
+      setBusy(false);
+      try { await j("POST", "/api/playground/conversations", { agent_id: agent.id, messages: messagesRef.current }); } catch {}
+    }
   };
 
   const filtered = agents.filter((a) => a.name.toLowerCase().includes(filter.toLowerCase()));
@@ -180,7 +196,7 @@ export function PlaygroundView({ onBuild }: { onBuild?: () => void }) {
           </div>
           <div className="flex shrink-0 items-center gap-2">
             {isBuilt && <span className="rounded-full border border-border px-2 py-1 font-mono text-[10px] text-muted-foreground">{cfg?.enabled ? "Auto on" : "Auto off"}</span>}
-            <Button variant="outline" size="sm" onClick={()=>setMessages([])}>New conversation</Button>
+            <Button variant="outline" size="sm" onClick={()=>{ setMessages([]); setTrace([]); if (agent) void j("POST", "/api/playground/conversations", { agent_id: agent.id, messages: [] }).catch(()=>{}); }}>New conversation</Button>
           </div>
         </div>
         <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-auto p-4">

@@ -238,7 +238,7 @@ async def prepare_task(task_id: str, requested_agent: str, context: str = "") ->
     task = tasks[task_id]
     if task.status == "cancelled":
         return
-    router_name = f"Local Router ┬╖ {OllamaWorker().model}"
+    router_name = LocalOrchestrator().engine_name
     logger.info("[%s] routing started: %s", task_id, task.prompt[:120])
     try:
         await publish(Event(type="task.routing", task_id=task_id, payload={
@@ -368,6 +368,11 @@ async def execute(task_id: str) -> None:
             brain_ctx = ""
         if brain_ctx:
             execution_prompt += "\n\n" + brain_ctx[:4000]
+            await publish(Event(type="task.brain_context", task_id=task_id, payload={
+                "text": "Second Brain context attached to this run.",
+                "context": brain_ctx[:2000],
+                "snapshot": snapshot(task),
+            }))
         if agent.kind == "ollama" and task.context.strip():
             execution_prompt += "\n\nRelevant recent conversation context (use only when it helps answer the current request):\n" + task.context.strip()[:12000]
         async for chunk in workers[agent.kind].run(execution_prompt):
@@ -479,7 +484,7 @@ async def owner_guard(request: Request, call_next):
     # Endpoints that are tenant-scoped: any authenticated user may access, but handlers must filter by tenant.
     tenant_scoped_prefixes = (
         "/api/machines", "/api/windows", "/api/hardware", "/api/devices/action", "/api/remote/pair",
-        "/api/ps5", "/api/browser", "/api/brain",
+        "/api/ps5", "/api/browser", "/api/brain", "/api/playground",
     )
     # Endpoints that remain owner-only until per-tenant isolation is implemented.
     owner_only_prefixes = (
@@ -2435,6 +2440,37 @@ async def decide(task_id: str, body: ApprovalDecision, request: Request):
     launch_job(task_id, execute(task_id))
     return task
 
+
+
+# -- Agent Playground conversations (tenant-scoped) ---------------------------
+
+@app.get("/api/playground/conversations")
+async def playground_conversations(request: Request, agent_id: str = ""):
+    u = current_user(request)
+    data = store.read_json("playground_conversations.json", {}) or {}
+    row = (data.get(u["tenant_id"]) or {}) if isinstance(data, dict) else {}
+    return {"agent_id": agent_id, "messages": row.get(agent_id, []) if isinstance(row, dict) else []}
+
+
+@app.post("/api/playground/conversations")
+async def playground_conversations_save(request: Request, body: dict[str, Any] = Body(default={})):
+    u = current_user(request)
+    agent_id = str(body.get("agent_id") or "").strip()
+    if not agent_id:
+        raise HTTPException(400, "agent_id is required")
+    messages = body.get("messages") if isinstance(body.get("messages"), list) else []
+    clean = []
+    for m in messages[:500]:
+        if isinstance(m, dict):
+            clean.append({"role": "assistant" if m.get("role") == "assistant" else "user", "text": str(m.get("text") or "")[:12000]})
+    data = store.read_json("playground_conversations.json", {}) or {}
+    if not isinstance(data, dict):
+        data = {}
+    tenant = dict(data.get(u["tenant_id"]) or {})
+    tenant[agent_id] = clean
+    data[u["tenant_id"]] = tenant
+    store.write_json("playground_conversations.json", data)
+    return {"ok": True, "agent_id": agent_id, "messages": clean}
 
 
 # -- Second Brain (tenant-scoped) --------------------------------------------
