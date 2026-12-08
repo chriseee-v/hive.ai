@@ -46,15 +46,19 @@ $nodePythonw = Join-Path $venv "Scripts\pythonw.exe"
     fastapi uvicorn pydantic pydantic-settings jinja2 h2 importlib-metadata `
     httpx psutil websockets python-dotenv bleak pycaw comtypes 2>&1 | Out-Null
 
+$userToken = if ($env:HIVEDECK_USER_TOKEN) { $env:HIVEDECK_USER_TOKEN } else { "" }
 $mcpEnv = Join-Path $root "mcp-environment.ps1"
-@"
-`$env:HIVEDECK_API = '$hub/api'
-`$env:HIVEDECK_MACHINE = '$env:COMPUTERNAME'
-"@ | Set-Content -Path $mcpEnv -Encoding utf8
+$mcpLines = @(
+    "`$env:HIVEDECK_API = '$hub/api'",
+    "`$env:HIVEDECK_MACHINE = '$env:COMPUTERNAME'"
+)
+if ($userToken) { $mcpLines += "`$env:HIVEDECK_USER_TOKEN = '$userToken'" }
+$mcpLines | Set-Content -Path $mcpEnv -Encoding utf8
 
 # Register the local MCP server in clients already installed on this PC.
 $env:HIVEDECK_API = "$hub/api"
 $env:HIVEDECK_MACHINE = $env:COMPUTERNAME
+if ($userToken) { $env:HIVEDECK_USER_TOKEN = $userToken }
 & $nodePython (Join-Path $app "tools\hivedeck-mcp.py") --install-config 2>&1 | ForEach-Object { Write-Host $_ }
 
 # Start only for this session. Nothing is registered as a Windows service or

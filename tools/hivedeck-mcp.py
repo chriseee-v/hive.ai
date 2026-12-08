@@ -50,6 +50,7 @@ DEFAULT_API = "http://127.0.0.1:8787/api"
 USER = os.environ.get("HIVEDECK_USER", "admin").strip()
 PASSWORD = os.environ.get("HIVEDECK_PASSWORD", "").strip()
 STATIC_TOKEN = os.environ.get("HIVEDECK_TOKEN", "").strip()
+USER_TOKEN = os.environ.get("HIVEDECK_USER_TOKEN", "").strip() or os.environ.get("HIVEDECK_TENANT_TOKEN", "").strip()
 DEFAULT_MACHINE = os.environ.get("HIVEDECK_MACHINE", "").strip()
 TIMEOUT = float(os.environ.get("HIVEDECK_TIMEOUT", "120"))
 
@@ -105,6 +106,9 @@ def _jwt_exp(token):
 
 def _load_token():
     global _TOKEN, _TOKEN_EXP
+    if USER_TOKEN:
+        _TOKEN, _TOKEN_EXP = USER_TOKEN, _jwt_exp(USER_TOKEN) or (time.time() + 86400 * 365)
+        return _TOKEN
     if STATIC_TOKEN:
         _TOKEN, _TOKEN_EXP = STATIC_TOKEN, _jwt_exp(STATIC_TOKEN) or (time.time() + 3600)
         return _TOKEN
@@ -206,7 +210,7 @@ def api(method, path, body=None, timeout=None, _retry=True):
         status, data = _request(method, path, body, timeout=timeout)
     except ApiError:
         raise
-    if status == 401 and _retry and (PASSWORD or STATIC_TOKEN):
+    if status == 401 and _retry and (PASSWORD or STATIC_TOKEN) and not USER_TOKEN:
         _login()
         return api(method, path, body, timeout, _retry=False)
     if status >= 400:

@@ -8,8 +8,9 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { mailAccountSchema, mailAuthorizationUrl, mailPageSchema, mailSendSchema, type MailAccount, type MailMessage } from "@/lib/mail";
 import { cn } from "@/lib/utils";
+import { commandCentreApi } from "@/lib/command-centre-api";
 
-const API = typeof window !== "undefined" ? `${window.location.protocol}//${window.location.hostname}:${import.meta.env["VITE_COMMAND_CENTRE_API_PORT"] ?? "8001"}` : "http://127.0.0.1:8001";
+const API = commandCentreApi();
 type ReviewItem = { id: string; subject: string; from: string; body: string; folder: string; decision: string | null; decision_note: string; attachments: MailMessage["attachments"]; created_at: string };
 const field = "h-11 w-full min-w-0 rounded-md border border-input bg-background px-3 text-sm outline-none focus:border-foreground";
 const dateLabel = (date: string) => { const parsed = new Date(date); return Number.isNaN(parsed.getTime()) ? "" : parsed.toLocaleDateString([], { month: "short", day: "numeric" }); };

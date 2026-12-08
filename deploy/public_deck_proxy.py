@@ -60,6 +60,10 @@ PUBLIC_PATHS = (
 )
 SUPABASE_URL = os.getenv("SUPABASE_URL", "https://rduholsvsyvmwlnsqkrj.supabase.co").rstrip("/")
 SUPABASE_KEY = os.getenv("SUPABASE_PUBLISHABLE_KEY", "sb_publishable_cAxhG-KPAnmTpcfU0VzCkA_9sQv1TH9").strip()
+OWNER_EMAIL = os.getenv("PUBLIC_DECK_OWNER_EMAIL", "thechris241103@gmail.com").strip().lower()
+INVITES_FILE = os.getenv("PUBLIC_DECK_INVITES_FILE", SECRET_FILE + ".invites.json")
+INVITE_TTL = 7 * 24 * 60 * 60
+_invites_lock = threading.Lock()
 # The n8n gate lives on a sibling subdomain. Its cookie is scoped to
 # hivedeck.online, but an existing browser session may still be host-only, so a
 # short-lived signed ticket explicitly bridges the session between the two gates.
@@ -212,7 +216,7 @@ def sign(payload: str) -> str:
     return payload + "." + digest
 
 
-def valid_cookie(header: str) -> bool:
+def cookie_identity(header: str) -> str | None:
     try:
         jar = SimpleCookie()
         jar.load(header)
@@ -223,11 +227,18 @@ def valid_cookie(header: str) -> bool:
         payload, digest = raw.rsplit(".", 1)
         expected = hmac.new(secret(), payload.encode(), hashlib.sha256).hexdigest()
         if not hmac.compare_digest(digest, expected):
-            return False
+            return None
         data = json.loads(base64.urlsafe_b64decode(payload + "==="))
-        return data.get("user") == USERNAME and float(data.get("exp", 0)) > time.time()
+        if data.get("user") != USERNAME or float(data.get("exp", 0)) <= time.time():
+            return None
+        # Older sessions were issued only to the original owner account.
+        return str(data.get("email") or OWNER_EMAIL).strip().lower()
     except Exception:
-        return False
+        return None
+
+
+def valid_cookie(header: str) -> bool:
+    return cookie_identity(header) is not None
 
 
 def cookie_domain(host: str) -> str:
@@ -236,9 +247,10 @@ def cookie_domain(host: str) -> str:
     return "; Domain=hivedeck.online" if host == "hivedeck.online" or host.endswith(".hivedeck.online") else ""
 
 
-def make_cookie(host: str = "") -> str:
+def make_cookie(host: str = "", email: str = OWNER_EMAIL) -> str:
     payload = base64.urlsafe_b64encode(json.dumps({
         "user": USERNAME,
+        "email": email,
         "exp": time.time() + SESSION_DAYS * 86400,
     }).encode()).decode().rstrip("=")
     return (f"{COOKIE}={urllib.parse.quote(sign(payload))}; Path=/; HttpOnly; "
@@ -302,10 +314,10 @@ def safe_next(value: str) -> str:
     return value
 
 
-def verify_supabase_token(token: str) -> bool:
-    """Accept a verified Supabase user from the configured project."""
+def supabase_user(token: str) -> dict | None:
+    """Return the verified Supabase user, or None for an invalid token."""
     if not token or not SUPABASE_URL or not SUPABASE_KEY:
-        return False
+        return None
     req = urllib.request.Request(
         SUPABASE_URL + "/auth/v1/user",
         headers={"apikey": SUPABASE_KEY, "Authorization": "Bearer " + token, "Accept": "application/json"},
@@ -315,11 +327,76 @@ def verify_supabase_token(token: str) -> bool:
         with urllib.request.urlopen(req, timeout=12) as response:
             data = json.loads(response.read() or b"{}")
         if not (data.get("id") and not data.get("is_anonymous")):
-            return False
-        email = str(data.get("email") or "").lower()
-        return "thechris241103" in email
+            return None
+        data["email"] = str(data.get("email") or "").strip().lower()
+        return data
     except Exception:
+        return None
+
+
+def _read_invites() -> dict:
+    try:
+        with open(INVITES_FILE, encoding="utf-8") as fh:
+            data = json.load(fh)
+        if not isinstance(data, dict):
+            return {"allowed": [], "pending": {}}
+        data.setdefault("allowed", [])
+        data.setdefault("pending", {})
+        return data
+    except (OSError, ValueError):
+        return {"allowed": [], "pending": {}}
+
+
+def _write_invites(data: dict) -> None:
+    path = os.path.abspath(INVITES_FILE)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    temp = path + ".tmp"
+    with open(temp, "w", encoding="utf-8") as fh:
+        json.dump(data, fh)
+    try:
+        os.chmod(temp, 0o600)
+    except OSError:
+        pass
+    os.replace(temp, path)
+
+
+def allowed_email(email: str) -> bool:
+    with _invites_lock:
+        data = _read_invites()
+    env_allowed = {item.strip().lower() for item in os.getenv("PUBLIC_DECK_ALLOWED_EMAILS", "").split(",") if item.strip()}
+    return email == OWNER_EMAIL or email in env_allowed or email in {str(item).lower() for item in data["allowed"]}
+
+
+def create_access_invite(email: str) -> str:
+    token = secrets.token_urlsafe(32)
+    digest = hashlib.sha256(token.encode()).hexdigest()
+    with _invites_lock:
+        data = _read_invites()
+        data["pending"][digest] = {"email": email, "exp": int(time.time()) + INVITE_TTL}
+        _write_invites(data)
+    return token
+
+
+def redeem_access_invite(token: str, user: dict) -> bool:
+    if not token or not user.get("email"):
         return False
+    app_metadata = user.get("app_metadata") or {}
+    providers = set(app_metadata.get("providers") or [])
+    if app_metadata.get("provider"):
+        providers.add(app_metadata["provider"])
+    providers.update(identity.get("provider") for identity in user.get("identities", []) if identity.get("provider"))
+    if "google" not in providers:
+        return False
+    digest = hashlib.sha256(token.encode()).hexdigest()
+    with _invites_lock:
+        data = _read_invites()
+        invite = data["pending"].get(digest)
+        if not invite or int(invite.get("exp", 0)) < time.time() or invite.get("email") != user["email"]:
+            return False
+        del data["pending"][digest]
+        data["allowed"] = sorted(set([*data["allowed"], user["email"]]))
+        _write_invites(data)
+    return True
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -332,9 +409,9 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 _OPENER = urllib.request.build_opener(_NoRedirect)
 
 
-def tunnel(client: socket.socket, request_head: bytes) -> None:
+def tunnel(client: socket.socket, request_head: bytes, host: str = TUNNEL_HOST, port: int = TUNNEL_PORT) -> None:
     try:
-        upstream = socket.create_connection((TUNNEL_HOST, TUNNEL_PORT), timeout=10)
+        upstream = socket.create_connection((host, port), timeout=10)
     except OSError:
         client.close()
         return
@@ -405,17 +482,27 @@ class Proxy(BaseHTTPRequestHandler):
         self._send(200, body, "text/html; charset=utf-8", {"Cache-Control": "no-store"})
 
     def _forward(self):
+        gate_email = cookie_identity(self.headers.get("Cookie", "")) or ""
+        gate_role = "owner" if gate_email == OWNER_EMAIL else ("user" if gate_email else "")
         # raw WebSocket upgrade after cookie check. n8n's push socket lives at
         # /rest/push, so tunnel upgrades on any path when proxying n8n.
         is_ws_upgrade = (self.headers.get("Upgrade") or "").lower() == "websocket"
         if is_ws_upgrade and (self.path.startswith("/ws") or UPSTREAM == "n8n"):
             head = f"{self.command} {self.path} HTTP/1.1\r\n".encode()
             for key, value in self.headers.items():
-                if key.lower() in {"authorization", "host"}:
+                if key.lower() in {"authorization", "host", "x-hivedeck-user-email", "x-hivedeck-user-role"}:
                     continue
                 head += f"{key}: {value}\r\n".encode()
+            if gate_email:
+                head += f"X-Hivedeck-User-Email: {gate_email}\r\n".encode()
+                head += f"X-Hivedeck-User-Role: {gate_role}\r\n".encode()
             head += b"\r\n"
-            tunnel(self.connection, head)
+            # Screen streams are served by the local backend, not the hub gateway.
+            ws_path = urllib.parse.urlparse(self.path).path
+            if ws_path.startswith("/ws/machines/") and ws_path.endswith("/screen"):
+                tunnel(self.connection, head, host="127.0.0.1", port=8001)
+            else:
+                tunnel(self.connection, head)
             self.close_connection = True
             return
 
@@ -436,6 +523,9 @@ class Proxy(BaseHTTPRequestHandler):
             value = self.headers.get(key)
             if value:
                 headers[key] = value
+        if gate_email:
+            headers["X-Hivedeck-User-Email"] = gate_email
+            headers["X-Hivedeck-User-Role"] = gate_role
         if UPSTREAM == "n8n":
             url = N8N + self.path
         elif self.path.startswith("/alexa"):
@@ -588,6 +678,19 @@ class Proxy(BaseHTTPRequestHandler):
 
     def do_POST(self):
         path = urllib.parse.urlparse(self.path).path
+        if path == "/auth/invites":
+            if cookie_identity(self.headers.get("Cookie", "")) != OWNER_EMAIL:
+                return self._send(403, '{"error":"Only the owner can create access invites"}', "application/json")
+            try:
+                length = int(self.headers.get("Content-Length") or 0)
+                form = json.loads(self.rfile.read(length) or b"{}") if 0 < length <= 8192 else {}
+                email = str(form.get("email") or "").strip().lower()
+            except Exception:
+                email = ""
+            if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", email):
+                return self._send(400, '{"error":"Enter a valid email address"}', "application/json")
+            token = create_access_invite(email)
+            return self._send(201, json.dumps({"token": token, "expires_in": INVITE_TTL}), "application/json", {"Cache-Control": "no-store"})
         if path == "/auth/session":
             if (self.headers.get("Content-Type") or "").startswith("application/json"):
                 try:
@@ -597,10 +700,13 @@ class Proxy(BaseHTTPRequestHandler):
             else:
                 form = self._form()
             token = str(form.get("access_token") or "").strip()
-            if not verify_supabase_token(token):
+            user = supabase_user(token)
+            if not user:
                 return self._send(401, '{"error":"Invalid Google session"}', "application/json")
+            if not allowed_email(user["email"]) and not redeem_access_invite(str(form.get("invite_token") or ""), user):
+                return self._send(403, '{"error":"This Google account is not allowed yet. Ask the owner for an invite link."}', "application/json")
             self.send_response(303)
-            self.send_header("Set-Cookie", make_cookie(self.headers.get("Host", "")))
+            self.send_header("Set-Cookie", make_cookie(self.headers.get("Host", ""), user["email"]))
             self.send_header("Location", "/")
             self.send_header("Content-Length", "0")
             self.end_headers()

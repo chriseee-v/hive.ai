@@ -1,4 +1,4 @@
-import { Activity, AudioLines, Bot, Box, BriefcaseBusiness, CalendarDays, Clock3, Cpu, FileClock, Gamepad2, GitBranch, Inbox, LampDesk, LayoutDashboard, MessageSquare, Monitor, Network, ScrollText, Server, ShieldCheck, Wallet, Github, Share2, Workflow, Zap, type LucideIcon } from "lucide-react";
+import { Activity, AudioLines, Bot, Box, BriefcaseBusiness, CalendarDays, Clock3, Cpu, FileClock, FlaskConical, Gamepad2, GitBranch, Globe, Inbox, LampDesk, LayoutDashboard, MessageSquare, Monitor, Network, ScrollText, Server, ShieldCheck, Wallet, Github, Share2, Workflow, Zap, type LucideIcon } from "lucide-react";
 import type { Tab } from "@/components/deck/hive-provider";
 
 export const SECTION_META: Record<Tab, { label: string; icon: LucideIcon; hint: string; group: string }> = {
@@ -25,6 +25,8 @@ export const SECTION_META: Record<Tab, { label: string; icon: LucideIcon; hint: 
   Connect: { label: "Connect", icon: Share2, hint: "Share QR, scan WiFi devices, invite", group: "Command" },
   Automations: { label: "Automations", icon: Workflow, hint: "n8n workflow automation", group: "Workspace" },
   Compute: { label: "Compute", icon: Zap, hint: "Kaggle, Colab, backup hosts", group: "Systems" },
+  Browser: { label: "Browser", icon: Globe, hint: "Live browser preview and DOM inspection", group: "Workspace" },
+  TestTabs: { label: "Test tabs", icon: FlaskConical, hint: "Test tab", group: "Workspace" },
 };
 export const NAV_GROUPS = ["Command", "Systems", "Workspace", "Personal"];
 export const TOP_TABS: Tab[] = ["Swarm", "Chat", "Map", "Hardware", "Containers"];

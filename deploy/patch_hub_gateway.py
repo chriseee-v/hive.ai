@@ -42,6 +42,10 @@ async def _local_backend_call(method: str, api_path: str, request: Request, body
     auth = request.headers.get("authorization")
     if auth:
         headers["Authorization"] = auth
+    for key in ("x-hivedeck-user-email", "x-hivedeck-user-role"):
+        value = request.headers.get(key)
+        if value:
+            headers[key] = value
     async with httpx.AsyncClient(timeout=httpx.Timeout(150, connect=10)) as client:
         try:
             resp = await client.request(
@@ -57,10 +61,33 @@ async def _local_backend_call(method: str, api_path: str, request: Request, body
                     headers={"Cache-Control": "no-store, max-age=0"})
 
 
+OWNER_EMAIL = os.getenv("HIVEDECK_OWNER_EMAIL", os.getenv("PUBLIC_DECK_OWNER_EMAIL", "thechris241103@gmail.com")).strip().lower()
+_TENANT_SCOPED_PREFIXES = (
+    "/api/machines/", "/api/windows/", "/api/hardware/status", "/api/devices/action", "/api/remote/pair",
+)
+_OWNER_ONLY_PREFIXES = (
+    "/api/ps5", "/api/lights", "/api/music",
+    "/api/t3/pairing", "/api/t3/local-pairing", "/api/t3/telemetry",
+)
+
+def _owner_allowed(request: Request, api_path: str) -> bool:
+    email = (request.headers.get("x-hivedeck-user-email") or "").strip().lower()
+    role = (request.headers.get("x-hivedeck-user-role") or "").strip().lower()
+    is_owner = role == "owner" or (email and email == OWNER_EMAIL)
+    is_local = (request.client.host if request.client else "") in {"127.0.0.1", "::1", "localhost"}
+    if any(api_path.startswith(p) or api_path == p.rstrip("/") for p in _OWNER_ONLY_PREFIXES):
+        return is_owner or is_local
+    if any(api_path.startswith(p) or api_path == p.rstrip("/") for p in _TENANT_SCOPED_PREFIXES):
+        return bool(email or role or is_local)
+    return True
+
+
 @app.api_route("/api/{path:path}", methods=["GET", "POST", "PUT", "PATCH", "DELETE"])
 async def api_gateway(path: str, request: Request, db: AsyncSession = Depends(get_db)):
     """Deck API gateway: hardware to Windows agent, everything else to EC2 backend."""
     api_path = "/api/" + path
+    if not _owner_allowed(request, api_path):
+        raise HTTPException(status_code=403, detail="Owner access required for this device/control feature.")
     body = None
     if request.method in {"POST", "PUT", "PATCH"} and request.headers.get("content-type", "").startswith("application/json"):
         raw = await request.body()
@@ -73,13 +100,18 @@ async def api_gateway(path: str, request: Request, db: AsyncSession = Depends(ge
     if not _is_hardware(api_path):
         return await _local_backend_call(request.method, api_path, request, body)
 
-    preferred = os.getenv("COMMAND_CENTRE_PRIMARY_DEVICE_ID", "").strip()
+    requester_email = (request.headers.get("x-hivedeck-user-email") or "").strip().lower()
+    requester_role = (request.headers.get("x-hivedeck-user-role") or "").strip().lower()
+    is_owner = requester_role == "owner" or (requester_email and requester_email == OWNER_EMAIL)
     result = await db.execute(select(Device).where(Device.is_enabled == True))
     devices = result.scalars().all()
+    if not is_owner:
+        devices = [d for d in devices if str(getattr(d, "owner_email", "") or "").strip().lower() == requester_email]
     online = [d for d in devices if d.id in AGENTS]
+    preferred = os.getenv("COMMAND_CENTRE_PRIMARY_DEVICE_ID", "").strip()
     chosen = next((d for d in online if str(d.id) == preferred), None) or (online[0] if online else None)
     if not chosen:
-        raise HTTPException(status_code=503, detail="No hive agent is online")
+        raise HTTPException(status_code=503, detail="No hive agent is online for your account")
     # LAN device discovery runs on the Windows agent itself (EC2 cannot see the WiFi).
     if api_path == "/api/network/scan":
         return JSONResponse(await _send_command(chosen.id, {"action": "scan"}, timeout=100))

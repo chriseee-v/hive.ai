@@ -52,6 +52,8 @@ class Task(BaseModel):
     tool_proposal: dict[str, Any] | None = None
     repair_attempts: int = 0
     repair_note: str | None = None
+    tenant_id: str = ""
+    owner_email: str = ""
 
 
 class ApprovalDecision(BaseModel):

@@ -14,6 +14,7 @@ function AuthCallback() {
       try {
         const query = new URLSearchParams(window.location.search);
         const hash = new URLSearchParams(window.location.hash.replace(/^#/, ""));
+        const inviteToken = query.get("invite") || "";
 
         let token = hash.get("access_token") || "";
 
@@ -35,13 +36,14 @@ function AuthCallback() {
         const response = await fetch("/auth/session", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ access_token: token }),
+          body: JSON.stringify({ access_token: token, invite_token: inviteToken }),
         });
         if (!response.ok) {
           const body = await response.text().catch(() => "");
           throw new Error(`Session rejected (${response.status}): ${body.slice(0, 120)}`);
         }
-        if (alive) window.location.replace("/");
+        const next = query.get("next") || "/";
+        if (alive) window.location.replace(next.startsWith("/") && !next.startsWith("//") ? next : "/");
       } catch (e) {
         if (alive) {
           const message = e instanceof Error ? e.message : "Google sign-in failed";

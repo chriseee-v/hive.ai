@@ -9,6 +9,7 @@ import platform
 import socket
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from dataclasses import dataclass
 from typing import Any
@@ -89,13 +90,17 @@ def _hub_token() -> str:
     return token
 
 
-def _hub_machines() -> list[dict[str, Any]]:
+def _hub_machines(owner_email: str | None = None) -> list[dict[str, Any]]:
     token = _hub_token()
     if not token:
         return []
     headers = {"Authorization": f"Bearer {token}"}
+    email = (owner_email or "").strip().lower()
+    url = f"{HUB_URL}/api/devices"
+    if email:
+        url += f"?owner_email={urllib.parse.quote(email)}"
     try:
-        request = urllib.request.Request(f"{HUB_URL}/api/devices", headers=headers)
+        request = urllib.request.Request(url, headers=headers)
         with urllib.request.urlopen(request, timeout=2.5) as response:
             data = json.loads(response.read().decode("utf-8"))
     except Exception:
@@ -123,19 +128,20 @@ def _hub_machines() -> list[dict[str, Any]]:
     return result
 
 
-def list_machines() -> list[dict[str, Any]]:
-    """Machines visible from this host.
+def list_machines(owner_email: str | None = None) -> list[dict[str, Any]]:
+    """Machines visible to the requesting tenant.
 
-    The backend's own row and the hub agent row describe the same physical
-    machine, so collapse them into one record. Keep the hub agent id because
-    the gateway uses it to route hardware control.
+    Hub devices are filtered by owner_email when provided. Configured machines
+    are only shown to the owner (global env config). The synthetic local row is
+    only shown when there is no tenant filter (owner/local context).
     """
-    local = machine_info()
-    hub_machines = _hub_machines()
+    email = (owner_email or "").strip().lower()
+    hub_machines = _hub_machines(email) if email else _hub_machines()
     seen: set[str] = set()
     machines: list[dict[str, Any]] = []
 
     if hub_machines:
+        local = machine_info()
         primary = os.getenv("COMMAND_CENTRE_PRIMARY_DEVICE_ID", "").strip()
         main_agent = next((a for a in hub_machines if a["id"] == f"hive-{primary}"), None)
         if main_agent is None:
@@ -155,19 +161,22 @@ def list_machines() -> list[dict[str, Any]]:
             if other["id"] not in seen:
                 seen.add(other["id"])
                 machines.append(other)
-    else:
+    elif not email:
+        local = machine_info()
         machines.append(local)
         seen.add(local["id"])
 
-    for item in _configured_machines():
-        if item["id"] not in seen:
-            seen.add(item["id"])
-            machines.append(item)
+    # Configured machines are global env config; only owner/local no-tenant context sees them.
+    if not email:
+        for item in _configured_machines():
+            if item["id"] not in seen:
+                seen.add(item["id"])
+                machines.append(item)
     return machines
 
 
-def find_machine(machine_id: str) -> dict[str, Any]:
-    for item in list_machines():
+def find_machine(machine_id: str, owner_email: str | None = None) -> dict[str, Any]:
+    for item in list_machines(owner_email):
         if item["id"] == machine_id:
             return item
     raise WorkerError(f"Unknown machine: {machine_id}")
@@ -187,16 +196,16 @@ def _remote_request(machine: dict[str, Any], path: str, method: str = "GET", pay
         raise WorkerError(f"Could not reach {machine['name']} at {host}: {exc}") from exc
 
 
-def audio_state(machine_id: str) -> dict[str, Any]:
-    machine = find_machine(machine_id)
+def audio_state(machine_id: str, owner_email: str | None = None) -> dict[str, Any]:
+    machine = find_machine(machine_id, owner_email)
     if machine["id"] == "local":
         from . import windows_audio
         return windows_audio.state()
     return _remote_request(machine, "/api/windows/audio")
 
 
-def set_audio(machine_id: str, *, volume: float | None = None, muted: bool | None = None) -> dict[str, Any]:
-    machine = find_machine(machine_id)
+def set_audio(machine_id: str, *, volume: float | None = None, muted: bool | None = None, owner_email: str | None = None) -> dict[str, Any]:
+    machine = find_machine(machine_id, owner_email)
     if volume is None and muted is None:
         raise WorkerError("Provide volume and/or muted")
     if machine["id"] == "local":
@@ -210,7 +219,7 @@ def set_audio(machine_id: str, *, volume: float | None = None, muted: bool | Non
         _remote_request(machine, "/api/windows/audio/volume", "POST", {"value": volume})
     if muted is not None:
         _remote_request(machine, "/api/windows/audio/mute", "POST", {"muted": muted})
-    return audio_state(machine_id)
+    return audio_state(machine_id, owner_email)
 
 
 def _mem_mb(bytes_value: int | float) -> float:
