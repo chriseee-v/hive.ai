@@ -1,5 +1,5 @@
-﻿import { useEffect, useState } from "react";
-import { Brain, BookOpen, FileText, Plus, RefreshCw, Search, Sparkles } from "lucide-react";
+﻿import { useEffect, useMemo, useState } from "react";
+import { Brain, BookOpen, FileText, Network, Plus, RefreshCw, Search, Sparkles } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { commandCentreApi } from "@/lib/command-centre-api";
 
@@ -72,6 +72,19 @@ export function BrainView() {
   };
 
   const stats = brain.stats || {};
+  const graph = useMemo(() => {
+    const facts: Fact[] = (brain.facts || []).slice(0, 48);
+    const notes: Note[] = [...(brain.sources || []), ...(brain.wiki || [])].slice(0, 24);
+    const nodes = [
+      ...facts.map((f, i) => ({ id: f.id, label: f.kind || "fact", text: f.text })),
+      ...notes.map((n, i) => ({ id: n.id, label: n.area, text: n.title })),
+    ];
+    return nodes.map((n, i) => {
+      const angle = (i / Math.max(1, nodes.length)) * Math.PI * 2;
+      const ring = 45 + (i % 4) * 18;
+      return { ...n, x: 130 + Math.cos(angle) * ring, y: 78 + Math.sin(angle) * ring * 0.55 };
+    });
+  }, [brain.facts, brain.sources, brain.wiki]);
   return (
     <div className="flex h-full min-h-0 flex-1 flex-col gap-3 overflow-hidden">
       <div className="border border-border bg-card p-4">
@@ -98,6 +111,23 @@ export function BrainView() {
         {error && <p className="mt-2 text-xs text-destructive">{error}</p>}
       </div>
 
+      <div className="flex h-[180px] shrink-0 items-center gap-4 border border-border bg-card px-4 py-2">
+        <div className="shrink-0">
+          <div className="flex items-center gap-2 font-mono text-[10px] tracking-widest text-muted-foreground"><Network size={13}/>NEURAL NETWORK</div>
+          <div className="mt-1 text-lg font-semibold">{graph.length} nodes</div>
+          <div className="text-xs text-muted-foreground">Auto-captured from your actions</div>
+          <div className="mt-2 flex gap-3 font-mono text-[10px] text-muted-foreground"><span>{stats.facts || 0} facts</span><span>{stats.sources || 0} sources</span><span>{stats.wiki || 0} wiki</span></div>
+        </div>
+        <svg viewBox="0 0 260 156" className="h-full min-w-0 flex-1" aria-label="Second brain knowledge graph">
+          <g opacity="0.35">
+            {graph.map((n, i) => i > 0 && <line key={`l${n.id}`} x1={130} y1={78} x2={n.x} y2={n.y} stroke="currentColor" strokeWidth="0.6" className="text-primary"/>)}
+            {graph.slice(0, 12).map((n, i) => <line key={`e${n.id}`} x1={n.x} y1={n.y} x2={graph[(i + 3) % graph.length]?.x ?? 130} y2={graph[(i + 3) % graph.length]?.y ?? 78} stroke="currentColor" strokeWidth="0.4" className="text-muted-foreground"/>)}
+          </g>
+          {graph.map((n) => <circle key={n.id} cx={n.x} cy={n.y} r={n.label === "wiki" ? 3.2 : 2} className={n.label === "activity" ? "fill-primary" : "fill-muted-foreground"}><title>{n.text.slice(0, 160)}</title></circle>)}
+          <circle cx="130" cy="78" r="6" className="fill-primary" />
+        </svg>
+      </div>
+
       <div className="grid min-h-0 flex-1 gap-3 overflow-hidden xl:grid-cols-[1.1fr_1fr]">
         <div className="flex min-h-0 flex-col gap-3 overflow-hidden">
           <div className="border border-border bg-card p-3">
@@ -116,7 +146,11 @@ export function BrainView() {
               {(brain.facts || []).map((f: Fact) => (
                 <div key={f.id} className="rounded-md border border-border bg-background/40 p-2">
                   <div className="text-sm">{f.text}</div>
-                  <div className="mt-1 font-mono text-[10px] text-muted-foreground">{f.kind} • {f.source} • {f.created_at ? new Date(f.created_at).toLocaleString() : ""}</div>
+                  <div className="mt-1 flex flex-wrap items-center gap-2 font-mono text-[10px] text-muted-foreground">
+                    <span>{f.kind}</span><span>{f.source}</span>
+                    {(f.tags || []).includes("auto") && <span className="rounded-full border border-primary/40 px-1.5 py-0.5 text-primary">auto-captured</span>}
+                    <span>{f.created_at ? new Date(f.created_at).toLocaleString() : ""}</span>
+                  </div>
                 </div>
               ))}
             </div>

@@ -1,8 +1,10 @@
 ﻿import { useEffect, useMemo, useRef, useState } from "react";
-import { Bot, ChevronDown, Globe, LayoutGrid, Mic, Plus, Search, Send, Settings2, Sparkles, Upload, Users } from "lucide-react";
+import { Bot, ChevronDown, Globe, LayoutGrid, Mic, Pencil, Plus, Search, Send, Settings2, Sparkles, Upload, Users, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { ThinkingState, type TraceNode } from "@/components/ui/ai-thinking-and-tool-calls";
 import { commandCentreApi } from "@/lib/command-centre-api";
+import { captureVoice } from "@/lib/voice-capture";
+import { loadPlaygroundChat, savePlaygroundChat } from "@/lib/playground-persistence";
 
 const API = commandCentreApi();
 
@@ -52,15 +54,20 @@ export function PlaygroundView({ onBuild }: { onBuild?: () => void }) {
   const [filter, setFilter] = useState("");
   const [tab, setTab] = useState<"agents" | "workflows">("agents");
   const [prompt, setPrompt] = useState("");
+  const [micBusy, setMicBusy] = useState(false);
+  const [micNote, setMicNote] = useState("");
   const [messages, setMessages] = useState<Msg[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [form, setForm] = useState({ name: "", description: "", instructions: "", tools: "" });
   const [saved, setSaved] = useState(false);
+  const [editing, setEditing] = useState(false);
   const [trace, setTrace] = useState<TraceNode[]>([]);
   const [traceLabel, setTraceLabel] = useState("");
   const messagesRef = useRef<Msg[]>([]);
-  useEffect(() => { messagesRef.current = messages; }, [messages]);
+  const busyRef = useRef(false);
+  useEffect(() => { busyRef.current = busy; }, [busy]);
+  const commitMessages = (next: Msg[]) => { messagesRef.current = next; setMessages(next); return next; };
 
   const load = async () => {
     setError("");
@@ -80,9 +87,16 @@ export function PlaygroundView({ onBuild }: { onBuild?: () => void }) {
   useEffect(() => {
     if (!selected) return;
     let alive = true;
-    j("GET", `/api/playground/conversations?agent_id=${encodeURIComponent(selected)}`)
-      .then((d) => { if (alive && Array.isArray(d?.messages)) { setMessages(d.messages); setTrace([]); } })
-      .catch(() => {});
+    const apply = (rows: Msg[]) => { if (alive && !busyRef.current) commitMessages(rows); };
+    void loadPlaygroundChat(selected, agents.find((a) => a.id === selected)?.name || selected)
+      .then((rows) => { if (rows && rows.length) { apply(rows); return true; } return false; })
+      .catch(() => false)
+      .then((ok) => {
+        if (ok) return;
+        return j("GET", `/api/playground/conversations?agent_id=${encodeURIComponent(selected)}`)
+          .then((d) => { if (Array.isArray(d?.messages)) apply(d.messages); })
+          .catch(() => {});
+      });
     return () => { alive = false; };
   }, [selected]);
 
@@ -120,7 +134,7 @@ export function PlaygroundView({ onBuild }: { onBuild?: () => void }) {
     const text = prompt.trim();
     if (!text || !agent || busy) return;
     setBusy(true); setError(""); setPrompt("");
-    setMessages((m) => [...m, { role: "user", text }]);
+    commitMessages([...messagesRef.current, { role: "user", text }]);
     setTrace(mapEvents([], text, agent.name));
     setTraceLabel(`${agent.kind || "opencode"} • ${agent.name} • working...`);
     try {
@@ -145,12 +159,13 @@ export function PlaygroundView({ onBuild }: { onBuild?: () => void }) {
         : current?.status === "awaiting_approval"
           ? "This action is waiting for approval in Review."
           : current?.error || `Task ${current?.status || "finished"}.`;
-      setMessages((m) => [...m, { role: "assistant", text: String(reply || "Done.") }]);
+      commitMessages([...messagesRef.current, { role: "assistant", text: String(reply || "Done.") }]);
     } catch (e: any) {
       const msg = e?.message || "Agent run failed";
-      setError(msg); setMessages((m) => [...m, { role: "assistant", text: msg }]);
+      setError(msg); commitMessages([...messagesRef.current, { role: "assistant", text: msg }]);
     } finally {
       setBusy(false);
+      try { await savePlaygroundChat(agent.id, agent.name, messagesRef.current); } catch {}
       try { await j("POST", "/api/playground/conversations", { agent_id: agent.id, messages: messagesRef.current }); } catch {}
     }
   };
@@ -160,6 +175,7 @@ export function PlaygroundView({ onBuild }: { onBuild?: () => void }) {
   const others = filtered.filter((a) => !a.id.startsWith("built-"));
 
   return (
+    <>
     <div className="flex h-full min-h-0 flex-1 gap-3 overflow-hidden p-1">
       {/* LEFT: agent list */}
       <div className="flex w-[240px] shrink-0 flex-col overflow-hidden border border-border bg-card xl:w-[280px]">
@@ -196,9 +212,14 @@ export function PlaygroundView({ onBuild }: { onBuild?: () => void }) {
           </div>
           <div className="flex shrink-0 items-center gap-2">
             {isBuilt && <span className="rounded-full border border-border px-2 py-1 font-mono text-[10px] text-muted-foreground">{cfg?.enabled ? "Auto on" : "Auto off"}</span>}
-            <Button variant="outline" size="sm" onClick={()=>{ setMessages([]); setTrace([]); if (agent) void j("POST", "/api/playground/conversations", { agent_id: agent.id, messages: [] }).catch(()=>{}); }}>New conversation</Button>
+            <Button variant="outline" size="sm" onClick={()=>{ commitMessages([]); setTrace([]); if (agent) { void savePlaygroundChat(agent.id, agent.name, []).catch(()=>{}); void j("POST", "/api/playground/conversations", { agent_id: agent.id, messages: [] }).catch(()=>{}); } }}>New conversation</Button>
           </div>
         </div>
+        {trace.length > 0 && (
+          <div className="border-b border-border px-4 py-2">
+            <ThinkingState nodes={trace} workingLabel={traceLabel || `${agent?.kind || "opencode"} • working...`} defaultExpanded />
+          </div>
+        )}
         <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-auto p-4">
           {!messages.length && <div className="grid flex-1 place-items-center text-center text-sm text-muted-foreground"><div><Bot className="mx-auto mb-3 h-10 w-10 opacity-40"/><p>Speak or type to start a conversation with {agent?.name || "your agent"}.</p></div></div>}
           {messages.map((m, i) => (
@@ -207,37 +228,63 @@ export function PlaygroundView({ onBuild }: { onBuild?: () => void }) {
               <div className="whitespace-pre-wrap">{m.text}</div>
             </div>
           ))}
-          {trace.length > 0 && <ThinkingState nodes={trace} workingLabel={traceLabel || `${agent?.kind || "opencode"} • working...`} defaultExpanded />}
           {error && <div className="border border-destructive/30 bg-destructive/5 p-2 text-xs text-destructive">{error}</div>}
         </div>
         <div className="border-t border-border p-3">
           <div className="flex items-end gap-2 rounded-lg border border-border bg-background p-2">
             <textarea value={prompt} onChange={(e)=>setPrompt(e.target.value)} onKeyDown={(e)=>{ if(e.key==="Enter"&&!e.shiftKey){ e.preventDefault(); void send(); } }} placeholder="What would you like me to do?" className="max-h-32 min-h-[44px] flex-1 resize-none bg-transparent px-2 py-2 text-sm outline-none"/>
-            <Button size="icon" variant="ghost" title="Voice input" onClick={()=>{ setPrompt((p)=>p ? p : "Use voice command"); }}><Mic size={18}/></Button>
+            <Button size="icon" variant="ghost" title="Voice input" disabled={micBusy} onClick={()=>{
+              setMicBusy(true); setMicNote("");
+              void captureVoice(setMicNote).then((text)=>setPrompt((p)=>p ? `${p.trim()} ${text}` : text)).catch((e:any)=>setMicNote(e?.message || "Voice input failed")).finally(()=>setMicBusy(false));
+            }}><Mic size={18} className={micBusy ? "animate-pulse text-primary" : ""}/></Button>
             <Button size="icon" onClick={()=>void send()} disabled={!prompt.trim()||busy||!agent}><Send size={18}/></Button>
           </div>
+          {(micNote || busy) && <div className="mt-1 px-1 text-[11px] text-muted-foreground">{micNote || `Status: ${trace[trace.length-1]?.title || "working"}`}</div>}
           <div className="mt-1 flex items-center gap-2 px-1 font-mono text-[10px] text-muted-foreground"><Globe size={11}/>{agent?.kind || "agent"}{cfg?.model ? ` • ${cfg.model}` : ""}{busy ? " • working..." : ""}</div>
         </div>
       </div>
 
-      {/* RIGHT: settings */}
+      {/* RIGHT: read-only settings summary */}
       <div className="flex w-[260px] shrink-0 flex-col overflow-hidden border border-border bg-card xl:w-[320px]">
         <div className="flex items-center justify-between border-b border-border px-3 py-2">
           <div className="font-mono text-[10px] tracking-widest text-muted-foreground">SETTINGS</div>
-          <div className="flex items-center gap-1 text-muted-foreground"><Settings2 size={14}/><span className="text-[10px]">{isBuilt ? "Editable" : "Read only"}</span></div>
+          <Button variant="ghost" size="sm" onClick={()=>setEditing(true)} disabled={!isBuilt} className="h-8 px-2 text-xs"><Pencil size={13}/>Edit</Button>
         </div>
-        <div className="min-h-0 flex-1 space-y-3 overflow-auto p-3">
-          <div className="grid place-items-center py-2"><div className="grid h-16 w-16 place-items-center rounded-xl bg-primary/15 text-2xl text-primary">▲</div></div>
-          <label className="block text-xs text-muted-foreground">Name<input value={form.name} onChange={(e)=>setForm({...form,name:e.target.value})} disabled={!isBuilt} className="mt-1 h-9 w-full rounded-md border border-border bg-background px-2 text-sm text-foreground outline-none disabled:opacity-60"/></label>
-          <label className="block text-xs text-muted-foreground">Role (short description)<input value={form.description} onChange={(e)=>setForm({...form,description:e.target.value})} disabled={!isBuilt} className="mt-1 h-9 w-full rounded-md border border-border bg-background px-2 text-sm text-foreground outline-none disabled:opacity-60"/></label>
-          <label className="block text-xs text-muted-foreground">System prompt (how it works, in detail)<textarea value={form.instructions} onChange={(e)=>setForm({...form,instructions:e.target.value})} disabled={!isBuilt} className="mt-1 min-h-[160px] w-full rounded-md border border-border bg-background p-2 text-sm text-foreground outline-none disabled:opacity-60"/></label>
-          <label className="block text-xs text-muted-foreground">Skills (comma-separated)<input value={form.tools} onChange={(e)=>setForm({...form,tools:e.target.value})} disabled={!isBuilt} placeholder="search, files, mcp-read" className="mt-1 h-9 w-full rounded-md border border-border bg-background px-2 text-sm text-foreground outline-none disabled:opacity-60"/></label>
-          {saved && <div className="text-xs text-primary">Saved.</div>}
+        <div className="min-h-0 flex-1 overflow-auto p-4">
+          <div className="mb-4 grid place-items-center"><div className="grid h-16 w-16 place-items-center rounded-xl bg-primary/15 text-2xl text-primary">▲</div></div>
+          <ul className="space-y-4 text-xs">
+            <li className="list-disc pl-4"><span className="font-mono text-[10px] uppercase tracking-widest text-muted-foreground">Name</span><div className="mt-1 break-words text-sm text-foreground">{form.name || agent?.name || "—"}</div></li>
+            <li className="list-disc pl-4"><span className="font-mono text-[10px] uppercase tracking-widest text-muted-foreground">Role</span><div className="mt-1 break-words text-foreground">{form.description || "—"}</div></li>
+            <li className="list-disc pl-4"><span className="font-mono text-[10px] uppercase tracking-widest text-muted-foreground">Engine</span><div className="mt-1 break-words text-foreground">{agent?.kind || "—"}{cfg?.model ? ` · ${cfg.model}` : ""}</div></li>
+            <li className="list-disc pl-4"><span className="font-mono text-[10px] uppercase tracking-widest text-muted-foreground">Skills</span><div className="mt-1 flex flex-wrap gap-1">{(form.tools ? form.tools.split(",").map((x)=>x.trim()).filter(Boolean) : []).length ? form.tools.split(",").map((x)=>x.trim()).filter(Boolean).map((s)=><span key={s} className="rounded-full border border-border px-2 py-0.5 text-[10px]">{s}</span>) : <span className="text-muted-foreground">None</span>}</div></li>
+            <li className="list-disc pl-4"><span className="font-mono text-[10px] uppercase tracking-widest text-muted-foreground">System prompt</span><pre className="mt-2 max-h-56 overflow-auto whitespace-pre-wrap rounded-md border border-border bg-background/50 p-2 font-sans text-[11px] leading-5 text-muted-foreground">{form.instructions || "No system prompt yet. Click Edit to add one."}</pre></li>
+          </ul>
+          {saved && <div className="mt-3 text-xs text-primary">Saved.</div>}
         </div>
-        <div className="border-t border-border p-3"><Button className="h-10 w-full" onClick={()=>void save()} disabled={!isBuilt}>Save changes</Button></div>
       </div>
     </div>
-  );
+
+    {editing && (
+      <div className="fixed inset-0 z-50 grid place-items-center bg-black/60 p-4" onClick={()=>setEditing(false)}>
+        <div className="max-h-[88vh] w-full max-w-3xl overflow-auto rounded-lg border border-border bg-card shadow-2xl" onClick={(e)=>e.stopPropagation()}>
+          <div className="sticky top-0 flex items-center justify-between border-b border-border bg-card px-4 py-3">
+            <div><div className="font-mono text-[10px] tracking-widest text-muted-foreground">EDIT AGENT</div><h3 className="text-lg font-semibold">{form.name || agent?.name}</h3></div>
+            <Button variant="ghost" size="icon" onClick={()=>setEditing(false)} aria-label="Close editor"><X size={18}/></Button>
+          </div>
+          <div className="space-y-4 p-4">
+            <label className="block text-xs text-muted-foreground">Name<input value={form.name} onChange={(e)=>setForm({...form,name:e.target.value})} className="mt-1 h-10 w-full rounded-md border border-border bg-background px-3 text-sm text-foreground outline-none focus:border-primary"/></label>
+            <label className="block text-xs text-muted-foreground">Role (short description)<input value={form.description} onChange={(e)=>setForm({...form,description:e.target.value})} className="mt-1 h-10 w-full rounded-md border border-border bg-background px-3 text-sm text-foreground outline-none focus:border-primary"/></label>
+            <label className="block text-xs text-muted-foreground">Skills (comma-separated)<input value={form.tools} onChange={(e)=>setForm({...form,tools:e.target.value})} placeholder="search, files, mcp-read" className="mt-1 h-10 w-full rounded-md border border-border bg-background px-3 text-sm text-foreground outline-none focus:border-primary"/></label>
+            <label className="block text-xs text-muted-foreground">System prompt (full instructions file)<textarea value={form.instructions} onChange={(e)=>setForm({...form,instructions:e.target.value})} spellCheck={false} className="mt-1 min-h-[320px] w-full rounded-md border border-border bg-background p-3 font-mono text-xs leading-5 text-foreground outline-none focus:border-primary"/></label>
+          </div>
+          <div className="sticky bottom-0 flex justify-end gap-2 border-t border-border bg-card px-4 py-3">
+            <Button variant="outline" onClick={()=>setEditing(false)}>Cancel</Button>
+            <Button onClick={()=>{ void save().then(()=>setEditing(false)); }}>Save changes</Button>
+          </div>
+        </div>
+      </div>
+    )}
+  </>);
 }
 
 function AgentRow({ a, selected, onSelect, onToggle, cfg }: { a: Agent; selected: boolean; onSelect: ()=>void; onToggle: ()=>void; cfg: AgentConfig | undefined }) {

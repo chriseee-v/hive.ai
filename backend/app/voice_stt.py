@@ -25,7 +25,12 @@ def _model():
         from faster_whisper import WhisperModel
 
         # CPU int8 for EC2; configurable model size.
-        _MODEL = WhisperModel(_model_name(), device="cpu", compute_type="int8")
+        _MODEL = WhisperModel(
+            _model_name(),
+            device="cpu",
+            compute_type="int8",
+            cpu_threads=int(os.getenv("HIVEDECK_WHISPER_THREADS", "4")),
+        )
         return _MODEL
 
 
@@ -50,7 +55,22 @@ def transcribe_audio(data: bytes, filename: str = "audio.webm", language: str | 
         tmp.write(data)
         tmp.close()
         model = _model()
-        segments, info = model.transcribe(tmp.name, language=language or None, vad_filter=True)
+        # Greedy decoding + fixed English + no carry-over is much faster on CPU
+        # and keeps short commands accurate; the prompt biases Hivedeck terms.
+        segments, info = model.transcribe(
+            tmp.name,
+            language=language or "en",
+            vad_filter=True,
+            beam_size=1,
+            best_of=1,
+            temperature=0.0,
+            condition_on_previous_text=False,
+            initial_prompt=(
+                "Hivedeck voice commands: Swarm, Brain, Browser, Work, Jobs, "
+                "Machines, Docker, PS5, lights, music, agent, task, deploy, "
+                "open, close, check status, transcribe, remember."
+            ),
+        )
         text = " ".join((seg.text or "").strip() for seg in segments).strip()
         return {
             "ok": True,

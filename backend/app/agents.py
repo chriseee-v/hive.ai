@@ -11,6 +11,7 @@ from typing import Any
 
 from .errors import WorkerError
 from .orchestrator import OllamaClient, ProxyClient
+from . import store
 
 
 # ── Handy Offline STT Integration ──
@@ -256,12 +257,15 @@ class OpenCodeWorker:
     into the Hivedeck task log.
     """
 
-    def __init__(self):
+    def __init__(self, agent_id: str = "", agent_name: str = "", instructions: str = ""):
         self.enabled = os.getenv("COMMAND_CENTRE_OPENCODE_ENABLED", "true").lower() == "true"
         self.binary = os.getenv("COMMAND_CENTRE_T3_BIN", "/home/ubuntu/.local/bin/t3").strip()
         self.workspace = os.getenv("COMMAND_CENTRE_OPENCODE_WORKSPACE", "/home/ubuntu/hivedeck-agent-workspace").strip()
         self.model = os.getenv("COMMAND_CENTRE_OPENCODE_MODEL", "opencode/iceman-free").strip()
         self.timeout = int(os.getenv("COMMAND_CENTRE_OPENCODE_TIMEOUT", "600"))
+        self.agent_id = agent_id
+        self.agent_name = agent_name or "Hivedeck agent"
+        self.instructions = (instructions or "").strip()
 
     async def run(self, prompt: str):
         if not self.enabled:
@@ -280,14 +284,22 @@ class OpenCodeWorker:
         except Exception:
             pass
 
-        yield "[thinking] Interpreting the task and selecting tools..."
-        yield "[thinking] Model: " + self.model + " · workspace: " + self.workspace
-        yield "[thinking] Task brief: " + prompt[:400].replace("\n", " ")
+        threads = store.read_json("t3_agent_threads.json", {}) or {}
+        thread_id = str(threads.get(self.agent_id, "") or "") if self.agent_id else ""
+        if thread_id:
+            yield f"[thinking] Continuing T3 thread for {self.agent_name} ({thread_id})."
+            cmd = [self.binary, "thread", "send", thread_id, prompt, "--wait", "--json"]
+        else:
+            yield f"[thinking] Starting a named T3 thread for {self.agent_name}..."
+            seed = prompt
+            if self.instructions:
+                seed = f"You are {self.agent_name}. Follow these instructions:\n{self.instructions}\n\nTask:\n{prompt}"
+            cmd = [self.binary, "thread", "start", self.workspace, seed,
+                   "--title", self.agent_name, "--wait", "--json",
+                   "--provider", "opencode", "--model", self.model]
         try:
             result = await asyncio.to_thread(
-                subprocess.run,
-                [self.binary, "thread", "start", self.workspace, prompt,
-                 "--wait", "--json", "--provider", "opencode", "--model", self.model],
+                subprocess.run, cmd,
                 capture_output=True, text=True, timeout=self.timeout,
             )
         except Exception as exc:
@@ -299,8 +311,12 @@ class OpenCodeWorker:
         try:
             data = json.loads(text)
             reply = data.get("reply") or ""
+            new_thread = str(data.get("thread_id") or data.get("id") or data.get("threadId") or "")
         except ValueError:
-            reply = text
+            reply, new_thread = text, ""
+        if new_thread and self.agent_id:
+            threads[self.agent_id] = new_thread
+            store.write_json("t3_agent_threads.json", threads)
         if reply:
-            yield "[thinking] Agent finished; summarizing outcome."
+            yield "[thinking] T3 Code finished; summarizing outcome."
             yield str(reply)[:12000]

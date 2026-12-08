@@ -240,6 +240,21 @@ async def prepare_task(task_id: str, requested_agent: str, context: str = "") ->
         return
     router_name = LocalOrchestrator().engine_name
     logger.info("[%s] routing started: %s", task_id, task.prompt[:120])
+    # An agent chosen explicitly in the playground must run directly. It must
+    # never be re-routed to a Windows/desktop worker by intent heuristics.
+    if requested_agent and requested_agent not in {"auto", "router"} and requested_agent in agents:
+        chosen = agents[requested_agent]
+        spec = _AGENT_SPECS.get(requested_agent, {}) or {}
+        task.agent_id = requested_agent
+        task.mode = "local" if spec.get("provider") in {"ollama", "opencode"} else "cloud"
+        task.reason = f"Running the selected agent ({chosen.name}) directly."
+        task.plan = ["Prepare the agent context", "Run the agent", "Return the result"]
+        task.status = "queued"
+        await publish(Event(type="task.route_selected", task_id=task_id, payload={
+            "text": f"Selected {chosen.name}. Running directly.", "agent": chosen.name, "snapshot": snapshot(task),
+        }))
+        launch_job(task_id, execute(task_id))
+        return
     try:
         await publish(Event(type="task.routing", task_id=task_id, payload={
             "text": f"{router_name} is selecting the execution path.", "snapshot": snapshot(task),
@@ -358,7 +373,15 @@ async def execute(task_id: str) -> None:
     agent.state = AgentState.running
     task.status = "running"
     await publish(Event(type="task.started", task_id=task_id, payload={"agent_id": agent.id, "agent": agent.name, "text": f"{agent.name} started.", "snapshot": snapshot(task)}))
-    workers = {"demo": DemoWorker(), "codex": CodexWorker(), "ollama": OllamaWorker(), "proxy": ProxyWorker(), "hybrid": HybridWorker(), "langsearch": LangSearchWorker(), "opencode": OpenCodeWorker()}
+    workers = {
+        "demo": DemoWorker(), "codex": CodexWorker(), "ollama": OllamaWorker(), "proxy": ProxyWorker(),
+        "hybrid": HybridWorker(), "langsearch": LangSearchWorker(),
+        "opencode": OpenCodeWorker(
+            agent_id=task.agent_id,
+            agent_name=agent.name,
+            instructions=(_AGENT_SPECS.get(task.agent_id, {}) or {}).get("instructions", ""),
+        ),
+    }
     try:
         execution_prompt = task.prompt
         brain_ctx = ""
@@ -366,11 +389,25 @@ async def execute(task_id: str) -> None:
             brain_ctx = await asyncio.to_thread(second_brain.context_for, task.prompt, task.tenant_id, 6)
         except Exception:
             brain_ctx = ""
-        if brain_ctx:
-            execution_prompt += "\n\n" + brain_ctx[:4000]
+        # Agent registry lives in the Second Brain. This is what lets one agent
+        # know another exists and decide to collaborate with it.
+        roster_lines: list[str] = []
+        for aid, spec in _AGENT_SPECS.items():
+            spec_tenant = str(spec.get("tenant_id") or "")
+            if (task.tenant_id and spec_tenant == task.tenant_id) or (
+                spec.get("owner_email") and spec.get("owner_email") == task.owner_email
+            ) or not spec_tenant:
+                roster_lines.append(
+                    f"- {spec.get('name') or aid}: {str(spec.get('description') or '')[:300]} "
+                    f"[id={aid}] instructions={str(spec.get('instructions') or '')[:400]}"
+                )
+        agent_roster = ("Second Brain agent registry (collaborators available in this environment):\n" + "\n".join(roster_lines[:25])) if roster_lines else ""
+        if agent_roster:
+            execution_prompt += "\n\n" + agent_roster[:6000]
+        if brain_ctx or agent_roster:
             await publish(Event(type="task.brain_context", task_id=task_id, payload={
                 "text": "Second Brain context attached to this run.",
-                "context": brain_ctx[:2000],
+                "context": (agent_roster + "\n\n" + brain_ctx)[:3000],
                 "snapshot": snapshot(task),
             }))
         if agent.kind == "ollama" and task.context.strip():
@@ -615,15 +652,18 @@ async def handy_transcribe(audio_file: str = Body(...)):
 
 
 @app.post("/api/voice/command")
-async def voice_command(body: dict[str, Any] = Body(default={})):
-    """Browser-speech transcript -> MCP tool call (or knowledge lookup).
-
-    No paid key needed: the browser transcribes, and the deck's own MCP tool
-    registry executes the action through the hub gateway.
-    """
+async def voice_command(request: Request, body: dict[str, Any] = Body(default={})):
+    """Browser-speech transcript -> MCP tool call (or knowledge lookup)."""
     text = str(body.get("text") or "").strip()
     if not text:
         raise HTTPException(400, "text is required")
+    u = current_user(request)
+    try:
+        asyncio.create_task(asyncio.to_thread(
+            second_brain.remember, f"Voice command: {text[:500]}", "activity", "voice", ["auto", "voice"], u["tenant_id"]
+        ))
+    except Exception:
+        pass
     try:
         return await asyncio.to_thread(voice_commands.handle, text, body.get("context"))
     except Exception as exc:
@@ -726,6 +766,14 @@ async def memory_remember(body: dict[str, Any]):
 async def orchestrate(body: TaskCreate, request: Request):
     u = current_user(request)
     requested_agent = body.agent_id
+    # Auto-capture: every request becomes a brain activity note automatically.
+    try:
+        asyncio.create_task(asyncio.to_thread(
+            second_brain.remember, f"Agent request ({requested_agent}): {body.prompt[:500]}",
+            "activity", "playground", ["auto", "task"], u["tenant_id"]
+        ))
+    except Exception:
+        pass
     if getattr(body, "workspace_context", None):
         try:
             ws = workspace_ctx.WorkspaceContext.model_validate(body.workspace_context)
