@@ -228,9 +228,10 @@ async def _browser_action(payload: dict) -> dict:
             except Exception: pass
             return {"ok": True, "url": page.url, "title": await page.title()}
         if op == "screenshot":
-            data = await page.screenshot(full_page=bool(payload.get("full")), type="png")
+            quality = max(30, min(90, int(payload.get("quality") or 55)))
+            data = await page.screenshot(full_page=bool(payload.get("full")), type="jpeg", quality=quality)
             import base64
-            return {"ok": True, "url": page.url, "title": await page.title(), "mime": "image/png", "base64": base64.b64encode(data).decode("ascii")}
+            return {"ok": True, "url": page.url, "title": await page.title(), "mime": "image/jpeg", "base64": base64.b64encode(data).decode("ascii")}
         if op == "click":
             selector = payload.get("selector"); text = payload.get("text")
             x = payload.get("x"); y = payload.get("y")

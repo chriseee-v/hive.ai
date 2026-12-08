@@ -129,13 +129,13 @@ async def navigate(session_id: str, tenant_id: str, url: str) -> dict[str, Any]:
     return s.snapshot()
 
 
-async def screenshot(session_id: str, tenant_id: str, full_page: bool = False) -> dict[str, Any]:
+async def screenshot(session_id: str, tenant_id: str, full_page: bool = False, quality: int = 55) -> dict[str, Any]:
     s = _get(session_id, tenant_id)
     async with s._lock:
-        data = await s._page.screenshot(full_page=bool(full_page), type="png")
+        data = await s._page.screenshot(full_page=bool(full_page), type="jpeg", quality=max(30, min(90, int(quality))))
         s.url = s._page.url
         s.title = await s._page.title()
-    return {"ok": True, "url": s.url, "title": s.title, "mime": "image/png", "base64": base64.b64encode(data).decode("ascii")}
+    return {"ok": True, "url": s.url, "title": s.title, "mime": "image/jpeg", "base64": base64.b64encode(data).decode("ascii")}
 
 
 async def click(session_id: str, tenant_id: str, selector: str | None = None, text: str | None = None) -> dict[str, Any]:
