@@ -1,6 +1,6 @@
 ﻿import { supabase } from "@/integrations/supabase/client";
 
-export type PlaygroundMsg = { role: "user" | "assistant"; text: string };
+export type PlaygroundMsg = { role: "user" | "assistant"; text: string; trace?: any[] };
 
 const THREAD_KEY = "hivedeck.playground.thread";
 
@@ -27,9 +27,13 @@ export async function loadPlaygroundChat(agentId: string, title: string): Promis
   const uid = await userId();
   if (!uid) return null;
   const tid = await ensureThread(uid, agentId, title);
-  const { data, error } = await supabase.from("chat_messages").select("role,content").eq("thread_id", tid).order("created_at", { ascending: true });
+  const { data, error } = await supabase.from("chat_messages").select("role,content,trace").eq("thread_id", tid).order("created_at", { ascending: true });
   if (error) throw error;
-  return (data || []).map((m: any) => ({ role: m.role === "assistant" ? "assistant" : "user", text: String(m.content || "") }));
+  return (data || []).map((m: any) => ({
+    role: m.role === "assistant" ? "assistant" : "user",
+    text: String(m.content || ""),
+    ...(Array.isArray(m.trace) && m.trace.length ? { trace: m.trace } : {}),
+  }));
 }
 
 export async function savePlaygroundChat(agentId: string, title: string, messages: PlaygroundMsg[]): Promise<void> {
@@ -45,6 +49,7 @@ export async function savePlaygroundChat(agentId: string, title: string, message
     content: m.text.slice(0, 20000),
     status: "completed",
     engine: "opencode",
+    trace: (m.trace || []) as any,
   }));
   const { error } = await supabase.from("chat_messages").insert(rows as any);
   if (error) throw error;

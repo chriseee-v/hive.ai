@@ -2510,7 +2510,10 @@ async def playground_conversations_save(request: Request, body: dict[str, Any] =
     clean = []
     for m in messages[:500]:
         if isinstance(m, dict):
-            clean.append({"role": "assistant" if m.get("role") == "assistant" else "user", "text": str(m.get("text") or "")[:12000]})
+            row = {"role": "assistant" if m.get("role") == "assistant" else "user", "text": str(m.get("text") or "")[:12000]}
+            if isinstance(m.get("trace"), list):
+                row["trace"] = m["trace"][:200]
+            clean.append(row)
     data = store.read_json("playground_conversations.json", {}) or {}
     if not isinstance(data, dict):
         data = {}

@@ -10,7 +10,7 @@ const API = commandCentreApi();
 
 type Agent = { id: string; name: string; kind: string; description?: string; state?: string; enabled?: boolean };
 type AgentConfig = { id: string; name: string; description: string; instructions: string; model: string; provider: string; tools: string[]; enabled: boolean };
-type Msg = { role: "user" | "assistant"; text: string };
+type Msg = { role: "user" | "assistant"; text: string; trace?: TraceNode[] };
 
 function mapEvents(events: any[], prompt: string, agentName: string): TraceNode[] {
   const nodes: TraceNode[] = [
@@ -63,6 +63,8 @@ export function PlaygroundView({ onBuild }: { onBuild?: () => void }) {
   const [saved, setSaved] = useState(false);
   const [editing, setEditing] = useState(false);
   const [trace, setTrace] = useState<TraceNode[]>([]);
+  const traceRef = useRef<TraceNode[]>([]);
+  const updateTrace = (rows: TraceNode[]) => { traceRef.current = rows; setTrace(rows); };
   const [traceLabel, setTraceLabel] = useState("");
   const messagesRef = useRef<Msg[]>([]);
   const busyRef = useRef(false);
@@ -87,7 +89,12 @@ export function PlaygroundView({ onBuild }: { onBuild?: () => void }) {
   useEffect(() => {
     if (!selected) return;
     let alive = true;
-    const apply = (rows: Msg[]) => { if (alive && !busyRef.current) commitMessages(rows); };
+    const apply = (rows: Msg[]) => {
+      if (!alive || busyRef.current) return;
+      commitMessages(rows);
+      const last = [...rows].reverse().find((m) => m.role === "assistant" && Array.isArray(m.trace));
+      updateTrace(last?.trace || []);
+    };
     void loadPlaygroundChat(selected, agents.find((a) => a.id === selected)?.name || selected)
       .then((rows) => { if (rows && rows.length) { apply(rows); return true; } return false; })
       .catch(() => false)
@@ -135,7 +142,7 @@ export function PlaygroundView({ onBuild }: { onBuild?: () => void }) {
     if (!text || !agent || busy) return;
     setBusy(true); setError(""); setPrompt("");
     commitMessages([...messagesRef.current, { role: "user", text }]);
-    setTrace(mapEvents([], text, agent.name));
+    updateTrace(mapEvents([], text, agent.name));
     setTraceLabel(`${agent.kind || "opencode"} • ${agent.name} • working...`);
     try {
       const task = await j("POST", "/api/orchestrate", { prompt: text, agent_id: agent.id });
@@ -148,21 +155,21 @@ export function PlaygroundView({ onBuild }: { onBuild?: () => void }) {
           j("GET", `/api/tasks/${task.id}/events`).catch(() => null),
         ]);
         current = next;
-        if (ev && Array.isArray(ev.events)) setTrace(mapEvents(ev.events, text, agent.name));
+        if (ev && Array.isArray(ev.events)) updateTrace(mapEvents(ev.events, text, agent.name));
         if (next.status === "awaiting_approval") break;
       }
       const ev = await j("GET", `/api/tasks/${task.id}/events`).catch(() => null);
-      if (ev && Array.isArray(ev.events)) setTrace(mapEvents(ev.events, text, agent.name));
+      if (ev && Array.isArray(ev.events)) updateTrace(mapEvents(ev.events, text, agent.name));
       setTraceLabel(`${agent.kind || "opencode"} • ${agent.name} • ${String(current?.status || "done")}`);
       const reply = current?.status === "completed"
         ? (typeof current.result === "string" ? current.result : "Completed.")
         : current?.status === "awaiting_approval"
           ? "This action is waiting for approval in Review."
           : current?.error || `Task ${current?.status || "finished"}.`;
-      commitMessages([...messagesRef.current, { role: "assistant", text: String(reply || "Done.") }]);
+      commitMessages([...messagesRef.current, { role: "assistant", text: String(reply || "Done."), trace: traceRef.current }]);
     } catch (e: any) {
       const msg = e?.message || "Agent run failed";
-      setError(msg); commitMessages([...messagesRef.current, { role: "assistant", text: msg }]);
+      setError(msg); commitMessages([...messagesRef.current, { role: "assistant", text: msg, trace: traceRef.current }]);
     } finally {
       setBusy(false);
       try { await savePlaygroundChat(agent.id, agent.name, messagesRef.current); } catch {}
@@ -212,7 +219,7 @@ export function PlaygroundView({ onBuild }: { onBuild?: () => void }) {
           </div>
           <div className="flex shrink-0 items-center gap-2">
             {isBuilt && <span className="rounded-full border border-border px-2 py-1 font-mono text-[10px] text-muted-foreground">{cfg?.enabled ? "Auto on" : "Auto off"}</span>}
-            <Button variant="outline" size="sm" onClick={()=>{ commitMessages([]); setTrace([]); if (agent) { void savePlaygroundChat(agent.id, agent.name, []).catch(()=>{}); void j("POST", "/api/playground/conversations", { agent_id: agent.id, messages: [] }).catch(()=>{}); } }}>New conversation</Button>
+            <Button variant="outline" size="sm" onClick={()=>{ commitMessages([]); updateTrace([]); if (agent) { void savePlaygroundChat(agent.id, agent.name, []).catch(()=>{}); void j("POST", "/api/playground/conversations", { agent_id: agent.id, messages: [] }).catch(()=>{}); } }}>New conversation</Button>
           </div>
         </div>
         {trace.length > 0 && (
