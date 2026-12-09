@@ -179,7 +179,7 @@ export function BrainView() {
         {error && <p className="mt-2 text-xs text-destructive">{error}</p>}
       </div>
 
-      <div className="flex min-h-[420px] flex-1 items-stretch gap-4 border border-border bg-card p-4">
+      <div className="flex h-[340px] shrink-0 items-stretch gap-4 border border-border bg-card p-4">
         <div className="flex w-[170px] shrink-0 flex-col justify-center">
           <div className="flex items-center gap-2 font-mono text-[10px] tracking-widest text-muted-foreground"><Network size={13} />NEURAL GLOBE</div>
           <div className="mt-1 text-2xl font-semibold">{graph.length} nodes</div>
@@ -200,7 +200,7 @@ export function BrainView() {
             ))}
           </ul>
         </div>
-        <div className="relative min-w-0 flex-1 overflow-hidden">
+        <div className="relative mx-auto w-full max-w-[560px] overflow-hidden">
           {mounted && (
             <GeoGlobe
               locations={globeLocations}

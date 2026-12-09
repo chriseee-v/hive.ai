@@ -70,7 +70,7 @@ export function GeoGlobe({ locations, connections = [], autoRotate = false, onHo
     const out: { x: number; y: number }[] = [];
     const golden = Math.PI * (3 - Math.sqrt(5));
     const count = 1400;
-    const r = 30 * view.zoom;
+    const r = 20 * view.zoom;
     for (let i = 0; i < count; i++) {
       const y = 1 - (i / (count - 1)) * 2;
       const radius = Math.sqrt(Math.max(0, 1 - y * y));
@@ -81,7 +81,7 @@ export function GeoGlobe({ locations, connections = [], autoRotate = false, onHo
     return out;
   }, [view.lon, view.lat, view.zoom]);
   const drag = React.useRef<{ x: number; y: number; id: number } | null>(null);
-  const R = 30 * view.zoom;
+  const R = 20 * view.zoom;
 
   React.useEffect(() => {
     if (!autoRotate) return;
@@ -142,8 +142,6 @@ export function GeoGlobe({ locations, connections = [], autoRotate = false, onHo
       onWheel={onWheel}
     >
       <rect width="100" height="100" fill="#000000" />
-      <circle cx="50" cy="50" r={R * 1.12} fill="none" stroke="rgba(255,255,255,0.05)" strokeWidth="0.4" />
-      <circle cx="50" cy="50" r={R} fill="none" stroke="rgba(255,255,255,0.08)" strokeWidth="0.3" />
       {shellDots.map((d, i) => <circle key={i} cx={d.x} cy={d.y} r="0.075" fill="rgba(255,255,255,0.28)" />)}
 
       {arcs.map((a) => {
