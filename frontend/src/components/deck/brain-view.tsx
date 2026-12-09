@@ -154,7 +154,7 @@ export function BrainView() {
   const openCategory = (key: string) => { setOpenedNote(null); setCategoryOpen(key); };
 
   return (
-    <div className="relative h-full min-h-[420px] w-full flex-1 overflow-hidden bg-black">
+    <div className="relative h-full min-h-0 w-full flex-1 overflow-hidden bg-black">
       {mounted && (
         <GeoGlobe
           locations={globeLocations}

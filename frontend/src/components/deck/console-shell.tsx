@@ -267,10 +267,10 @@ export function ConsoleShell({
       </div>
   );
   if (embedded) {
-    if (tab === "Chat" || tab === "Automations") {
+    if (tab === "Chat" || tab === "Automations" || tab === "Brain") {
       return <div className="flex h-dvh min-h-0 flex-col overflow-hidden bg-background">{content}</div>;
     }
     return content;
   }
-  return <DashboardFrame active={tab} contained={tab === "Chat" || tab === "Automations"} actions={{ onDispatch, onStopAll }}>{content}</DashboardFrame>;
+  return <DashboardFrame active={tab} contained={tab === "Chat" || tab === "Automations" || tab === "Brain"} actions={{ onDispatch, onStopAll }}>{content}</DashboardFrame>;
 }
