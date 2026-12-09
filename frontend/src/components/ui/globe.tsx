@@ -129,19 +129,13 @@ export function Globe({ globeConfig, data }: WorldProps) {
     }[] = [];
     for (let i = 0; i < arcs.length; i++) {
       const arc = arcs[i]!;
+      // One dot per brain entry: the arc start is the entry's position.
       points.push({
         size: defaultProps.pointSize,
         order: arc.order,
         color: arc.color,
         lat: arc.startLat,
         lng: arc.startLng,
-      });
-      points.push({
-        size: defaultProps.pointSize,
-        order: arc.order,
-        color: arc.color,
-        lat: arc.endLat,
-        lng: arc.endLng,
       });
     }
 
@@ -183,7 +177,7 @@ export function Globe({ globeConfig, data }: WorldProps) {
       .pointColor((e) => (e as { color: string }).color)
       .pointsMerge(true)
       .pointAltitude(0.0)
-      .pointRadius(2);
+      .pointRadius(defaultProps.pointSize);
 
     globeRef.current
       .ringsData([])
@@ -275,9 +269,9 @@ export function World(props: WorldProps) {
       <Globe {...props} />
       <OrbitControls
         enablePan={false}
-        enableZoom={false}
-        minDistance={cameraZ}
-        maxDistance={cameraZ}
+        enableZoom={true}
+        minDistance={150}
+        maxDistance={600}
         autoRotateSpeed={globeConfig.autoRotateSpeed ?? 1}
         autoRotate={globeConfig.autoRotate ?? false}
         minPolarAngle={Math.PI / 3.5}
