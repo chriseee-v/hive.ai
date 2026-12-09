@@ -133,7 +133,7 @@ export function BrainView() {
   }, [graph]);
 
   const globeConfig: GlobeConfig = {
-    pointSize: 3,
+    pointSize: 2,
     globeColor: "#0b0b0b",
     showAtmosphere: true,
     atmosphereColor: "#ffffff",
@@ -141,7 +141,7 @@ export function BrainView() {
     emissive: "#111111",
     emissiveIntensity: 0.15,
     shininess: 0.9,
-    polygonColor: "rgba(255,255,255,0.45)",
+    polygonColor: "rgba(255,255,255,0.6)",
     ambientLight: "#ffffff",
     directionalLeftLight: "#ffffff",
     directionalTopLight: "#ffffff",
