@@ -143,19 +143,17 @@ export function GeoGlobe({ locations, connections = [], autoRotate = false, onHo
       <circle cx="50" cy="50" r={R} fill="none" stroke="rgba(255,255,255,0.08)" strokeWidth="0.3" />
       {shellDots.map((d, i) => <circle key={i} cx={d.x} cy={d.y} r="0.07" fill="rgba(255,255,255,0.2)" />)}
 
-      {arcs.map((a, i) => {
+      {arcs.map((a) => {
         const seed = [...a.id].reduce((n, ch) => n + ch.charCodeAt(0), 0);
         const dur = 7 + (seed % 6);
         const begin = (seed % 9) * 0.8;
+        // The line itself draws from source to target, then fades and repeats.
         return (
-          <g key={a.id}>
-            <path d={a.d} fill="none" stroke={a.color} strokeWidth="0.09" opacity="0.4" />
-            {i % 3 === 0 && (
-              <circle r="0.2" fill="#ffffff">
-                <animateMotion dur={`${dur}s`} begin={`${begin}s`} repeatCount="indefinite" path={a.d} />
-              </circle>
-            )}
-          </g>
+          <path key={a.id} d={a.d} fill="none" stroke={a.color} strokeWidth="0.1" strokeLinecap="round" opacity="0">
+            <animate attributeName="stroke-dasharray" values="0 200;100 200;100 200" keyTimes="0;0.65;1" dur={`${dur}s`} begin={`${begin}s`} repeatCount="indefinite" />
+            <animate attributeName="stroke-dashoffset" values="0;-100;-100" keyTimes="0;0.65;1" dur={`${dur}s`} begin={`${begin}s`} repeatCount="indefinite" />
+            <animate attributeName="opacity" values="0;0.7;0.7;0" keyTimes="0;0.15;0.65;1" dur={`${dur}s`} begin={`${begin}s`} repeatCount="indefinite" />
+          </path>
         );
       })}
 
