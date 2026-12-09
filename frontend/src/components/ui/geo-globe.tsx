@@ -64,19 +64,22 @@ export function GeoGlobe({ locations, connections = [], autoRotate = false, onHo
   const hoverRef = React.useRef(onHoverNode);
   hoverRef.current = onHoverNode;
 
-  // faint, unlit sphere dots
+  // Faint unlit dots spread evenly over the whole sphere. They rotate with
+  // the globe, so the glowing brain dots sit among them (no country shapes).
   const shellDots = React.useMemo(() => {
     const out: { x: number; y: number }[] = [];
     const golden = Math.PI * (3 - Math.sqrt(5));
-    for (let i = 0; i < 500; i++) {
-      const y = 1 - (i / 499) * 2;
+    const count = 1400;
+    const r = 30 * view.zoom;
+    for (let i = 0; i < count; i++) {
+      const y = 1 - (i / (count - 1)) * 2;
       const radius = Math.sqrt(Math.max(0, 1 - y * y));
       const theta = golden * i;
-      const v = rotate({ x: Math.cos(theta) * radius, y, z: Math.sin(theta) * radius }, 0, 0);
-      if (v.z > 0) out.push(project(v, 30));
+      const v = rotate({ x: Math.cos(theta) * radius, y, z: Math.sin(theta) * radius }, view.lon, view.lat);
+      if (v.z > 0) out.push(project(v, r));
     }
     return out;
-  }, []);
+  }, [view.lon, view.lat, view.zoom]);
   const drag = React.useRef<{ x: number; y: number; id: number } | null>(null);
   const R = 30 * view.zoom;
 
@@ -141,7 +144,7 @@ export function GeoGlobe({ locations, connections = [], autoRotate = false, onHo
       <rect width="100" height="100" fill="#000000" />
       <circle cx="50" cy="50" r={R * 1.12} fill="none" stroke="rgba(255,255,255,0.05)" strokeWidth="0.4" />
       <circle cx="50" cy="50" r={R} fill="none" stroke="rgba(255,255,255,0.08)" strokeWidth="0.3" />
-      {shellDots.map((d, i) => <circle key={i} cx={d.x} cy={d.y} r="0.07" fill="rgba(255,255,255,0.2)" />)}
+      {shellDots.map((d, i) => <circle key={i} cx={d.x} cy={d.y} r="0.075" fill="rgba(255,255,255,0.28)" />)}
 
       {arcs.map((a) => {
         const seed = [...a.id].reduce((n, ch) => n + ch.charCodeAt(0), 0);
