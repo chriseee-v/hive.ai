@@ -8,6 +8,7 @@ import { captureVoice } from "@/lib/voice-capture";
 import { deletePlaygroundChat, loadPlaygroundChat, savePlaygroundChat } from "@/lib/playground-persistence";
 
 const API = commandCentreApi();
+const LAST_AGENT_KEY = "hivedeck.playground.agent";
 
 type Agent = { id: string; name: string; kind: string; description?: string; state?: string; enabled?: boolean };
 type AgentConfig = { id: string; name: string; description: string; instructions: string; model: string; provider: string; tools: string[]; enabled: boolean };
@@ -75,9 +76,19 @@ export function PlaygroundView({ onBuild }: { onBuild?: () => void }) {
   const [micBusy, setMicBusy] = useState(false);
   const [micNote, setMicNote] = useState("");
   const messagesRef = useRef<Msg[]>([]);
+  const messagesAgentRef = useRef("");
   const busyRef = useRef(false);
   useEffect(() => { busyRef.current = busy; }, [busy]);
-  const commitMessages = (next: Msg[]) => { messagesRef.current = next; setMessages(next); return next; };
+  const commitMessages = (next: Msg[], agentId: string = selected) => {
+    messagesRef.current = next;
+    messagesAgentRef.current = agentId;
+    setMessages(next);
+    return next;
+  };
+  const pickAgent = (id: string) => {
+    setSelected(id);
+    try { localStorage.setItem(LAST_AGENT_KEY, id); } catch {}
+  };
 
   const loadConversations = async () => {
     try {
@@ -95,7 +106,13 @@ export function PlaygroundView({ onBuild }: { onBuild?: () => void }) {
       const cfg: Record<string, AgentConfig> = {};
       for (const row of (c?.agents || [])) cfg[row.id] = row;
       setConfigs(cfg);
-      setSelected((prev) => (prev && list.some((x) => x.id === prev) ? prev : (list[0]?.id || "")));
+      setSelected((prev) => {
+        if (prev && list.some((x) => x.id === prev)) return prev;
+        let stored = "";
+        try { stored = localStorage.getItem(LAST_AGENT_KEY) || ""; } catch {}
+        if (stored && list.some((x) => x.id === stored)) return stored;
+        return list[0]?.id || "";
+      });
     } catch (e: any) { setError(e?.message || "Failed to load agents"); }
   };
   useEffect(() => { void load(); void loadConversations(); }, []);
@@ -109,7 +126,7 @@ export function PlaygroundView({ onBuild }: { onBuild?: () => void }) {
     let alive = true;
     const apply = (rows: Msg[]) => {
       if (!alive || busyRef.current) return;
-      commitMessages(rows);
+      commitMessages(rows, selected);
       const last = [...rows].reverse().find((m) => m.role === "assistant" && Array.isArray(m.trace));
       updateTrace(last?.trace || []);
     };
@@ -126,6 +143,18 @@ export function PlaygroundView({ onBuild }: { onBuild?: () => void }) {
     return () => { alive = false; };
   }, [selected]);
 
+  // Autosave: persist after every change so a refresh never loses a chat,
+  // even if the run is still going or the page closes mid-way.
+  useEffect(() => {
+    if (!selected || busyRef.current || messagesAgentRef.current !== selected || !messages.length) return;
+    const timer = window.setTimeout(() => {
+      const title = agents.find((a) => a.id === selected)?.name || selected;
+      void j("POST", "/api/playground/conversations", { agent_id: selected, messages }).catch(() => {});
+      void savePlaygroundChat(selected, title, messages).catch(() => {});
+    }, 900);
+    return () => window.clearTimeout(timer);
+  }, [messages, selected, agents]);
+
   useEffect(() => {
     if (!cfg) { setForm({ name: agent?.name || "", description: agent?.description || "", instructions: "", tools: "" }); return; }
     setForm({ name: cfg.name, description: cfg.description, instructions: cfg.instructions, tools: (cfg.tools || []).join(", ") });
@@ -134,7 +163,7 @@ export function PlaygroundView({ onBuild }: { onBuild?: () => void }) {
   const isBuilt = selected.startsWith("built-");
 
   const openEditor = (a: Agent) => {
-    setSelected(a.id);
+    pickAgent(a.id);
     const c = configs[a.id];
     setForm({
       name: c?.name || a.name,
@@ -168,7 +197,7 @@ export function PlaygroundView({ onBuild }: { onBuild?: () => void }) {
     const text = prompt.trim();
     if (!text || !agent || busy) return;
     setBusy(true); setError(""); setPrompt("");
-    commitMessages([...messagesRef.current, { role: "user", text }]);
+    commitMessages([...messagesRef.current, { role: "user", text }], agent.id);
     updateTrace(mapEvents([], text, agent.name));
     setTraceLabel(`${agent.kind || "opencode"} • ${agent.name} • working...`);
     try {
@@ -193,10 +222,10 @@ export function PlaygroundView({ onBuild }: { onBuild?: () => void }) {
         : current?.status === "awaiting_approval"
           ? "This action is waiting for approval in Review."
           : current?.error || `Task ${current?.status || "finished"}.`;
-      commitMessages([...messagesRef.current, { role: "assistant", text: String(reply || "Done."), trace: traceRef.current }]);
+      commitMessages([...messagesRef.current, { role: "assistant", text: String(reply || "Done."), trace: traceRef.current }], agent.id);
     } catch (e: any) {
       const msg = e?.message || "Agent run failed";
-      setError(msg); commitMessages([...messagesRef.current, { role: "assistant", text: msg, trace: traceRef.current }]);
+      setError(msg); commitMessages([...messagesRef.current, { role: "assistant", text: msg, trace: traceRef.current }], agent.id);
     } finally {
       setBusy(false);
       try { await savePlaygroundChat(agent.id, agent.name, messagesRef.current); } catch {}
@@ -245,7 +274,7 @@ export function PlaygroundView({ onBuild }: { onBuild?: () => void }) {
             {convRows.map(({ agent_id, agent: a, conv }) => (
               <div
                 key={agent_id}
-                onClick={() => setSelected(agent_id)}
+                onClick={() => pickAgent(agent_id)}
                 className={`group mb-1 flex cursor-pointer items-start gap-2 rounded-md border p-2 ${agent_id === selected ? "border-primary/60 bg-primary/10" : "border-border bg-background/40 hover:border-primary/30"}`}
               >
                 <Bot size={14} className="mt-0.5 shrink-0 text-muted-foreground" />
@@ -325,7 +354,7 @@ export function PlaygroundView({ onBuild }: { onBuild?: () => void }) {
           <div className="min-h-0 flex-1 overflow-auto p-2">
             {filtered.map((a) => (
               <div key={a.id} className={`mb-1 flex items-start gap-2 rounded-md border p-2 ${a.id === selected ? "border-primary/60 bg-primary/10" : "border-border bg-background/40"}`}>
-                <button type="button" onClick={() => setSelected(a.id)} className="min-w-0 flex-1 text-left">
+                <button type="button" onClick={() => pickAgent(a.id)} className="min-w-0 flex-1 text-left">
                   <div className="truncate text-xs font-medium">{configs[a.id]?.name || a.name}</div>
                   <div className="truncate text-[10px] text-muted-foreground">{configs[a.id]?.description || a.description || a.kind}</div>
                   <div className="mt-0.5 font-mono text-[9px] text-muted-foreground">{a.kind}{configs[a.id]?.enabled || a.enabled ? " • auto on" : ""}</div>
