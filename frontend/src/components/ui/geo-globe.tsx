@@ -126,8 +126,8 @@ export function GeoGlobe({ locations, connections = [], autoRotate = false, clas
     const resize = () => {
       const rect = wrap.getBoundingClientRect();
       dpr = Math.min(2, window.devicePixelRatio || 1);
-      w = Math.max(1, Math.round(rect.width));
-      h = Math.max(1, Math.round(rect.height));
+      w = Math.max(320, Math.round(rect.width || wrap.parentElement?.getBoundingClientRect().width || 320));
+      h = Math.max(320, Math.round(rect.height || wrap.parentElement?.getBoundingClientRect().height || 320));
       canvas.width = Math.round(w * dpr);
       canvas.height = Math.round(h * dpr);
       canvas.style.width = `${w}px`;
@@ -194,6 +194,12 @@ export function GeoGlobe({ locations, connections = [], autoRotate = false, clas
       ctx.fillStyle = "#000000";
       ctx.fillRect(0, 0, w, h);
       const R = Math.min(w, h) * 0.22 * zoom;
+      // Always draw the sphere edge so the canvas is visibly alive.
+      ctx.beginPath();
+      ctx.arc(w / 2, h / 2, R, 0, Math.PI * 2);
+      ctx.strokeStyle = "rgba(255,255,255,0.08)";
+      ctx.lineWidth = 1;
+      ctx.stroke();
 
       // sphere halo
       const halo = ctx.createRadialGradient(w / 2, h / 2, R * 0.9, w / 2, h / 2, R * 1.14);
