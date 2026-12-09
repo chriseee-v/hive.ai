@@ -179,22 +179,22 @@ export function GeoGlobe({ locations, connections = [], autoRotate = false, clas
         view.current.vy *= 0.92;
       }
       ctx.clearRect(0, 0, w, h);
-      ctx.fillStyle = "#fafafa";
+      ctx.fillStyle = "#000000";
       ctx.fillRect(0, 0, w, h);
-      const R = Math.min(w, h) * 0.42 * zoom;
+      const R = Math.min(w, h) * 0.3 * zoom;
 
       // sphere halo
       const halo = ctx.createRadialGradient(w / 2, h / 2, R * 0.9, w / 2, h / 2, R * 1.14);
-      halo.addColorStop(0, "rgba(124,58,237,0)");
-      halo.addColorStop(0.5, "rgba(124,58,237,0.12)");
-      halo.addColorStop(1, "rgba(124,58,237,0)");
+      halo.addColorStop(0, "rgba(255,255,255,0)");
+      halo.addColorStop(0.5, "rgba(255,255,255,0.08)");
+      halo.addColorStop(1, "rgba(255,255,255,0)");
       ctx.fillStyle = halo;
       ctx.beginPath();
       ctx.arc(w / 2, h / 2, R * 1.14, 0, Math.PI * 2);
       ctx.fill();
 
       // land dots
-      ctx.fillStyle = "rgba(40,40,45,0.55)";
+      ctx.fillStyle = "rgba(255,255,255,0.55)";
       for (const land of LAND) {
         const p = rotate(toVec(land.lat, land.lon), lon, lat);
         if (p.z <= 0) continue;
@@ -219,8 +219,8 @@ export function GeoGlobe({ locations, connections = [], autoRotate = false, clas
         const t = (now - t0) % 5;
         if (t < 0 || t > 2.6) continue;
         const path = arcPath(a, b).map((v) => rotate(v, lon, lat));
-        ctx.strokeStyle = c.color || "rgba(124,58,237,0.7)";
-        ctx.fillStyle = c.color || "rgba(124,58,237,0.9)";
+        ctx.strokeStyle = c.color || "rgba(255,255,255,0.7)";
+        ctx.fillStyle = c.color || "rgba(255,255,255,0.9)";
         let prev: { x: number; y: number; visible: boolean } | null = null;
         path.forEach((v, i) => {
           const p = project(v, R);
@@ -257,12 +257,12 @@ export function GeoGlobe({ locations, connections = [], autoRotate = false, clas
         ctx.fill();
         ctx.beginPath();
         ctx.arc(x, y, 7, 0, Math.PI * 2);
-        ctx.strokeStyle = "rgba(124,58,237,0.35)";
+        ctx.strokeStyle = "rgba(255,255,255,0.35)";
         ctx.lineWidth = 1;
         ctx.stroke();
         if (locs.length <= 18) {
           ctx.font = "10px ui-monospace, monospace";
-          ctx.fillStyle = "#3f3f46";
+          ctx.fillStyle = "#ffffff";
           ctx.fillText(loc.label, x + 9, y + 3);
         }
       }
@@ -272,11 +272,11 @@ export function GeoGlobe({ locations, connections = [], autoRotate = false, clas
         ctx.font = "11px ui-monospace, monospace";
         const text = hv.label;
         const tw = ctx.measureText(text).width;
-        ctx.fillStyle = "rgba(255,255,255,0.95)";
+        ctx.fillStyle = "rgba(0,0,0,0.9)";
         ctx.fillRect(hv.x + 8, hv.y - 24, tw + 16, 20);
-        ctx.strokeStyle = "rgba(0,0,0,0.15)";
+        ctx.strokeStyle = "rgba(255,255,255,0.25)";
         ctx.strokeRect(hv.x + 8, hv.y - 24, tw + 16, 20);
-        ctx.fillStyle = "#18181b";
+        ctx.fillStyle = "#ffffff";
         ctx.fillText(text, hv.x + 16, hv.y - 10);
       }
       raf = requestAnimationFrame(draw);

@@ -188,7 +188,7 @@ export function BrainView() {
         <div className="relative min-w-0 flex-1 overflow-hidden">
           {mounted && (
             <Suspense fallback={<div className="grid h-full place-items-center font-mono text-[10px] text-muted-foreground">Loading globe...</div>}>
-              <GeoGlobe locations={globeLocations} connections={globeConnections} className="h-full w-full rounded-md border border-border bg-[#fafafa]" />
+              <GeoGlobe locations={globeLocations} connections={globeConnections} className="h-full w-full rounded-md border border-border bg-black" />
             </Suspense>
           )}
         </div>
