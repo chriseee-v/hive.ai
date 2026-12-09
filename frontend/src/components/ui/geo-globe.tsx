@@ -120,22 +120,11 @@ export function GeoGlobe({ locations, connections = [], autoRotate = false, clas
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
     let raf = 0;
-    let w = 0, h = 0, dpr = 1;
-
-    const resize = () => {
-      const rect = wrap.getBoundingClientRect();
-      dpr = window.devicePixelRatio || 1;
-      w = Math.max(1, rect.width);
-      h = Math.max(1, rect.height);
-      canvas.width = Math.round(w * dpr);
-      canvas.height = Math.round(h * dpr);
-      canvas.style.width = `${w}px`;
-      canvas.style.height = `${h}px`;
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    };
-    resize();
-    const ro = new ResizeObserver(resize);
-    ro.observe(wrap);
+    // Fixed logical coordinates; CSS scales the canvas to the panel.
+    const w = 800;
+    const h = 800;
+    canvas.width = w;
+    canvas.height = h;
 
     const onDown = (e: PointerEvent) => {
       drag.current = { x: e.clientX, y: e.clientY, id: e.pointerId };
@@ -153,8 +142,8 @@ export function GeoGlobe({ locations, connections = [], autoRotate = false, clas
         return;
       }
       const rect = canvas.getBoundingClientRect();
-      const mx = e.clientX - rect.left;
-      const my = e.clientY - rect.top;
+      const mx = ((e.clientX - rect.left) / Math.max(1, rect.width)) * w;
+      const my = ((e.clientY - rect.top) / Math.max(1, rect.height)) * h;
       const cx = w / 2, cy = h / 2;
       const R = Math.min(w, h) * 0.42 * view.current.zoom;
       let found: { x: number; y: number; label: string } | null = null;
@@ -296,7 +285,6 @@ export function GeoGlobe({ locations, connections = [], autoRotate = false, clas
 
     return () => {
       cancelAnimationFrame(raf);
-      ro.disconnect();
       canvas.removeEventListener("pointerdown", onDown);
       canvas.removeEventListener("pointermove", onMove);
       canvas.removeEventListener("pointerup", onUp);
@@ -310,7 +298,7 @@ export function GeoGlobe({ locations, connections = [], autoRotate = false, clas
 
   return (
     <div ref={wrapRef} className={className} role="img" aria-label="Interactive dotted globe">
-      <canvas ref={canvasRef} className="block h-full w-full cursor-grab active:cursor-grabbing" />
+      <canvas ref={canvasRef} className="mx-auto block h-full max-h-full w-full cursor-grab object-contain active:cursor-grabbing" />
     </div>
   );
 }
