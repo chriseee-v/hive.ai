@@ -155,30 +155,6 @@ export function BrainView() {
 
   return (
     <div className="flex h-full min-h-0 flex-1 flex-col gap-3 overflow-hidden">
-      <div className="border border-border bg-card p-4">
-        <div className="flex flex-wrap items-center gap-3">
-          <div className="flex items-center gap-2">
-            <Brain size={18} className="text-primary" />
-            <div>
-              <div className="font-mono text-[10px] tracking-widest text-muted-foreground">SECOND BRAIN</div>
-              <div className="text-sm text-muted-foreground">Memory, sources, and wiki knowledge for your Hivedeck.</div>
-            </div>
-          </div>
-          <div className="ml-auto flex items-center gap-2 font-mono text-[10px] text-muted-foreground">
-            <span>{stats.facts || 0} facts</span><span>{stats.sources || 0} sources</span><span>{stats.wiki || 0} wiki</span>
-          </div>
-        </div>
-        <div className="mt-3 flex gap-2">
-          <div className="relative flex-1">
-            <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
-            <input value={q} onChange={(e) => setQ(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") void load(q); }}
-              placeholder="Search memory, sources, wiki..." className="h-9 w-full rounded-md border border-border bg-background pl-9 pr-3 text-sm outline-none focus:border-primary" />
-          </div>
-          <Button variant="outline" size="sm" onClick={() => void load(q)} disabled={loading}><RefreshCw size={14} className={loading ? "animate-spin" : ""} />Refresh</Button>
-        </div>
-        {error && <p className="mt-2 text-xs text-destructive">{error}</p>}
-      </div>
-
       <div className="flex h-[340px] shrink-0 items-stretch gap-4 border border-border bg-card p-4">
         <div className="flex w-[170px] shrink-0 flex-col justify-center">
           <div className="flex items-center gap-2 font-mono text-[10px] tracking-widest text-muted-foreground"><Network size={13} />NEURAL GLOBE</div>
@@ -209,12 +185,12 @@ export function BrainView() {
               className="h-full w-full rounded-md border border-border bg-black"
             />
           )}
-          {hovered && (
-            <div className="pointer-events-none absolute bottom-3 right-3 z-10 max-w-[280px] rounded-md border border-border bg-background/95 p-3 shadow-xl">
-              <div className="font-mono text-[9px] uppercase tracking-widest text-primary">{hovered.label}</div>
-              <div className="mt-1 line-clamp-4 text-[11px] leading-4 text-foreground/90">{hovered.text}</div>
-            </div>
-          )}
+          <div
+            className={`pointer-events-none absolute right-0 top-1/2 z-10 w-[280px] -translate-y-1/2 rounded-md border border-border bg-background/95 p-3 shadow-xl transition-all duration-300 ease-out ${hovered ? "translate-x-0 opacity-100" : "translate-x-[115%] opacity-0"}`}
+          >
+            <div className="font-mono text-[9px] uppercase tracking-widest text-primary">{hovered?.label || ""}</div>
+            <div className="mt-1 line-clamp-4 text-[11px] leading-4 text-foreground/90">{hovered?.text || ""}</div>
+          </div>
         </div>
       </div>
 
