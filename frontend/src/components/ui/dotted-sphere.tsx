@@ -1,5 +1,5 @@
-import { useMemo } from "react";
-import { Canvas } from "@react-three/fiber";
+import { useMemo, useRef } from "react";
+import { Canvas, useFrame } from "@react-three/fiber";
 import { OrbitControls } from "@react-three/drei";
 import * as THREE from "three";
 
@@ -43,6 +43,97 @@ function fibonacciSphere(count: number): number[] {
   return out;
 }
 
+/** Nearest-neighbour edges between entries, on the sphere surface. */
+function useEdges(dots: SphereDot[]): [number, number][] {
+  return useMemo(() => {
+    const vecs = dots.map((d) => latLngToVec(d.lat, d.lng));
+    const edges: [number, number][] = [];
+    const seen = new Set<string>();
+    vecs.forEach((v, i) => {
+      const nearest = vecs
+        .map((w, j) => ({ j, d: (v[0] - w[0]) ** 2 + (v[1] - w[1]) ** 2 + (v[2] - w[2]) ** 2 }))
+        .filter((x) => x.j !== i)
+        .sort((a, b) => a.d - b.d)
+        .slice(0, 2);
+      for (const { j } of nearest) {
+        const key = i < j ? `${i}-${j}` : `${j}-${i}`;
+        if (!seen.has(key)) { seen.add(key); edges.push(i < j ? [i, j] : [j, i]); }
+      }
+    });
+    return edges;
+  }, [dots]);
+}
+
+function Connections({ dots }: { dots: SphereDot[] }) {
+  const edges = useEdges(dots);
+  const positions = useMemo(() => {
+    const vecs = dots.map((d) => latLngToVec(d.lat, d.lng));
+    const arr = new Float32Array(edges.flatMap(([a, b]) => {
+      const va = vecs[a]!, vb = vecs[b]!;
+      return [...va, ...vb].map((x) => x * 1.01);
+    }));
+    return arr;
+  }, [dots, edges]);
+
+  if (!edges.length) return null;
+  return (
+    <lineSegments>
+      <bufferGeometry>
+        <bufferAttribute attach="attributes-position" args={[positions, 3]} />
+      </bufferGeometry>
+      <lineBasicMaterial color="#ffffff" transparent opacity={0.16} depthWrite={false} />
+    </lineSegments>
+  );
+}
+
+/** Glowing pulses that travel along the edges from dot to dot. */
+function Pulses({ dots }: { dots: SphereDot[] }) {
+  const texture = useMemo(() => makeDotTexture(), []);
+  const edges = useEdges(dots);
+  const vecs = useMemo(() => dots.map((d) => latLngToVec(d.lat, d.lng)), [dots]);
+  const geometry = useMemo(() => {
+    const g = new THREE.BufferGeometry();
+    g.setAttribute("position", new THREE.BufferAttribute(new Float32Array(Math.max(1, edges.length) * 3), 3));
+    return g;
+  }, [edges.length]);
+  const phases = useMemo(() => edges.map((_, i) => (i * 0.37) % 1), [edges]);
+  const pointsRef = useRef<THREE.Points>(null);
+
+  useFrame(({ clock }) => {
+    if (!edges.length) return;
+    const attr = geometry.getAttribute("position") as THREE.BufferAttribute;
+    const t = clock.getElapsedTime();
+    edges.forEach(([a, b], i) => {
+      const va = vecs[a]!, vb = vecs[b]!;
+      const p = (t * 0.22 + phases[i]!) % 1;
+      attr.setXYZ(
+        i,
+        (va[0] + (vb[0] - va[0]) * p) * 1.03,
+        (va[1] + (vb[1] - va[1]) * p) * 1.03,
+        (va[2] + (vb[2] - va[2]) * p) * 1.03,
+      );
+    });
+    attr.needsUpdate = true;
+  });
+
+  if (!edges.length) return null;
+  return (
+    <points ref={pointsRef}>
+      <primitive object={geometry} attach="geometry" />
+      <pointsMaterial
+        {...(texture ? { map: texture } : {})}
+        size={0.07}
+        color="#ffffff"
+        transparent
+        opacity={0.95}
+        sizeAttenuation
+        depthWrite={false}
+        blending={THREE.AdditiveBlending}
+      />
+    </points>
+  );
+}
+
 function NodeDots({ dots }: { dots: SphereDot[] }) {
   const texture = useMemo(() => makeDotTexture(), []);
   const shell = useMemo(() => new Float32Array(fibonacciSphere(1400)), []);
@@ -54,6 +145,7 @@ function NodeDots({ dots }: { dots: SphereDot[] }) {
     () => new Float32Array(dots.flatMap((d) => { const c = new THREE.Color(d.color); return [c.r, c.g, c.b]; })),
     [dots],
   );
+
   return (
     <group>
       {/* mesh: the sphere itself, subtle and round */}
@@ -73,47 +165,49 @@ function NodeDots({ dots }: { dots: SphereDot[] }) {
       </points>
       {dots.length > 0 && (
         <group>
-      {/* soft halo */}
-      <points>
-        <bufferGeometry>
-          <bufferAttribute attach="attributes-position" args={[positions, 3]} />
-          <bufferAttribute attach="attributes-color" args={[colors, 3]} />
-        </bufferGeometry>
-        <pointsMaterial
-          {...(texture ? { map: texture } : {})}
-          size={0.16}
-          vertexColors
-          transparent
-          opacity={0.35}
-          sizeAttenuation
-          depthWrite={false}
-          blending={THREE.AdditiveBlending}
-        />
-      </points>
-      {/* core dot */}
-      <points>
-        <bufferGeometry>
-          <bufferAttribute attach="attributes-position" args={[positions, 3]} />
-          <bufferAttribute attach="attributes-color" args={[colors, 3]} />
-        </bufferGeometry>
-        <pointsMaterial
-          {...(texture ? { map: texture } : {})}
-          size={0.06}
-          vertexColors
-          transparent
-          opacity={1}
-          sizeAttenuation
-          depthWrite={false}
-          blending={THREE.AdditiveBlending}
-        />
-      </points>
+          {/* soft halo */}
+          <points>
+            <bufferGeometry>
+              <bufferAttribute attach="attributes-position" args={[positions, 3]} />
+              <bufferAttribute attach="attributes-color" args={[colors, 3]} />
+            </bufferGeometry>
+            <pointsMaterial
+              {...(texture ? { map: texture } : {})}
+              size={0.16}
+              vertexColors
+              transparent
+              opacity={0.35}
+              sizeAttenuation
+              depthWrite={false}
+              blending={THREE.AdditiveBlending}
+            />
+          </points>
+          {/* core dot */}
+          <points>
+            <bufferGeometry>
+              <bufferAttribute attach="attributes-position" args={[positions, 3]} />
+              <bufferAttribute attach="attributes-color" args={[colors, 3]} />
+            </bufferGeometry>
+            <pointsMaterial
+              {...(texture ? { map: texture } : {})}
+              size={0.06}
+              vertexColors
+              transparent
+              opacity={1}
+              sizeAttenuation
+              depthWrite={false}
+              blending={THREE.AdditiveBlending}
+            />
+          </points>
+          <Connections dots={dots} />
+          <Pulses dots={dots} />
         </group>
       )}
     </group>
   );
 }
 
-/** 3D sphere of glowing dots: one dot per brain entry, nothing else. */
+/** 3D sphere of glowing dots with travelling pulses between them. */
 export function DottedSphere({ dots, className }: { dots: SphereDot[]; className?: string }) {
   return (
     <Canvas className={className} camera={{ position: [0, 0, 3], fov: 45 }} dpr={[1, 2]} gl={{ antialias: true, alpha: true }}>
