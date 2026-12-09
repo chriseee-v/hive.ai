@@ -154,9 +154,16 @@ export function BrainView() {
   const openCategory = (key: string) => { setOpenedNote(null); setCategoryOpen(key); };
 
   return (
-    <div className="flex h-full min-h-0 flex-1 flex-col gap-3 overflow-hidden">
-      <div className="flex h-[340px] shrink-0 items-stretch gap-4 border border-border bg-card p-4">
-        <div className="flex w-[170px] shrink-0 flex-col justify-center">
+    <div className="relative h-full min-h-[420px] w-full flex-1 overflow-hidden bg-black">
+      {mounted && (
+        <GeoGlobe
+          locations={globeLocations}
+          connections={globeConnections}
+          onHoverNode={(loc) => setHovered(loc ? { label: categoryOf(loc.label).label, text: loc.text || "" } : null)}
+          className="absolute inset-0 h-full w-full"
+        />
+      )}
+      <div className="absolute left-6 top-1/2 z-10 flex w-[170px] -translate-y-1/2 flex-col justify-center rounded-md border border-border/40 bg-background/70 p-3 backdrop-blur-sm">
           <div className="flex items-center gap-2 font-mono text-[10px] tracking-widest text-muted-foreground"><Network size={13} />NEURAL GLOBE</div>
           <div className="mt-1 text-2xl font-semibold">{graph.length} nodes</div>
           <div className="text-xs text-muted-foreground">Drag the globe to spin it</div>
@@ -175,23 +182,12 @@ export function BrainView() {
               </li>
             ))}
           </ul>
-        </div>
-        <div className="relative mx-auto w-full max-w-[560px] overflow-hidden">
-          {mounted && (
-            <GeoGlobe
-              locations={globeLocations}
-              connections={globeConnections}
-              onHoverNode={(loc) => setHovered(loc ? { label: categoryOf(loc.label).label, text: loc.text || "" } : null)}
-              className="h-full w-full rounded-md border border-border bg-black"
-            />
-          )}
-          <div
-            className={`pointer-events-none absolute right-0 top-1/2 z-10 w-[280px] -translate-y-1/2 rounded-md border border-border bg-background/95 p-3 shadow-xl transition-all duration-300 ease-out ${hovered ? "translate-x-0 opacity-100" : "translate-x-[115%] opacity-0"}`}
-          >
-            <div className="font-mono text-[9px] uppercase tracking-widest text-primary">{hovered?.label || ""}</div>
-            <div className="mt-1 line-clamp-4 text-[11px] leading-4 text-foreground/90">{hovered?.text || ""}</div>
-          </div>
-        </div>
+      </div>
+      <div
+        className={`pointer-events-none absolute right-0 top-1/2 z-10 w-[280px] -translate-y-1/2 rounded-md border border-border bg-background/95 p-3 shadow-xl transition-all duration-300 ease-out ${hovered ? "translate-x-0 opacity-100" : "translate-x-[115%] opacity-0"}`}
+      >
+        <div className="font-mono text-[9px] uppercase tracking-widest text-primary">{hovered?.label || ""}</div>
+        <div className="mt-1 line-clamp-4 text-[11px] leading-4 text-foreground/90">{hovered?.text || ""}</div>
       </div>
 
       {categoryOpen && (
