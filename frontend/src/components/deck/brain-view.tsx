@@ -2,9 +2,7 @@
 import { Brain, Network, RefreshCw, Search } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { commandCentreApi } from "@/lib/command-centre-api";
-import type { GlobeConfig } from "@/components/ui/globe";
-
-const World = lazy(() => import("@/components/ui/globe").then((m) => ({ default: m.World })));
+const DottedSphere = lazy(() => import("@/components/ui/dotted-sphere").then((m) => ({ default: m.DottedSphere })));
 
 const API = commandCentreApi();
 
@@ -74,9 +72,8 @@ export function BrainView() {
     return ((brain.facts || []) as Fact[]).filter((f) => (f.kind || "fact") === key).length;
   };
 
-  // 3D scatter: each node floats near its category anchor instead of sitting
-  // flat on the globe surface, so clusters stay readable as the brain grows.
-  const globeArcs = useMemo(() => {
+  // 3D particle sphere: each brain entry glows near its category anchor.
+  const sphereDots = useMemo(() => {
     const geo = (id: string, salt: number) => {
       let h = (2166136261 ^ salt) >>> 0;
       for (let i = 0; i < id.length; i++) { h ^= id.charCodeAt(i); h = Math.imul(h, 16777619) >>> 0; }
@@ -90,58 +87,16 @@ export function BrainView() {
       source: { lat: 25, lng: -110 },
       wiki: { lat: -20, lng: -55 },
     };
-    const anchorFor = (label: string) => ANCHORS[label] || ANCHORS["fact"] || { lat: 0, lng: 0 };
-    const pos = (n: { id: string; label: string }) => {
-      const a = anchorFor(n.label);
+    return graph.map((n) => {
+      const a = ANCHORS[n.label] || ANCHORS["fact"] || { lat: 0, lng: 0 };
       return {
-        lat: Math.max(-85, Math.min(85, a.lat + (geo(n.id, 1) - 0.5) * 36)),
-        lng: a.lng + (geo(n.id, 2) - 0.5) * 50,
-        alt: 0.12 + geo(n.id, 3) * 0.5,
-      };
-    };
-    const byCategory = new Map<string, typeof graph>();
-    for (const n of graph) byCategory.set(n.label, [...(byCategory.get(n.label) || []), n]);
-    return graph.slice(0, 90).map((n, i) => {
-      const siblings = byCategory.get(n.label) || [n];
-      const idx = siblings.findIndex((x) => x.id === n.id);
-      const next = siblings[(idx + 1) % siblings.length] || n;
-      const start = pos(n);
-      const end = pos(next);
-      return {
-        order: i % 9,
-        startLat: start.lat,
-        startLng: start.lng,
-        endLat: end.lat,
-        endLng: end.lng,
-        arcAlt: 0.25 + geo(n.id, 4) * 0.55,
+        id: n.id,
+        lat: Math.max(-85, Math.min(85, a.lat + (geo(n.id, 1) - 0.5) * 34)),
+        lng: a.lng + (geo(n.id, 2) - 0.5) * 48,
         color: categoryOf(n.label).hex,
-        alt: start.alt,
       };
     });
   }, [graph]);
-
-  const globeConfig: GlobeConfig = {
-    pointSize: 3,
-    globeColor: "#0b0b0b",
-    showAtmosphere: true,
-    atmosphereColor: "#ffffff",
-    atmosphereAltitude: 0.1,
-    emissive: "#111111",
-    emissiveIntensity: 0.15,
-    shininess: 0.9,
-    polygonColor: "rgba(255,255,255,0.6)",
-    ambientLight: "#ffffff",
-    directionalLeftLight: "#ffffff",
-    directionalTopLight: "#ffffff",
-    pointLight: "#ffffff",
-    arcTime: 1200,
-    arcLength: 0.9,
-    rings: 1,
-    maxRings: 3,
-    initialPosition: { lat: 20, lng: 0 },
-    autoRotate: false,
-    autoRotateSpeed: 0.5,
-  };
 
   const categoryItems = useMemo<{ id: string; title: string; text: string; meta: string; note?: Note }[]>(() => {
     if (!categoryOpen) return [];
@@ -206,7 +161,7 @@ export function BrainView() {
         <div className="relative min-w-0 flex-1 overflow-hidden">
           {mounted && (
             <Suspense fallback={<div className="grid h-full place-items-center font-mono text-[10px] text-muted-foreground">Loading globe...</div>}>
-              <World data={globeArcs} globeConfig={globeConfig} />
+              <DottedSphere dots={sphereDots} className="h-full w-full" />
             </Suspense>
           )}
         </div>
