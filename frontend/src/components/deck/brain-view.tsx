@@ -1,8 +1,8 @@
-﻿import { lazy, Suspense, useEffect, useMemo, useState } from "react";
+﻿import { useEffect, useMemo, useState } from "react";
 import { Brain, Network, RefreshCw, Search } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { commandCentreApi } from "@/lib/command-centre-api";
-const GeoGlobe = lazy(() => import("@/components/ui/geo-globe").then((m) => ({ default: m.GeoGlobe })));
+import { GeoGlobe } from "@/components/ui/geo-globe";
 
 const API = commandCentreApi();
 
@@ -187,9 +187,7 @@ export function BrainView() {
         </div>
         <div className="relative min-w-0 flex-1 overflow-hidden">
           {mounted && (
-            <Suspense fallback={<div className="grid h-full place-items-center font-mono text-[10px] text-muted-foreground">Loading globe...</div>}>
-              <GeoGlobe locations={globeLocations} connections={globeConnections} className="h-full w-full rounded-md border border-border bg-black" />
-            </Suspense>
+            <GeoGlobe locations={globeLocations} connections={globeConnections} className="h-full w-full rounded-md border border-border bg-black" />
           )}
         </div>
       </div>
