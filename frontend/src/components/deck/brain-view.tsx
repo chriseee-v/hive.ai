@@ -1,5 +1,5 @@
 ﻿import { useEffect, useMemo, useState } from "react";
-import { Brain, BookOpen, FileText, Network, Plus, RefreshCw, Search, Sparkles } from "lucide-react";
+import { Brain, BookOpen, ChevronDown, ChevronRight, FileText, Network, Plus, RefreshCw, Search, Sparkles } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { commandCentreApi } from "@/lib/command-centre-api";
 
@@ -30,6 +30,9 @@ export function BrainView() {
   const [noteContent, setNoteContent] = useState("");
   const [noteArea, setNoteArea] = useState<"sources" | "wiki">("sources");
   const [selected, setSelected] = useState<Note | null>(null);
+  const [hovered, setHovered] = useState<{ label: string; text: string; x: number; y: number } | null>(null);
+  const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
+  const [shown, setShown] = useState<Record<string, number>>({});
 
   const load = async (query = q) => {
     setLoading(true); setError("");
@@ -72,19 +75,45 @@ export function BrainView() {
   };
 
   const stats = brain.stats || {};
+
+  const CATEGORIES = [
+    { key: "activity", label: "Activity", color: "fill-primary", dot: "bg-primary", opacity: 1 },
+    { key: "task_outcome", label: "Outcomes", color: "fill-foreground", dot: "bg-foreground", opacity: 0.75 },
+    { key: "voice_fact", label: "Voice", color: "fill-foreground", dot: "bg-foreground", opacity: 0.45 },
+    { key: "fact", label: "Facts", color: "fill-muted-foreground", dot: "bg-muted-foreground", opacity: 1 },
+    { key: "source", label: "Sources", color: "fill-muted-foreground", dot: "bg-muted-foreground", opacity: 0.65 },
+    { key: "wiki", label: "Wiki", color: "fill-muted-foreground", dot: "bg-muted-foreground", opacity: 0.35 },
+  ] as const;
+  const categoryOf = (label: string) => CATEGORIES.find((c) => c.key === label) || CATEGORIES[3]!;
+
   const graph = useMemo(() => {
-    const facts: Fact[] = (brain.facts || []).slice(0, 48);
-    const notes: Note[] = [...(brain.sources || []), ...(brain.wiki || [])].slice(0, 24);
+    const facts: Fact[] = (brain.facts || []).slice(0, 60);
+    const notes: Note[] = [...(brain.sources || []), ...(brain.wiki || [])].slice(0, 30);
     const nodes = [
-      ...facts.map((f, i) => ({ id: f.id, label: f.kind || "fact", text: f.text })),
-      ...notes.map((n, i) => ({ id: n.id, label: n.area, text: n.title })),
+      ...facts.map((f) => ({ id: f.id, label: f.kind || "fact", text: f.text })),
+      ...notes.map((n) => ({ id: n.id, label: n.area, text: n.title })),
     ];
     return nodes.map((n, i) => {
-      const angle = (i / Math.max(1, nodes.length)) * Math.PI * 2;
-      const ring = 45 + (i % 4) * 18;
-      return { ...n, x: 130 + Math.cos(angle) * ring, y: 78 + Math.sin(angle) * ring * 0.55 };
+      // Golden-angle spiral: organic spread without random jitter.
+      const angle = i * 2.399963;
+      const radius = 26 + Math.sqrt((i + 1) / nodes.length) * 118;
+      return {
+        ...n,
+        x: 260 + Math.cos(angle) * radius,
+        y: 122 + Math.sin(angle) * radius * 0.58,
+        r: n.label === "activity" ? 3.4 : n.label === "task_outcome" ? 2.8 : n.label === "wiki" ? 3 : 2.2,
+      };
     });
   }, [brain.facts, brain.sources, brain.wiki]);
+
+  const factGroups = useMemo(() => {
+    const map = new Map<string, Fact[]>();
+    for (const f of (brain.facts || []) as Fact[]) {
+      const key = f.kind || "fact";
+      map.set(key, [...(map.get(key) || []), f]);
+    }
+    return [...map.entries()].sort((a, b) => b[1].length - a[1].length);
+  }, [brain.facts]);
   return (
     <div className="flex h-full min-h-0 flex-1 flex-col gap-3 overflow-hidden">
       <div className="border border-border bg-card p-4">
@@ -111,21 +140,61 @@ export function BrainView() {
         {error && <p className="mt-2 text-xs text-destructive">{error}</p>}
       </div>
 
-      <div className="flex h-[180px] shrink-0 items-center gap-4 border border-border bg-card px-4 py-2">
-        <div className="shrink-0">
+      <div className="flex min-h-[220px] shrink-0 items-stretch gap-4 border border-border bg-card p-4 xl:min-h-[300px]">
+        <div className="flex w-[180px] shrink-0 flex-col justify-center">
           <div className="flex items-center gap-2 font-mono text-[10px] tracking-widest text-muted-foreground"><Network size={13}/>NEURAL NETWORK</div>
-          <div className="mt-1 text-lg font-semibold">{graph.length} nodes</div>
+          <div className="mt-1 text-2xl font-semibold">{graph.length} nodes</div>
           <div className="text-xs text-muted-foreground">Auto-captured from your actions</div>
-          <div className="mt-2 flex gap-3 font-mono text-[10px] text-muted-foreground"><span>{stats.facts || 0} facts</span><span>{stats.sources || 0} sources</span><span>{stats.wiki || 0} wiki</span></div>
+          <ul className="mt-3 space-y-1.5">
+            {CATEGORIES.map((c) => {
+              const count = c.key === "source" || c.key === "wiki"
+                ? (c.key === "source" ? (brain.sources || []).length : (brain.wiki || []).length)
+                : ((brain.facts || []) as Fact[]).filter((f) => (f.kind || "fact") === c.key).length;
+              return (
+                <li key={c.key} className="flex items-center gap-2 font-mono text-[10px] text-muted-foreground" title={`${c.label}: ${count}`}>
+                  <span className={`h-2 w-2 rounded-full ${c.dot}`} style={{ opacity: c.opacity }} />
+                  <span>{c.label}</span><span className="ml-auto">{count}</span>
+                </li>
+              );
+            })}
+          </ul>
         </div>
-        <svg viewBox="0 0 260 156" className="h-full min-w-0 flex-1" aria-label="Second brain knowledge graph">
-          <g opacity="0.35">
-            {graph.map((n, i) => i > 0 && <line key={`l${n.id}`} x1={130} y1={78} x2={n.x} y2={n.y} stroke="currentColor" strokeWidth="0.6" className="text-primary"/>)}
-            {graph.slice(0, 12).map((n, i) => <line key={`e${n.id}`} x1={n.x} y1={n.y} x2={graph[(i + 3) % graph.length]?.x ?? 130} y2={graph[(i + 3) % graph.length]?.y ?? 78} stroke="currentColor" strokeWidth="0.4" className="text-muted-foreground"/>)}
-          </g>
-          {graph.map((n) => <circle key={n.id} cx={n.x} cy={n.y} r={n.label === "wiki" ? 3.2 : 2} className={n.label === "activity" ? "fill-primary" : "fill-muted-foreground"}><title>{n.text.slice(0, 160)}</title></circle>)}
-          <circle cx="130" cy="78" r="6" className="fill-primary" />
-        </svg>
+        <div className="relative min-w-0 flex-1 overflow-hidden">
+          {hovered && (
+            <div className="pointer-events-none absolute left-2 top-2 z-10 max-w-[75%] rounded-md border border-border bg-background/95 px-2 py-1 shadow-lg">
+              <div className="font-mono text-[9px] uppercase tracking-widest text-primary">{hovered.label}</div>
+              <div className="mt-0.5 line-clamp-2 text-[11px] text-foreground">{hovered.text}</div>
+            </div>
+          )}
+          <svg viewBox="0 0 520 244" className="h-full w-full" aria-label="Second brain knowledge graph">
+            <g opacity="0.25">
+              {graph.map((n) => <line key={`l${n.id}`} x1={260} y1={122} x2={n.x} y2={n.y} stroke="currentColor" strokeWidth="0.5" className="text-primary" />)}
+              {graph.slice(0, 20).map((n, i) => {
+                const other = graph[(i + 5) % graph.length];
+                return other ? <line key={`e${n.id}`} x1={n.x} y1={n.y} x2={other.x} y2={other.y} stroke="currentColor" strokeWidth="0.3" className="text-muted-foreground" /> : null;
+              })}
+            </g>
+            {graph.map((n) => {
+              const c = categoryOf(n.label);
+              return (
+                <circle
+                  key={n.id}
+                  cx={n.x}
+                  cy={n.y}
+                  r={n.r}
+                  className={`cursor-pointer ${c.color} transition-[r]`}
+                  style={{ opacity: c.opacity }}
+                  onMouseEnter={() => setHovered({ label: c.label, text: n.text, x: n.x, y: n.y })}
+                  onMouseLeave={() => setHovered(null)}
+                >
+                  <title>{`${c.label}: ${n.text.slice(0, 180)}`}</title>
+                </circle>
+              );
+            })}
+            <circle cx="260" cy="122" r="7" className="fill-primary" />
+            <circle cx="260" cy="122" r="13" className="fill-none stroke-primary/40" strokeWidth="1" />
+          </svg>
+        </div>
       </div>
 
       <div className="grid min-h-0 flex-1 gap-3 overflow-hidden xl:grid-cols-[1.1fr_1fr]">
@@ -140,19 +209,45 @@ export function BrainView() {
           </div>
 
           <div className="min-h-0 flex-1 overflow-auto border border-border bg-card p-3">
-            <div className="mb-2 flex items-center gap-2 font-mono text-[10px] tracking-widest text-muted-foreground"><Brain size={13}/>MEMORY</div>
+            <div className="mb-2 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 font-mono text-[10px] tracking-widest text-muted-foreground"><Brain size={13}/>MEMORY</div>
+              <span className="font-mono text-[10px] text-muted-foreground">{factGroups.reduce((n, [, rows]) => n + rows.length, 0)} facts • {factGroups.length} categories</span>
+            </div>
+            {(brain.facts || []).length === 0 && <div className="text-sm text-muted-foreground">No memories yet. Add a fact or ingest a source.</div>}
             <div className="space-y-2">
-              {(brain.facts || []).length === 0 && <div className="text-sm text-muted-foreground">No memories yet. Add a fact or ingest a source.</div>}
-              {(brain.facts || []).map((f: Fact) => (
-                <div key={f.id} className="rounded-md border border-border bg-background/40 p-2">
-                  <div className="text-sm">{f.text}</div>
-                  <div className="mt-1 flex flex-wrap items-center gap-2 font-mono text-[10px] text-muted-foreground">
-                    <span>{f.kind}</span><span>{f.source}</span>
-                    {(f.tags || []).includes("auto") && <span className="rounded-full border border-primary/40 px-1.5 py-0.5 text-primary">auto-captured</span>}
-                    <span>{f.created_at ? new Date(f.created_at).toLocaleString() : ""}</span>
-                  </div>
-                </div>
-              ))}
+              {factGroups.map(([kind, rows]) => {
+                const open = !collapsed[kind];
+                const limit = shown[kind] ?? 5;
+                const visible = rows.slice(0, limit);
+                return (
+                  <section key={kind} className="rounded-md border border-border bg-background/30">
+                    <button type="button" onClick={() => setCollapsed((m) => ({ ...m, [kind]: !m[kind] }))} className="flex w-full items-center gap-2 px-2 py-1.5 text-left hover:bg-muted/20">
+                      {open ? <ChevronDown size={13} className="text-muted-foreground" /> : <ChevronRight size={13} className="text-muted-foreground" />}
+                      <span className="font-mono text-[10px] uppercase tracking-widest text-foreground">{kind.replaceAll("_", " ")}</span>
+                      <span className="ml-auto rounded-full border border-border px-1.5 py-0.5 font-mono text-[9px] text-muted-foreground">{rows.length}</span>
+                    </button>
+                    {open && (
+                      <div className="space-y-1 px-2 pb-2">
+                        {visible.map((f) => (
+                          <div key={f.id} title={f.text} className="rounded-md border border-border/60 bg-background/50 px-2 py-1.5">
+                            <div className="line-clamp-2 text-xs">{f.text}</div>
+                            <div className="mt-1 flex flex-wrap items-center gap-2 font-mono text-[9px] text-muted-foreground">
+                              <span>{f.source}</span>
+                              {(f.tags || []).includes("auto") && <span className="rounded-full border border-primary/40 px-1.5 py-0.5 text-primary">auto</span>}
+                              <span>{f.created_at ? new Date(f.created_at).toLocaleString() : ""}</span>
+                            </div>
+                          </div>
+                        ))}
+                        {rows.length > limit && (
+                          <button type="button" onClick={() => setShown((m) => ({ ...m, [kind]: limit + 10 }))} className="w-full rounded-md border border-dashed border-border px-2 py-1 text-[10px] text-muted-foreground hover:border-primary/40 hover:text-foreground">
+                            Show {Math.min(10, rows.length - limit)} more ({rows.length - limit} hidden)
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </section>
+                );
+              })}
             </div>
           </div>
         </div>
