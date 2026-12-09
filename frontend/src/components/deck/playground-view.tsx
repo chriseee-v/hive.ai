@@ -1,8 +1,9 @@
 ﻿import { useEffect, useMemo, useRef, useState } from "react";
-import { Bot, Globe, Mic, Pencil, Plus, Search, Send, Sparkles, Trash2, Upload, Users, X } from "lucide-react";
+import { Bot, Trash2, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { ThinkingState, type TraceNode } from "@/components/ui/ai-thinking-and-tool-calls";
 import { Markdown } from "@/components/ui/markdown";
+import { OrbComposer } from "@/components/ui/orb-composer";
 import { commandCentreApi } from "@/lib/command-centre-api";
 import { captureVoice } from "@/lib/voice-capture";
 import { deletePlaygroundChat, loadPlaygroundChat, savePlaygroundChat } from "@/lib/playground-persistence";
@@ -59,7 +60,6 @@ export function PlaygroundView({ onBuild }: { onBuild?: () => void }) {
   const [agents, setAgents] = useState<Agent[]>([]);
   const [configs, setConfigs] = useState<Record<string, AgentConfig>>({});
   const [selected, setSelected] = useState("");
-  const [filter, setFilter] = useState("");
   const [conversations, setConversations] = useState<Conversation[]>([]);
   const [prompt, setPrompt] = useState("");
   const [messages, setMessages] = useState<Msg[]>([]);
@@ -79,6 +79,7 @@ export function PlaygroundView({ onBuild }: { onBuild?: () => void }) {
   const messagesAgentRef = useRef("");
   const busyRef = useRef(false);
   useEffect(() => { busyRef.current = busy; }, [busy]);
+
   const commitMessages = (next: Msg[], agentId: string = selected) => {
     messagesRef.current = next;
     messagesAgentRef.current = agentId;
@@ -94,7 +95,7 @@ export function PlaygroundView({ onBuild }: { onBuild?: () => void }) {
     try {
       const d = await j("GET", "/api/playground/conversations");
       setConversations(Array.isArray(d?.conversations) ? d.conversations : []);
-    } catch { /* list is best-effort */ }
+    } catch { /* best effort */ }
   };
 
   const load = async () => {
@@ -119,6 +120,8 @@ export function PlaygroundView({ onBuild }: { onBuild?: () => void }) {
 
   const agent = useMemo(() => agents.find((a) => a.id === selected) || null, [agents, selected]);
   const cfg = selected ? configs[selected] : undefined;
+  const isBuilt = selected.startsWith("built-");
+  const models = useMemo(() => Array.from(new Set(Object.values(configs).map((c) => c.model).filter(Boolean))), [configs]);
 
   // Restore the persisted conversation for the selected agent.
   useEffect(() => {
@@ -143,8 +146,7 @@ export function PlaygroundView({ onBuild }: { onBuild?: () => void }) {
     return () => { alive = false; };
   }, [selected]);
 
-  // Autosave: persist after every change so a refresh never loses a chat,
-  // even if the run is still going or the page closes mid-way.
+  // Autosave after every change so a refresh never loses a chat.
   useEffect(() => {
     if (!selected || busyRef.current || messagesAgentRef.current !== selected || !messages.length) return;
     const timer = window.setTimeout(() => {
@@ -155,14 +157,8 @@ export function PlaygroundView({ onBuild }: { onBuild?: () => void }) {
     return () => window.clearTimeout(timer);
   }, [messages, selected, agents]);
 
-  useEffect(() => {
-    if (!cfg) { setForm({ name: agent?.name || "", description: agent?.description || "", instructions: "", tools: "" }); return; }
-    setForm({ name: cfg.name, description: cfg.description, instructions: cfg.instructions, tools: (cfg.tools || []).join(", ") });
-  }, [selected, cfg?.id, agent?.name, agent?.description]);
-
-  const isBuilt = selected.startsWith("built-");
-
-  const openEditor = (a: Agent) => {
+  const openEditor = (a: Agent | null) => {
+    if (!a) return;
     pickAgent(a.id);
     const c = configs[a.id];
     setForm({
@@ -189,8 +185,14 @@ export function PlaygroundView({ onBuild }: { onBuild?: () => void }) {
       });
       setSaved(true);
       await load();
-      await loadConversations();
     } catch (e: any) { setError(e?.message || "Could not save agent settings"); }
+  };
+
+  const setModel = async (model: string) => {
+    setConfigs((m) => ({ ...m, [selected]: { ...(m[selected] as AgentConfig), model } }));
+    if (!isBuilt) return;
+    try { await j("PATCH", `/api/agents/${selected}/settings`, { model }); await load(); }
+    catch (e: any) { setError(e?.message || "Could not change model"); }
   };
 
   const send = async () => {
@@ -225,7 +227,8 @@ export function PlaygroundView({ onBuild }: { onBuild?: () => void }) {
       commitMessages([...messagesRef.current, { role: "assistant", text: String(reply || "Done."), trace: traceRef.current }], agent.id);
     } catch (e: any) {
       const msg = e?.message || "Agent run failed";
-      setError(msg); commitMessages([...messagesRef.current, { role: "assistant", text: msg, trace: traceRef.current }], agent.id);
+      setError(msg);
+      commitMessages([...messagesRef.current, { role: "assistant", text: msg, trace: traceRef.current }], agent.id);
     } finally {
       setBusy(false);
       try { await savePlaygroundChat(agent.id, agent.name, messagesRef.current); } catch {}
@@ -251,7 +254,6 @@ export function PlaygroundView({ onBuild }: { onBuild?: () => void }) {
     await loadConversations();
   };
 
-  const filtered = agents.filter((a) => a.name.toLowerCase().includes(filter.toLowerCase()));
   const convByAgent = useMemo(() => new Map(conversations.map((c) => [c.agent_id, c])), [conversations]);
   const convRows = useMemo(() => {
     const ids = new Set<string>([...conversations.map((c) => c.agent_id), ...(selected ? [selected] : [])]);
@@ -264,13 +266,13 @@ export function PlaygroundView({ onBuild }: { onBuild?: () => void }) {
     <>
       <div className="flex h-full min-h-0 flex-1 gap-3 overflow-hidden p-1">
         {/* LEFT: conversations */}
-        <div className="flex w-[250px] shrink-0 flex-col overflow-hidden border border-border bg-card xl:w-[290px]">
+        <div className="flex w-[250px] shrink-0 flex-col overflow-hidden border border-border bg-card xl:w-[300px]">
           <div className="flex items-center justify-between border-b border-border p-3">
             <div className="font-mono text-[10px] tracking-widest text-muted-foreground">CONVERSATIONS</div>
-            <Button variant="ghost" size="sm" className="h-7 px-2 text-xs" onClick={newConversation} disabled={!agent}><Plus size={13}/>New</Button>
+            <Button variant="ghost" size="sm" className="h-7 px-2 text-xs" onClick={newConversation} disabled={!agent}>New</Button>
           </div>
           <div className="min-h-0 flex-1 overflow-auto p-2">
-            {convRows.length === 0 && <div className="p-3 text-xs text-muted-foreground">No conversations yet. Pick an agent and send a message.</div>}
+            {convRows.length === 0 && <div className="p-3 text-xs text-muted-foreground">No conversations yet. Pick an agent below and send a message.</div>}
             {convRows.map(({ agent_id, agent: a, conv }) => (
               <div
                 key={agent_id}
@@ -296,7 +298,7 @@ export function PlaygroundView({ onBuild }: { onBuild?: () => void }) {
           </div>
         </div>
 
-        {/* CENTER: conversation */}
+        {/* CENTER: chat */}
         <div className="flex min-w-0 flex-1 flex-col overflow-hidden border border-border bg-card">
           <div className="flex items-center justify-between gap-2 border-b border-border px-4 py-3">
             <div className="min-w-0">
@@ -310,7 +312,7 @@ export function PlaygroundView({ onBuild }: { onBuild?: () => void }) {
             </div>
           </div>
           <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-auto p-4">
-            {!messages.length && <div className="grid flex-1 place-items-center text-center text-sm text-muted-foreground"><div><Bot className="mx-auto mb-3 h-10 w-10 opacity-40"/><p>Speak or type to start a conversation with {agent?.name || "your agent"}.</p></div></div>}
+            {!messages.length && <div className="grid flex-1 place-items-center text-center text-sm text-muted-foreground"><div><Bot className="mx-auto mb-3 h-10 w-10 opacity-40" /><p>Speak or type to start a conversation with {agent?.name || "your agent"}.</p></div></div>}
             {messages.map((m, i) => (
               <div key={i} className={`max-w-[90%] rounded-lg border px-3 py-2 text-xs ${m.role === "user" ? "ml-auto border-primary/30 bg-primary/10" : "border-border bg-background/50"}`}>
                 <div className="mb-1 font-mono text-[10px] uppercase tracking-widest text-muted-foreground">{m.role === "user" ? "You" : agent?.name || "Agent"}</div>
@@ -326,53 +328,29 @@ export function PlaygroundView({ onBuild }: { onBuild?: () => void }) {
             {error && <div className="border border-destructive/30 bg-destructive/5 p-2 text-xs text-destructive">{error}</div>}
           </div>
           <div className="border-t border-border p-3">
-            <div className="flex items-end gap-2 rounded-lg border border-border bg-background p-2">
-              <textarea value={prompt} onChange={(e) => setPrompt(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); void send(); } }} placeholder="What would you like me to do?" className="max-h-32 min-h-[44px] flex-1 resize-none bg-transparent px-2 py-2 text-sm outline-none" />
-              <Button size="icon" variant="ghost" title="Voice input" disabled={micBusy} onClick={() => {
+            <OrbComposer
+              agents={agents.map((a) => ({ id: a.id, name: configs[a.id]?.name || a.name }))}
+              agentId={selected}
+              onAgentChange={pickAgent}
+              models={models}
+              model={cfg?.model || ""}
+              onModelChange={(m) => void setModel(m)}
+              modelEditable={isBuilt}
+              value={prompt}
+              onChange={setPrompt}
+              onSend={() => void send()}
+              onMic={() => {
                 setMicBusy(true); setMicNote("");
-                void captureVoice(setMicNote).then((text) => setPrompt((p) => (p ? `${p.trim()} ${text}` : text))).catch((e: any) => setMicNote(e?.message || "Voice input failed")).finally(() => setMicBusy(false));
-              }}><Mic size={18} className={micBusy ? "animate-pulse text-primary" : ""} /></Button>
-              <Button size="icon" onClick={() => void send()} disabled={!prompt.trim() || busy || !agent}><Send size={18} /></Button>
-            </div>
-            {(micNote || busy) && <div className="mt-1 px-1 text-[11px] text-muted-foreground">{micNote || `Status: ${trace[trace.length - 1]?.title || "working"}`}</div>}
-            <div className="mt-1 flex items-center gap-2 px-1 font-mono text-[10px] text-muted-foreground"><Globe size={11} />{agent?.kind || "agent"}{cfg?.model ? ` • ${cfg.model}` : ""}{busy ? " • working..." : ""}</div>
-          </div>
-        </div>
-
-        {/* RIGHT: agents */}
-        <div className="flex w-[250px] shrink-0 flex-col overflow-hidden border border-border bg-card xl:w-[290px]">
-          <div className="flex items-center justify-between border-b border-border p-3">
-            <div className="flex items-center gap-2 font-mono text-[10px] tracking-widest text-muted-foreground"><Users size={13} />AGENTS</div>
-            <Button variant="ghost" size="sm" className="h-7 px-2 text-xs" onClick={onBuild}><Plus size={13} />New</Button>
-          </div>
-          <div className="border-b border-border p-2">
-            <div className="relative">
-              <Search size={12} className="absolute left-2 top-1/2 -translate-y-1/2 text-muted-foreground" />
-              <input value={filter} onChange={(e) => setFilter(e.target.value)} placeholder="Search agents" className="h-8 w-full rounded-md border border-border bg-background pl-7 pr-2 text-xs outline-none" />
-            </div>
-          </div>
-          <div className="min-h-0 flex-1 overflow-auto p-2">
-            {filtered.map((a) => (
-              <div key={a.id} className={`mb-1 flex items-start gap-2 rounded-md border p-2 ${a.id === selected ? "border-primary/60 bg-primary/10" : "border-border bg-background/40"}`}>
-                <button type="button" onClick={() => pickAgent(a.id)} className="min-w-0 flex-1 text-left">
-                  <div className="truncate text-xs font-medium">{configs[a.id]?.name || a.name}</div>
-                  <div className="truncate text-[10px] text-muted-foreground">{configs[a.id]?.description || a.description || a.kind}</div>
-                  <div className="mt-0.5 font-mono text-[9px] text-muted-foreground">{a.kind}{configs[a.id]?.enabled || a.enabled ? " • auto on" : ""}</div>
-                </button>
-                <button
-                  type="button"
-                  aria-label={`Edit ${a.name}`}
-                  onClick={() => openEditor(a)}
-                  className="mt-0.5 shrink-0 text-muted-foreground hover:text-foreground"
-                >
-                  <Pencil size={13} />
-                </button>
-              </div>
-            ))}
-            {!filtered.length && <div className="p-3 text-xs text-muted-foreground">No agents found.</div>}
-          </div>
-          <div className="border-t border-border p-2">
-            <Button className="h-9 w-full" variant="outline" onClick={onBuild}><Upload size={14} />Build / upload agent</Button>
+                void captureVoice(setMicNote)
+                  .then((text) => setPrompt((p) => (p ? `${p.trim()} ${text}` : text)))
+                  .catch((e: any) => setMicNote(e?.message || "Voice input failed"))
+                  .finally(() => setMicBusy(false));
+              }}
+              micBusy={micBusy}
+              busy={busy}
+              onEditAgent={() => openEditor(agent)}
+            />
+            {micNote && <div className="mt-1 px-1 text-[11px] text-muted-foreground">{micNote}</div>}
           </div>
         </div>
       </div>

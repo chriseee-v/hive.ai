@@ -2579,6 +2579,31 @@ def _conversation_messages(value: Any) -> list[dict[str, Any]]:
     return []
 
 
+def _t3_thread_messages(thread_id: str, limit: int = 80) -> list[dict[str, Any]]:
+    """Fallback transcript for agents whose chat lives only in a T3 thread."""
+    import subprocess
+
+    binary = os.getenv("COMMAND_CENTRE_T3_BIN", "/home/ubuntu/.local/bin/t3")
+    try:
+        result = subprocess.run(
+            [binary, "thread", "show", thread_id, "--json", "--messages", str(limit)],
+            capture_output=True, text=True, timeout=60,
+        )
+        if result.returncode != 0:
+            return []
+        data = json.loads(result.stdout or "{}")
+    except Exception:
+        return []
+    rows: list[dict[str, Any]] = []
+    for m in data.get("messages") or []:
+        if not isinstance(m, dict):
+            continue
+        text = str(m.get("text") or "").strip()
+        if text:
+            rows.append({"role": "assistant" if m.get("role") == "assistant" else "user", "text": text[:12000]})
+    return rows
+
+
 @app.get("/api/playground/conversations")
 async def playground_conversations(request: Request, agent_id: str = ""):
     u = current_user(request)
@@ -2586,17 +2611,32 @@ async def playground_conversations(request: Request, agent_id: str = ""):
     row = (data.get(u["tenant_id"]) or {}) if isinstance(data, dict) else {}
     if not isinstance(row, dict):
         row = {}
+    threads = store.read_json("t3_agent_threads.json", {}) or {}
+    if not isinstance(threads, dict):
+        threads = {}
     if agent_id:
-        return {"agent_id": agent_id, "messages": _conversation_messages(row.get(agent_id))}
+        msgs = _conversation_messages(row.get(agent_id))
+        origin = "hivedeck"
+        if not msgs and threads.get(agent_id):
+            msgs = await asyncio.to_thread(_t3_thread_messages, str(threads[agent_id]))
+            origin = "t3"
+        return {"agent_id": agent_id, "messages": msgs, "origin": origin}
     items = []
+    seen = set()
     for aid, value in row.items():
         msgs = _conversation_messages(value)
+        seen.add(aid)
         items.append({
             "agent_id": aid,
             "count": len(msgs),
             "updated_at": value.get("updated_at") if isinstance(value, dict) else "",
             "last_text": str(msgs[-1].get("text") or "")[:160] if msgs else "",
         })
+    # Agents that only have a T3 thread must still be visible in the list.
+    for aid, tid in threads.items():
+        if aid in seen:
+            continue
+        items.append({"agent_id": aid, "count": 0, "updated_at": "", "last_text": "T3 thread (not saved in Hivedeck yet)", "t3_thread": str(tid)})
     items.sort(key=lambda x: str(x.get("updated_at") or ""), reverse=True)
     return {"conversations": items}
 

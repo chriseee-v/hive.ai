@@ -2,6 +2,7 @@
 import { Brain, BookOpen, ChevronDown, ChevronRight, FileText, Network, Plus, RefreshCw, Search, Sparkles } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { commandCentreApi } from "@/lib/command-centre-api";
+import { SynapseSphere } from "@/components/ui/synapse-sphere";
 
 const API = commandCentreApi();
 
@@ -30,7 +31,7 @@ export function BrainView() {
   const [noteContent, setNoteContent] = useState("");
   const [noteArea, setNoteArea] = useState<"sources" | "wiki">("sources");
   const [selected, setSelected] = useState<Note | null>(null);
-  const [hovered, setHovered] = useState<{ label: string; text: string; x: number; y: number } | null>(null);
+  const [hovered, setHovered] = useState<{ label: string; text: string } | null>(null);
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   const [shown, setShown] = useState<Record<string, number>>({});
 
@@ -166,34 +167,7 @@ export function BrainView() {
               <div className="mt-0.5 line-clamp-2 text-[11px] text-foreground">{hovered.text}</div>
             </div>
           )}
-          <svg viewBox="0 0 520 244" className="h-full w-full" aria-label="Second brain knowledge graph">
-            <g opacity="0.25">
-              {graph.map((n) => <line key={`l${n.id}`} x1={260} y1={122} x2={n.x} y2={n.y} stroke="currentColor" strokeWidth="0.5" className="text-primary" />)}
-              {graph.slice(0, 20).map((n, i) => {
-                const other = graph[(i + 5) % graph.length];
-                return other ? <line key={`e${n.id}`} x1={n.x} y1={n.y} x2={other.x} y2={other.y} stroke="currentColor" strokeWidth="0.3" className="text-muted-foreground" /> : null;
-              })}
-            </g>
-            {graph.map((n) => {
-              const c = categoryOf(n.label);
-              return (
-                <circle
-                  key={n.id}
-                  cx={n.x}
-                  cy={n.y}
-                  r={n.r}
-                  className={`cursor-pointer ${c.color} transition-[r]`}
-                  style={{ opacity: c.opacity }}
-                  onMouseEnter={() => setHovered({ label: c.label, text: n.text, x: n.x, y: n.y })}
-                  onMouseLeave={() => setHovered(null)}
-                >
-                  <title>{`${c.label}: ${n.text.slice(0, 180)}`}</title>
-                </circle>
-              );
-            })}
-            <circle cx="260" cy="122" r="7" className="fill-primary" />
-            <circle cx="260" cy="122" r="13" className="fill-none stroke-primary/40" strokeWidth="1" />
-          </svg>
+          <SynapseSphere nodes={graph.map((n) => ({ id: n.id, label: categoryOf(n.label).label, text: n.text }))} onHover={setHovered} className="h-full w-full" />
         </div>
       </div>
 
