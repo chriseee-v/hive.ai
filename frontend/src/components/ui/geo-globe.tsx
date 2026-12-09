@@ -27,7 +27,7 @@ function ringContains(ring: number[][], lon: number, lat: number): boolean {
   return inside;
 }
 
-function buildLandPoints(step = 2.4): LandPoint[] {
+function _buildLandPoints(step = 2.4): LandPoint[] {
   const features = (countries as any).features || [];
   const boxes = features.map((f: any) => {
     const polys: number[][][][] = f.geometry?.type === "Polygon"
@@ -62,7 +62,7 @@ function buildLandPoints(step = 2.4): LandPoint[] {
   return points;
 }
 
-const LAND = buildLandPoints();
+const LAND: LandPoint[] = [];
 
 function rotate(v: Vec, lon: number, lat: number): Vec {
   const ly = lat * DEG;
@@ -193,14 +193,6 @@ export function GeoGlobe({ locations, connections = [], autoRotate = false, clas
       ctx.arc(w / 2, h / 2, R * 1.14, 0, Math.PI * 2);
       ctx.fill();
 
-      // land dots
-      ctx.fillStyle = "rgba(255,255,255,0.55)";
-      for (const land of LAND) {
-        const p = rotate(toVec(land.lat, land.lon), lon, lat);
-        if (p.z <= 0) continue;
-        const { x, y } = project(p, R);
-        ctx.fillRect(x - 0.6, y - 0.6, 1.2, 1.2);
-      }
 
       const locs = propsRef.current.locations;
       const byId = new Map(locs.map((l) => [l.id, l]));
@@ -252,12 +244,12 @@ export function GeoGlobe({ locations, connections = [], autoRotate = false, clas
         if (p.z <= 0) continue;
         const { x, y } = project(p, R);
         ctx.beginPath();
-        ctx.arc(x, y, 4, 0, Math.PI * 2);
+        ctx.arc(x, y, 2.2, 0, Math.PI * 2);
         ctx.fillStyle = loc.color || "#7c3aed";
         ctx.fill();
         ctx.beginPath();
-        ctx.arc(x, y, 7, 0, Math.PI * 2);
-        ctx.strokeStyle = "rgba(255,255,255,0.35)";
+        ctx.arc(x, y, 4.5, 0, Math.PI * 2);
+        ctx.strokeStyle = "rgba(255,255,255,0.18)";
         ctx.lineWidth = 1;
         ctx.stroke();
         if (locs.length <= 18) {
