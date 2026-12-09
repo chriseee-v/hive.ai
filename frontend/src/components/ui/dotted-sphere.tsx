@@ -1,9 +1,11 @@
-import { useMemo, useRef } from "react";
+import { useMemo } from "react";
 import { Canvas, useFrame } from "@react-three/fiber";
 import { OrbitControls } from "@react-three/drei";
 import * as THREE from "three";
 
 export type SphereDot = { id: string; lat: number; lng: number; color: string };
+
+const TRAIL = 16;
 
 function latLngToVec(lat: number, lng: number): [number, number, number] {
   const phi = ((90 - lat) * Math.PI) / 180;
@@ -64,66 +66,65 @@ function useEdges(dots: SphereDot[]): [number, number][] {
   }, [dots]);
 }
 
-function Connections({ dots }: { dots: SphereDot[] }) {
-  const edges = useEdges(dots);
-  const positions = useMemo(() => {
-    const vecs = dots.map((d) => latLngToVec(d.lat, d.lng));
-    const arr = new Float32Array(edges.flatMap(([a, b]) => {
-      const va = vecs[a]!, vb = vecs[b]!;
-      return [...va, ...vb].map((x) => x * 1.01);
-    }));
-    return arr;
-  }, [dots, edges]);
-
-  if (!edges.length) return null;
-  return (
-    <lineSegments>
-      <bufferGeometry>
-        <bufferAttribute attach="attributes-position" args={[positions, 3]} />
-      </bufferGeometry>
-      <lineBasicMaterial color="#ffffff" transparent opacity={0.16} depthWrite={false} />
-    </lineSegments>
-  );
-}
-
-/** Glowing pulses that travel along the edges from dot to dot. */
-function Pulses({ dots }: { dots: SphereDot[] }) {
+/**
+ * Dotted arcs between entries: each connection follows the sphere and lifts
+ * higher the farther it travels, with a bright packet at its head.
+ */
+function ArcField({ dots }: { dots: SphereDot[] }) {
   const texture = useMemo(() => makeDotTexture(), []);
   const edges = useEdges(dots);
-  const vecs = useMemo(() => dots.map((d) => latLngToVec(d.lat, d.lng)), [dots]);
+  const vecs = useMemo(() => dots.map((d) => new THREE.Vector3(...latLngToVec(d.lat, d.lng))), [dots]);
   const geometry = useMemo(() => {
     const g = new THREE.BufferGeometry();
-    g.setAttribute("position", new THREE.BufferAttribute(new Float32Array(Math.max(1, edges.length) * 3), 3));
+    const count = Math.max(1, edges.length * TRAIL);
+    g.setAttribute("position", new THREE.BufferAttribute(new Float32Array(count * 3), 3));
+    g.setAttribute("color", new THREE.BufferAttribute(new Float32Array(count * 3), 3));
     return g;
   }, [edges.length]);
-  const phases = useMemo(() => edges.map((_, i) => (i * 0.37) % 1), [edges]);
-  const pointsRef = useRef<THREE.Points>(null);
+  const phases = useMemo(() => edges.map((_, i) => (i * 0.29) % 1), [edges]);
 
   useFrame(({ clock }) => {
     if (!edges.length) return;
-    const attr = geometry.getAttribute("position") as THREE.BufferAttribute;
+    const pos = geometry.getAttribute("position") as THREE.BufferAttribute;
+    const col = geometry.getAttribute("color") as THREE.BufferAttribute;
     const t = clock.getElapsedTime();
     edges.forEach(([a, b], i) => {
-      const va = vecs[a]!, vb = vecs[b]!;
-      const p = (t * 0.22 + phases[i]!) % 1;
-      attr.setXYZ(
-        i,
-        (va[0] + (vb[0] - va[0]) * p) * 1.03,
-        (va[1] + (vb[1] - va[1]) * p) * 1.03,
-        (va[2] + (vb[2] - va[2]) * p) * 1.03,
-      );
+      const va = vecs[a]!;
+      const vb = vecs[b]!;
+      const omega = Math.max(1e-4, va.angleTo(vb));
+      const sinOmega = Math.sin(omega);
+      const lift = 0.05 + 0.28 * (omega / Math.PI);
+      const head = (t * 0.16 + phases[i]!) % 1;
+      for (let k = 0; k < TRAIL; k++) {
+        const idx = i * TRAIL + k;
+        const tp = head - k * 0.016;
+        if (tp <= 0) {
+          pos.setXYZ(idx, 0, 0, 0);
+          col.setXYZ(idx, 0, 0, 0);
+          continue;
+        }
+        const w1 = Math.sin((1 - tp) * omega) / sinOmega;
+        const w2 = Math.sin(tp * omega) / sinOmega;
+        const v = new THREE.Vector3().addScaledVector(va, w1).addScaledVector(vb, w2);
+        const radius = 1.02 + lift * Math.sin(Math.PI * tp);
+        v.normalize().multiplyScalar(radius);
+        pos.setXYZ(idx, v.x, v.y, v.z);
+        const intensity = k === 0 ? 1 : Math.max(0.05, (1 - k / TRAIL) * 0.55);
+        col.setXYZ(idx, intensity, intensity, intensity);
+      }
     });
-    attr.needsUpdate = true;
+    pos.needsUpdate = true;
+    col.needsUpdate = true;
   });
 
   if (!edges.length) return null;
   return (
-    <points ref={pointsRef}>
+    <points>
       <primitive object={geometry} attach="geometry" />
       <pointsMaterial
         {...(texture ? { map: texture } : {})}
-        size={0.07}
-        color="#ffffff"
+        size={0.045}
+        vertexColors
         transparent
         opacity={0.95}
         sizeAttenuation
@@ -199,15 +200,14 @@ function NodeDots({ dots }: { dots: SphereDot[] }) {
               blending={THREE.AdditiveBlending}
             />
           </points>
-          <Connections dots={dots} />
-          <Pulses dots={dots} />
+          <ArcField dots={dots} />
         </group>
       )}
     </group>
   );
 }
 
-/** 3D sphere of glowing dots with travelling pulses between them. */
+/** 3D sphere of glowing dots with dotted travelling arcs between them. */
 export function DottedSphere({ dots, className }: { dots: SphereDot[]; className?: string }) {
   return (
     <Canvas className={className} camera={{ position: [0, 0, 3], fov: 45 }} dpr={[1, 2]} gl={{ antialias: true, alpha: true }}>
