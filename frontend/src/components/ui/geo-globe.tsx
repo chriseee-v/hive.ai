@@ -120,11 +120,23 @@ export function GeoGlobe({ locations, connections = [], autoRotate = false, clas
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
     let raf = 0;
-    // Fixed logical coordinates; CSS scales the canvas to the panel.
-    const w = 800;
-    const h = 800;
-    canvas.width = w;
-    canvas.height = h;
+    let w = 1;
+    let h = 1;
+    let dpr = 1;
+    const resize = () => {
+      const rect = wrap.getBoundingClientRect();
+      dpr = Math.min(2, window.devicePixelRatio || 1);
+      w = Math.max(1, Math.round(rect.width));
+      h = Math.max(1, Math.round(rect.height));
+      canvas.width = Math.round(w * dpr);
+      canvas.height = Math.round(h * dpr);
+      canvas.style.width = `${w}px`;
+      canvas.style.height = `${h}px`;
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    };
+    resize();
+    const ro = new ResizeObserver(resize);
+    ro.observe(wrap);
 
     const onDown = (e: PointerEvent) => {
       drag.current = { x: e.clientX, y: e.clientY, id: e.pointerId };
@@ -142,8 +154,8 @@ export function GeoGlobe({ locations, connections = [], autoRotate = false, clas
         return;
       }
       const rect = canvas.getBoundingClientRect();
-      const mx = ((e.clientX - rect.left) / Math.max(1, rect.width)) * w;
-      const my = ((e.clientY - rect.top) / Math.max(1, rect.height)) * h;
+      const mx = (e.clientX - rect.left) * (w / Math.max(1, rect.width));
+      const my = (e.clientY - rect.top) * (h / Math.max(1, rect.height));
       const cx = w / 2, cy = h / 2;
       const R = Math.min(w, h) * 0.42 * view.current.zoom;
       let found: { x: number; y: number; label: string } | null = null;
@@ -181,7 +193,7 @@ export function GeoGlobe({ locations, connections = [], autoRotate = false, clas
       ctx.clearRect(0, 0, w, h);
       ctx.fillStyle = "#000000";
       ctx.fillRect(0, 0, w, h);
-      const R = Math.min(w, h) * 0.3 * zoom;
+      const R = Math.min(w, h) * 0.22 * zoom;
 
       // sphere halo
       const halo = ctx.createRadialGradient(w / 2, h / 2, R * 0.9, w / 2, h / 2, R * 1.14);
@@ -277,6 +289,7 @@ export function GeoGlobe({ locations, connections = [], autoRotate = false, clas
 
     return () => {
       cancelAnimationFrame(raf);
+      ro.disconnect();
       canvas.removeEventListener("pointerdown", onDown);
       canvas.removeEventListener("pointermove", onMove);
       canvas.removeEventListener("pointerup", onUp);
@@ -290,7 +303,7 @@ export function GeoGlobe({ locations, connections = [], autoRotate = false, clas
 
   return (
     <div ref={wrapRef} className={className} role="img" aria-label="Interactive dotted globe">
-      <canvas ref={canvasRef} className="mx-auto block h-full max-h-full w-full cursor-grab object-contain active:cursor-grabbing" />
+      <canvas ref={canvasRef} className="block h-full w-full cursor-grab active:cursor-grabbing" />
     </div>
   );
 }
