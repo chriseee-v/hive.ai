@@ -1,8 +1,10 @@
-﻿import { useEffect, useMemo, useState } from "react";
+﻿import { lazy, Suspense, useEffect, useMemo, useState } from "react";
 import { Brain, BookOpen, ChevronDown, ChevronRight, FileText, Network, Plus, RefreshCw, Search, Sparkles } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { commandCentreApi } from "@/lib/command-centre-api";
-import { SynapseSphere } from "@/components/ui/synapse-sphere";
+import type { GlobeConfig } from "@/components/ui/globe";
+
+const World = lazy(() => import("@/components/ui/globe").then((m) => ({ default: m.World })));
 
 const API = commandCentreApi();
 
@@ -31,7 +33,7 @@ export function BrainView() {
   const [noteContent, setNoteContent] = useState("");
   const [noteArea, setNoteArea] = useState<"sources" | "wiki">("sources");
   const [selected, setSelected] = useState<Note | null>(null);
-  const [hovered, setHovered] = useState<{ label: string; text: string } | null>(null);
+  const [mounted, setMounted] = useState(false);
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   const [shown, setShown] = useState<Record<string, number>>({});
 
@@ -43,6 +45,7 @@ export function BrainView() {
   };
 
   useEffect(() => { void load(""); }, []);
+  useEffect(() => { setMounted(true); }, []);
 
   const remember = async () => {
     if (!factText.trim()) return;
@@ -78,12 +81,12 @@ export function BrainView() {
   const stats = brain.stats || {};
 
   const CATEGORIES = [
-    { key: "activity", label: "Activity", color: "fill-primary", dot: "bg-primary", opacity: 1 },
-    { key: "task_outcome", label: "Outcomes", color: "fill-foreground", dot: "bg-foreground", opacity: 0.75 },
-    { key: "voice_fact", label: "Voice", color: "fill-foreground", dot: "bg-foreground", opacity: 0.45 },
-    { key: "fact", label: "Facts", color: "fill-muted-foreground", dot: "bg-muted-foreground", opacity: 1 },
-    { key: "source", label: "Sources", color: "fill-muted-foreground", dot: "bg-muted-foreground", opacity: 0.65 },
-    { key: "wiki", label: "Wiki", color: "fill-muted-foreground", dot: "bg-muted-foreground", opacity: 0.35 },
+    { key: "activity", label: "Activity", color: "fill-primary", dot: "bg-primary", hex: "#ffffff", opacity: 1 },
+    { key: "task_outcome", label: "Outcomes", color: "fill-foreground", dot: "bg-foreground", hex: "#d4d4d4", opacity: 0.75 },
+    { key: "voice_fact", label: "Voice", color: "fill-foreground", dot: "bg-foreground", hex: "#a3a3a3", opacity: 0.45 },
+    { key: "fact", label: "Facts", color: "fill-muted-foreground", dot: "bg-muted-foreground", hex: "#8a8a8a", opacity: 1 },
+    { key: "source", label: "Sources", color: "fill-muted-foreground", dot: "bg-muted-foreground", hex: "#737373", opacity: 0.65 },
+    { key: "wiki", label: "Wiki", color: "fill-muted-foreground", dot: "bg-muted-foreground", hex: "#5c5c5c", opacity: 0.35 },
   ] as const;
   const categoryOf = (label: string) => CATEGORIES.find((c) => c.key === label) || CATEGORIES[3]!;
 
@@ -106,6 +109,51 @@ export function BrainView() {
       };
     });
   }, [brain.facts, brain.sources, brain.wiki]);
+
+  const globeArcs = useMemo(() => {
+    const geo = (id: string, salt: number) => {
+      let h = (2166136261 ^ salt) >>> 0;
+      for (let i = 0; i < id.length; i++) { h ^= id.charCodeAt(i); h = Math.imul(h, 16777619) >>> 0; }
+      return h / 4294967295;
+    };
+    const pos = (id: string) => ({ lat: -62 + geo(id, 1) * 124, lng: -180 + geo(id, 2) * 360 });
+    return graph.slice(0, 36).map((n, i) => {
+      const start = pos(n.id);
+      const end = pos(graph[(i + 5) % graph.length]?.id || n.id);
+      return {
+        order: i % 9,
+        startLat: start.lat,
+        startLng: start.lng,
+        endLat: end.lat,
+        endLng: end.lng,
+        arcAlt: 0.15 + geo(n.id, 3) * 0.55,
+        color: categoryOf(n.label).hex,
+      };
+    });
+  }, [graph]);
+
+  const globeConfig: GlobeConfig = {
+    pointSize: 3,
+    globeColor: "#0b0b0b",
+    showAtmosphere: true,
+    atmosphereColor: "#ffffff",
+    atmosphereAltitude: 0.12,
+    emissive: "#111111",
+    emissiveIntensity: 0.15,
+    shininess: 0.9,
+    polygonColor: "rgba(255,255,255,0.45)",
+    ambientLight: "#ffffff",
+    directionalLeftLight: "#ffffff",
+    directionalTopLight: "#ffffff",
+    pointLight: "#ffffff",
+    arcTime: 1200,
+    arcLength: 0.9,
+    rings: 1,
+    maxRings: 3,
+    initialPosition: { lat: 20, lng: 0 },
+    autoRotate: false,
+    autoRotateSpeed: 0.5,
+  };
 
   const factGroups = useMemo(() => {
     const map = new Map<string, Fact[]>();
@@ -141,11 +189,11 @@ export function BrainView() {
         {error && <p className="mt-2 text-xs text-destructive">{error}</p>}
       </div>
 
-      <div className="flex min-h-[220px] shrink-0 items-stretch gap-4 border border-border bg-card p-4 xl:min-h-[300px]">
+      <div className="flex min-h-[320px] shrink-0 items-stretch gap-4 border border-border bg-card p-4 xl:min-h-[420px]">
         <div className="flex w-[180px] shrink-0 flex-col justify-center">
-          <div className="flex items-center gap-2 font-mono text-[10px] tracking-widest text-muted-foreground"><Network size={13}/>NEURAL NETWORK</div>
+          <div className="flex items-center gap-2 font-mono text-[10px] tracking-widest text-muted-foreground"><Network size={13}/>NEURAL GLOBE</div>
           <div className="mt-1 text-2xl font-semibold">{graph.length} nodes</div>
-          <div className="text-xs text-muted-foreground">Auto-captured from your actions</div>
+          <div className="text-xs text-muted-foreground">Drag the globe to spin it</div>
           <ul className="mt-3 space-y-1.5">
             {CATEGORIES.map((c) => {
               const count = c.key === "source" || c.key === "wiki"
@@ -161,13 +209,11 @@ export function BrainView() {
           </ul>
         </div>
         <div className="relative min-w-0 flex-1 overflow-hidden">
-          {hovered && (
-            <div className="pointer-events-none absolute left-2 top-2 z-10 max-w-[75%] rounded-md border border-border bg-background/95 px-2 py-1 shadow-lg">
-              <div className="font-mono text-[9px] uppercase tracking-widest text-primary">{hovered.label}</div>
-              <div className="mt-0.5 line-clamp-2 text-[11px] text-foreground">{hovered.text}</div>
-            </div>
+          {mounted && (
+            <Suspense fallback={<div className="grid h-full place-items-center font-mono text-[10px] text-muted-foreground">Loading globe...</div>}>
+              <World data={globeArcs} globeConfig={globeConfig} />
+            </Suspense>
           )}
-          <SynapseSphere nodes={graph.map((n) => ({ id: n.id, label: categoryOf(n.label).label, text: n.text }))} onHover={setHovered} className="h-full w-full" />
         </div>
       </div>
 
