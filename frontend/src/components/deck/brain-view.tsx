@@ -2,7 +2,7 @@
 import { Brain, Network, RefreshCw, Search } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { commandCentreApi } from "@/lib/command-centre-api";
-const DottedSphere = lazy(() => import("@/components/ui/dotted-sphere").then((m) => ({ default: m.DottedSphere })));
+const GeoGlobe = lazy(() => import("@/components/ui/geo-globe").then((m) => ({ default: m.GeoGlobe })));
 
 const API = commandCentreApi();
 
@@ -98,6 +98,33 @@ export function BrainView() {
     });
   }, [graph]);
 
+  const globeLocations = useMemo(
+    () => sphereDots.map((d) => ({
+      id: d.id,
+      label: graph.find((n) => n.id === d.id)?.text.slice(0, 28) || "memory",
+      lat: d.lat,
+      lon: d.lng,
+      color: d.color,
+    })),
+    [sphereDots, graph],
+  );
+
+  const globeConnections = useMemo(() => {
+    const byCategory = new Map<string, typeof sphereDots>();
+    for (const d of sphereDots) {
+      const key = graph.find((n) => n.id === d.id)?.label || "fact";
+      byCategory.set(key, [...(byCategory.get(key) || []), d]);
+    }
+    const rows: { id: string; from: string; to: string; color?: string }[] = [];
+    let i = 0;
+    for (const [, items] of byCategory) {
+      for (let k = 0; k < items.length - 1; k++) {
+        rows.push({ id: `c${i++}`, from: items[k]!.id, to: items[k + 1]!.id, color: items[k]!.color });
+      }
+    }
+    return rows;
+  }, [sphereDots, graph]);
+
   const categoryItems = useMemo<{ id: string; title: string; text: string; meta: string; note?: Note }[]>(() => {
     if (!categoryOpen) return [];
     if (categoryOpen === "source" || categoryOpen === "wiki") {
@@ -161,7 +188,7 @@ export function BrainView() {
         <div className="relative min-w-0 flex-1 overflow-hidden">
           {mounted && (
             <Suspense fallback={<div className="grid h-full place-items-center font-mono text-[10px] text-muted-foreground">Loading globe...</div>}>
-              <DottedSphere dots={sphereDots} className="h-full w-full" />
+              <GeoGlobe locations={globeLocations} connections={globeConnections} className="h-full w-full rounded-md border border-border bg-[#fafafa]" />
             </Suspense>
           )}
         </div>
