@@ -70,7 +70,7 @@ export function GeoGlobe({ locations, connections = [], autoRotate = false, onHo
     const out: { x: number; y: number }[] = [];
     const golden = Math.PI * (3 - Math.sqrt(5));
     const count = 1400;
-    const r = 20 * view.zoom;
+    const r = 40 * view.zoom;
     for (let i = 0; i < count; i++) {
       const y = 1 - (i / (count - 1)) * 2;
       const radius = Math.sqrt(Math.max(0, 1 - y * y));
@@ -81,7 +81,7 @@ export function GeoGlobe({ locations, connections = [], autoRotate = false, onHo
     return out;
   }, [view.lon, view.lat, view.zoom]);
   const drag = React.useRef<{ x: number; y: number; id: number } | null>(null);
-  const R = 20 * view.zoom;
+  const R = 40 * view.zoom;
 
   React.useEffect(() => {
     if (!autoRotate) return;
@@ -125,7 +125,7 @@ export function GeoGlobe({ locations, connections = [], autoRotate = false, onHo
     // Page scrolling must never zoom the globe; only Ctrl/⌘ + wheel does.
     if (!e.ctrlKey && !e.metaKey) return;
     e.preventDefault();
-    setView((v) => ({ ...v, zoom: Math.max(0.7, Math.min(1.6, v.zoom * (e.deltaY > 0 ? 0.92 : 1.08))) }));
+    setView((v) => ({ ...v, zoom: Math.max(0.7, Math.min(1.2, v.zoom * (e.deltaY > 0 ? 0.92 : 1.08))) }));
   };
 
   return (
