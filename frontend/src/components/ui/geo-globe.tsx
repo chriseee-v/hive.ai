@@ -1,8 +1,6 @@
 "use client";
 
 import * as React from "react";
-import { Minus, Plus } from "lucide-react";
-import { cn } from "@/lib/utils";
 
 export type GlobeLocation = { id: string; label: string; text?: string; lat: number; lon: number; color?: string };
 export type GlobeConnection = { id: string; from: string; to: string; color?: string };
@@ -128,16 +126,12 @@ export function GeoGlobe({ locations, connections = [], autoRotate = false, onHo
   };
   const onUp = () => { drag.current = null; };
   const onWheel = (e: React.WheelEvent<SVGSVGElement>) => {
-    // Page scrolling must never zoom the globe; only Ctrl/⌘ + wheel does.
-    if (!e.ctrlKey && !e.metaKey) return;
     e.preventDefault();
-    setView((v) => ({ ...v, zoom: Math.max(0.7, Math.min(1.2, v.zoom * (e.deltaY > 0 ? 0.92 : 1.08))) }));
+    setView((v) => ({ ...v, zoom: Math.max(0.7, Math.min(1.2, v.zoom * (e.deltaY > 0 ? 0.95 : 1.05))) }));
   };
 
-  const zoomBy = (factor: number) => setView((v) => ({ ...v, zoom: Math.max(0.7, Math.min(1.2, v.zoom * factor)) }));
-
   return (
-    <div className={cn("relative", className)}>
+    <div className={className || "relative h-full w-full"}>
     <svg
       viewBox="0 0 100 100"
       className="h-full w-full"
@@ -180,24 +174,6 @@ export function GeoGlobe({ locations, connections = [], autoRotate = false, onHo
       ))}
 
     </svg>
-    <div className="absolute bottom-4 left-1/2 z-20 flex -translate-x-1/2 gap-2">
-      <button
-        type="button"
-        aria-label="Zoom out"
-        onClick={() => zoomBy(0.85)}
-        className="grid h-9 w-9 place-items-center rounded-full border border-border bg-background/80 text-foreground backdrop-blur hover:border-primary"
-      >
-        <Minus size={15} />
-      </button>
-      <button
-        type="button"
-        aria-label="Zoom in"
-        onClick={() => zoomBy(1.15)}
-        className="grid h-9 w-9 place-items-center rounded-full border border-border bg-background/80 text-foreground backdrop-blur hover:border-primary"
-      >
-        <Plus size={15} />
-      </button>
-    </div>
     </div>
   );
 }
