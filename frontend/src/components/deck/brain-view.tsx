@@ -96,7 +96,7 @@ export function BrainView() {
       return {
         lat: Math.max(-85, Math.min(85, a.lat + (geo(n.id, 1) - 0.5) * 36)),
         lng: a.lng + (geo(n.id, 2) - 0.5) * 50,
-        alt: 0.06 + geo(n.id, 3) * 0.42,
+        alt: 0.12 + geo(n.id, 3) * 0.5,
       };
     };
     const byCategory = new Map<string, typeof graph>();
@@ -121,7 +121,7 @@ export function BrainView() {
   }, [graph]);
 
   const globeConfig: GlobeConfig = {
-    pointSize: 2,
+    pointSize: 3,
     globeColor: "#0b0b0b",
     showAtmosphere: true,
     atmosphereColor: "#ffffff",
