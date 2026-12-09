@@ -74,24 +74,48 @@ export function BrainView() {
     return ((brain.facts || []) as Fact[]).filter((f) => (f.kind || "fact") === key).length;
   };
 
+  // 3D scatter: each node floats near its category anchor instead of sitting
+  // flat on the globe surface, so clusters stay readable as the brain grows.
   const globeArcs = useMemo(() => {
     const geo = (id: string, salt: number) => {
       let h = (2166136261 ^ salt) >>> 0;
       for (let i = 0; i < id.length; i++) { h ^= id.charCodeAt(i); h = Math.imul(h, 16777619) >>> 0; }
       return h / 4294967295;
     };
-    const pos = (id: string) => ({ lat: -62 + geo(id, 1) * 124, lng: -180 + geo(id, 2) * 360 });
+    const ANCHORS: Record<string, { lat: number; lng: number }> = {
+      activity: { lat: 35, lng: 0 },
+      task_outcome: { lat: -25, lng: 45 },
+      voice_fact: { lat: 15, lng: 100 },
+      fact: { lat: -35, lng: 150 },
+      source: { lat: 25, lng: -110 },
+      wiki: { lat: -20, lng: -55 },
+    };
+    const anchorFor = (label: string) => ANCHORS[label] || ANCHORS["fact"] || { lat: 0, lng: 0 };
+    const pos = (n: { id: string; label: string }) => {
+      const a = anchorFor(n.label);
+      return {
+        lat: Math.max(-85, Math.min(85, a.lat + (geo(n.id, 1) - 0.5) * 36)),
+        lng: a.lng + (geo(n.id, 2) - 0.5) * 50,
+        alt: 0.06 + geo(n.id, 3) * 0.42,
+      };
+    };
+    const byCategory = new Map<string, typeof graph>();
+    for (const n of graph) byCategory.set(n.label, [...(byCategory.get(n.label) || []), n]);
     return graph.slice(0, 90).map((n, i) => {
-      const start = pos(n.id);
-      const end = pos(graph[(i + 5) % graph.length]?.id || n.id);
+      const siblings = byCategory.get(n.label) || [n];
+      const idx = siblings.findIndex((x) => x.id === n.id);
+      const next = siblings[(idx + 1) % siblings.length] || n;
+      const start = pos(n);
+      const end = pos(next);
       return {
         order: i % 9,
         startLat: start.lat,
         startLng: start.lng,
         endLat: end.lat,
         endLng: end.lng,
-        arcAlt: 0.15 + geo(n.id, 3) * 0.55,
+        arcAlt: 0.25 + geo(n.id, 4) * 0.55,
         color: categoryOf(n.label).hex,
+        alt: start.alt,
       };
     });
   }, [graph]);

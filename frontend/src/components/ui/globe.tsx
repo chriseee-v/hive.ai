@@ -4,7 +4,6 @@ import { Color, Scene, Fog, Vector3, Group } from "three";
 import ThreeGlobe from "three-globe";
 import { useThree, Canvas, extend } from "@react-three/fiber";
 import { OrbitControls } from "@react-three/drei";
-import countries from "@/data/globe.json";
 declare module "@react-three/fiber" {
   interface ThreeElements {
     threeGlobe: ThreeElements["mesh"] & {
@@ -26,6 +25,7 @@ type Position = {
   endLng: number;
   arcAlt: number;
   color: string;
+  alt?: number;
 };
 
 export type GlobeConfig = {
@@ -126,6 +126,7 @@ export function Globe({ globeConfig, data }: WorldProps) {
       color: string;
       lat: number;
       lng: number;
+      alt: number;
     }[] = [];
     for (let i = 0; i < arcs.length; i++) {
       const arc = arcs[i]!;
@@ -136,6 +137,7 @@ export function Globe({ globeConfig, data }: WorldProps) {
         color: arc.color,
         lat: arc.startLat,
         lng: arc.startLng,
+        alt: arc.alt ?? 0,
       });
     }
 
@@ -150,9 +152,6 @@ export function Globe({ globeConfig, data }: WorldProps) {
     );
 
     globeRef.current
-      .hexPolygonsData(countries.features)
-      .hexPolygonResolution(3)
-      .hexPolygonMargin(0.7)
       .showAtmosphere(defaultProps.showAtmosphere)
       .atmosphereColor(defaultProps.atmosphereColor)
       .atmosphereAltitude(defaultProps.atmosphereAltitude)
@@ -176,7 +175,7 @@ export function Globe({ globeConfig, data }: WorldProps) {
       .pointsData(filteredPoints)
       .pointColor((e) => (e as { color: string }).color)
       .pointsMerge(true)
-      .pointAltitude(0.0)
+      .pointAltitude((e) => (e as { alt: number }).alt * 1)
       .pointRadius(defaultProps.pointSize);
 
     globeRef.current
