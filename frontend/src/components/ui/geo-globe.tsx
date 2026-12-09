@@ -1,6 +1,8 @@
 "use client";
 
 import * as React from "react";
+import { Minus, Plus } from "lucide-react";
+import { cn } from "@/lib/utils";
 
 export type GlobeLocation = { id: string; label: string; text?: string; lat: number; lon: number; color?: string };
 export type GlobeConnection = { id: string; from: string; to: string; color?: string };
@@ -70,7 +72,7 @@ export function GeoGlobe({ locations, connections = [], autoRotate = false, onHo
     const out: { x: number; y: number }[] = [];
     const golden = Math.PI * (3 - Math.sqrt(5));
     const count = 1400;
-    const r = 40 * view.zoom;
+    const r = 47 * view.zoom;
     for (let i = 0; i < count; i++) {
       const y = 1 - (i / (count - 1)) * 2;
       const radius = Math.sqrt(Math.max(0, 1 - y * y));
@@ -81,7 +83,7 @@ export function GeoGlobe({ locations, connections = [], autoRotate = false, onHo
     return out;
   }, [view.lon, view.lat, view.zoom]);
   const drag = React.useRef<{ x: number; y: number; id: number } | null>(null);
-  const R = 40 * view.zoom;
+  const R = 47 * view.zoom;
 
   React.useEffect(() => {
     if (!autoRotate) return;
@@ -100,10 +102,14 @@ export function GeoGlobe({ locations, connections = [], autoRotate = false, onHo
     const a = byId.get(c.from);
     const b = byId.get(c.to);
     if (!a || !b) return [];
+    const va = toVec(a.lat, a.lon);
+    const vb = toVec(b.lat, b.lon);
+    const cos = Math.max(-1, Math.min(1, va.x * vb.x + va.y * vb.y + va.z * vb.z));
+    if (cos > 0.999 || cos < -0.999) return [];
     return [{
       id: c.id,
       color: c.color || "rgba(255,255,255,0.75)",
-      d: arcPath(toVec(a.lat, a.lon), toVec(b.lat, b.lon), view.lon, view.lat, R),
+      d: arcPath(va, vb, view.lon, view.lat, R),
     }];
   }).filter((a) => a.d), [connections, byId, view, R]);
 
@@ -128,10 +134,13 @@ export function GeoGlobe({ locations, connections = [], autoRotate = false, onHo
     setView((v) => ({ ...v, zoom: Math.max(0.7, Math.min(1.2, v.zoom * (e.deltaY > 0 ? 0.92 : 1.08))) }));
   };
 
+  const zoomBy = (factor: number) => setView((v) => ({ ...v, zoom: Math.max(0.7, Math.min(1.2, v.zoom * factor)) }));
+
   return (
+    <div className={cn("relative", className)}>
     <svg
       viewBox="0 0 100 100"
-      className={className}
+      className="h-full w-full"
       role="img"
       aria-label="Interactive globe"
       onPointerDown={onDown}
@@ -150,10 +159,8 @@ export function GeoGlobe({ locations, connections = [], autoRotate = false, onHo
         const begin = (seed % 9) * 0.8;
         // The line itself draws from source to target, then fades and repeats.
         return (
-          <path key={a.id} d={a.d} fill="none" stroke={a.color} strokeWidth="0.1" strokeLinecap="round" opacity="0">
-            <animate attributeName="stroke-dasharray" values="0 200;100 200;100 200" keyTimes="0;0.65;1" dur={`${dur}s`} begin={`${begin}s`} repeatCount="indefinite" />
-            <animate attributeName="stroke-dashoffset" values="0;-100;-100" keyTimes="0;0.65;1" dur={`${dur}s`} begin={`${begin}s`} repeatCount="indefinite" />
-            <animate attributeName="opacity" values="0;0.7;0.7;0" keyTimes="0;0.15;0.65;1" dur={`${dur}s`} begin={`${begin}s`} repeatCount="indefinite" />
+          <path key={a.id} d={a.d} fill="none" stroke={a.color} strokeWidth="0.1" strokeLinecap="round" strokeDasharray="100 200" opacity="0.5">
+            <animate attributeName="stroke-dashoffset" from="100" to="-100" dur={`${dur}s`} begin={`${begin}s`} repeatCount="indefinite" />
           </path>
         );
       })}
@@ -173,6 +180,25 @@ export function GeoGlobe({ locations, connections = [], autoRotate = false, onHo
       ))}
 
     </svg>
+    <div className="absolute bottom-4 left-1/2 z-20 flex -translate-x-1/2 gap-2">
+      <button
+        type="button"
+        aria-label="Zoom out"
+        onClick={() => zoomBy(0.85)}
+        className="grid h-9 w-9 place-items-center rounded-full border border-border bg-background/80 text-foreground backdrop-blur hover:border-primary"
+      >
+        <Minus size={15} />
+      </button>
+      <button
+        type="button"
+        aria-label="Zoom in"
+        onClick={() => zoomBy(1.15)}
+        className="grid h-9 w-9 place-items-center rounded-full border border-border bg-background/80 text-foreground backdrop-blur hover:border-primary"
+      >
+        <Plus size={15} />
+      </button>
+    </div>
+    </div>
   );
 }
 
