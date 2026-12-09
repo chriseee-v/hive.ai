@@ -119,8 +119,10 @@ export function GeoGlobe({ locations, connections = [], autoRotate = false, onHo
   };
   const onUp = () => { drag.current = null; };
   const onWheel = (e: React.WheelEvent<SVGSVGElement>) => {
+    // Page scrolling must never zoom the globe; only Ctrl/⌘ + wheel does.
+    if (!e.ctrlKey && !e.metaKey) return;
     e.preventDefault();
-    setView((v) => ({ ...v, zoom: Math.max(0.6, Math.min(2.5, v.zoom * (e.deltaY > 0 ? 0.92 : 1.08))) }));
+    setView((v) => ({ ...v, zoom: Math.max(0.7, Math.min(1.6, v.zoom * (e.deltaY > 0 ? 0.92 : 1.08))) }));
   };
 
   return (
