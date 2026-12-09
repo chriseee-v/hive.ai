@@ -89,10 +89,14 @@ export function BrainView() {
     };
     return graph.map((n) => {
       const a = ANCHORS[n.label] || ANCHORS["fact"] || { lat: 0, lng: 0 };
+      // Spread across the whole sphere with a slight pull toward the category
+      // anchor, so clusters are visible without becoming dense blobs.
+      const spreadLat = -78 + geo(n.id, 1) * 156;
+      const spreadLng = -180 + geo(n.id, 2) * 360;
       return {
         id: n.id,
-        lat: Math.max(-85, Math.min(85, a.lat + (geo(n.id, 1) - 0.5) * 34)),
-        lng: a.lng + (geo(n.id, 2) - 0.5) * 48,
+        lat: Math.max(-85, Math.min(85, spreadLat * 0.82 + a.lat * 0.18)),
+        lng: spreadLng * 0.82 + a.lng * 0.18,
         color: categoryOf(n.label).hex,
       };
     });

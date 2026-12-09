@@ -62,7 +62,7 @@ export function GeoGlobe({ locations, connections = [], autoRotate = false, clas
   const [view, setView] = React.useState({ lon: 12, lat: 18, zoom: 1 });
   const [hover, setHover] = React.useState<{ x: number; y: number; label: string } | null>(null);
   const drag = React.useRef<{ x: number; y: number; id: number } | null>(null);
-  const R = 22 * view.zoom;
+  const R = 30 * view.zoom;
 
   React.useEffect(() => {
     if (!autoRotate) return;
@@ -126,8 +126,8 @@ export function GeoGlobe({ locations, connections = [], autoRotate = false, clas
 
       {arcs.map((a) => (
         <g key={a.id}>
-          <path d={a.d} fill="none" stroke={a.color} strokeWidth="0.18" strokeDasharray="0.5 0.7" opacity="0.65" />
-          <circle r="0.45" fill="#ffffff">
+          <path d={a.d} fill="none" stroke={a.color} strokeWidth="0.09" opacity="0.45" />
+          <circle r="0.22" fill="#ffffff">
             <animateMotion dur="3s" repeatCount="indefinite" path={a.d} />
           </circle>
         </g>
@@ -135,11 +135,11 @@ export function GeoGlobe({ locations, connections = [], autoRotate = false, clas
 
       {points.map(({ loc, p }) => (
         <g key={loc.id}>
-          <circle cx={p.x} cy={p.y} r="1.3" fill="none" stroke="rgba(255,255,255,0.18)" strokeWidth="0.2" />
+          <circle cx={p.x} cy={p.y} r="0.42" fill="none" stroke="rgba(255,255,255,0.12)" strokeWidth="0.12" />
           <circle
             cx={p.x}
             cy={p.y}
-            r="0.55"
+            r="0.2"
             fill="#ffffff"
             onPointerEnter={() => setHover({ x: p.x, y: p.y, label: loc.label })}
           />
