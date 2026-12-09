@@ -31,8 +31,21 @@ function makeDotTexture(): THREE.Texture | null {
   return texture;
 }
 
+function fibonacciSphere(count: number): number[] {
+  const out: number[] = [];
+  const golden = Math.PI * (3 - Math.sqrt(5));
+  for (let i = 0; i < count; i++) {
+    const y = 1 - (i / Math.max(1, count - 1)) * 2;
+    const radius = Math.sqrt(Math.max(0, 1 - y * y));
+    const theta = golden * i;
+    out.push(Math.cos(theta) * radius, y, Math.sin(theta) * radius);
+  }
+  return out;
+}
+
 function NodeDots({ dots }: { dots: SphereDot[] }) {
   const texture = useMemo(() => makeDotTexture(), []);
+  const shell = useMemo(() => new Float32Array(fibonacciSphere(1400)), []);
   const positions = useMemo(
     () => new Float32Array(dots.flatMap((d) => latLngToVec(d.lat, d.lng).map((v) => v * 1.01))),
     [dots],
@@ -41,10 +54,25 @@ function NodeDots({ dots }: { dots: SphereDot[] }) {
     () => new Float32Array(dots.flatMap((d) => { const c = new THREE.Color(d.color); return [c.r, c.g, c.b]; })),
     [dots],
   );
-  if (!dots.length) return null;
-
   return (
     <group>
+      {/* mesh: the sphere itself, subtle and round */}
+      <points>
+        <bufferGeometry>
+          <bufferAttribute attach="attributes-position" args={[shell, 3]} />
+        </bufferGeometry>
+        <pointsMaterial
+          {...(texture ? { map: texture } : {})}
+          size={0.008}
+          color="#ffffff"
+          transparent
+          opacity={0.45}
+          sizeAttenuation
+          depthWrite={false}
+        />
+      </points>
+      {dots.length > 0 && (
+        <group>
       {/* soft halo */}
       <points>
         <bufferGeometry>
@@ -79,6 +107,8 @@ function NodeDots({ dots }: { dots: SphereDot[] }) {
           blending={THREE.AdditiveBlending}
         />
       </points>
+        </group>
+      )}
     </group>
   );
 }
