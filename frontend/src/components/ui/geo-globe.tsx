@@ -2,7 +2,7 @@
 
 import * as React from "react";
 
-export type GlobeLocation = { id: string; label: string; lat: number; lon: number; color?: string };
+export type GlobeLocation = { id: string; label: string; text?: string; lat: number; lon: number; color?: string };
 export type GlobeConnection = { id: string; from: string; to: string; color?: string };
 
 type Vec = { x: number; y: number; z: number };
@@ -54,13 +54,29 @@ export interface GeoGlobeProps {
   locations: GlobeLocation[];
   connections?: GlobeConnection[];
   autoRotate?: boolean;
+  onHoverNode?: (loc: GlobeLocation | null) => void;
   className?: string;
 }
 
 /** SVG dotted globe: crisp white nodes, thin arcs with travelling packets. */
-export function GeoGlobe({ locations, connections = [], autoRotate = false, className }: GeoGlobeProps) {
+export function GeoGlobe({ locations, connections = [], autoRotate = false, onHoverNode, className }: GeoGlobeProps) {
   const [view, setView] = React.useState({ lon: 12, lat: 18, zoom: 1 });
-  const [hover, setHover] = React.useState<{ x: number; y: number; label: string } | null>(null);
+  const hoverRef = React.useRef(onHoverNode);
+  hoverRef.current = onHoverNode;
+
+  // faint, unlit sphere dots
+  const shellDots = React.useMemo(() => {
+    const out: { x: number; y: number }[] = [];
+    const golden = Math.PI * (3 - Math.sqrt(5));
+    for (let i = 0; i < 500; i++) {
+      const y = 1 - (i / 499) * 2;
+      const radius = Math.sqrt(Math.max(0, 1 - y * y));
+      const theta = golden * i;
+      const v = rotate({ x: Math.cos(theta) * radius, y, z: Math.sin(theta) * radius }, 0, 0);
+      if (v.z > 0) out.push(project(v, 30));
+    }
+    return out;
+  }, []);
   const drag = React.useRef<{ x: number; y: number; id: number } | null>(null);
   const R = 30 * view.zoom;
 
@@ -117,21 +133,29 @@ export function GeoGlobe({ locations, connections = [], autoRotate = false, clas
       onPointerMove={onMove}
       onPointerUp={onUp}
       onPointerCancel={onUp}
-      onPointerLeave={() => setHover(null)}
+      onPointerLeave={() => hoverRef.current?.(null)}
       onWheel={onWheel}
     >
       <rect width="100" height="100" fill="#000000" />
       <circle cx="50" cy="50" r={R * 1.12} fill="none" stroke="rgba(255,255,255,0.05)" strokeWidth="0.4" />
       <circle cx="50" cy="50" r={R} fill="none" stroke="rgba(255,255,255,0.08)" strokeWidth="0.3" />
+      {shellDots.map((d, i) => <circle key={i} cx={d.x} cy={d.y} r="0.07" fill="rgba(255,255,255,0.2)" />)}
 
-      {arcs.map((a) => (
-        <g key={a.id}>
-          <path d={a.d} fill="none" stroke={a.color} strokeWidth="0.09" opacity="0.45" />
-          <circle r="0.22" fill="#ffffff">
-            <animateMotion dur="3s" repeatCount="indefinite" path={a.d} />
-          </circle>
-        </g>
-      ))}
+      {arcs.map((a, i) => {
+        const seed = [...a.id].reduce((n, ch) => n + ch.charCodeAt(0), 0);
+        const dur = 7 + (seed % 6);
+        const begin = (seed % 9) * 0.8;
+        return (
+          <g key={a.id}>
+            <path d={a.d} fill="none" stroke={a.color} strokeWidth="0.09" opacity="0.4" />
+            {i % 3 === 0 && (
+              <circle r="0.2" fill="#ffffff">
+                <animateMotion dur={`${dur}s`} begin={`${begin}s`} repeatCount="indefinite" path={a.d} />
+              </circle>
+            )}
+          </g>
+        );
+      })}
 
       {points.map(({ loc, p }) => (
         <g key={loc.id}>
@@ -141,17 +165,12 @@ export function GeoGlobe({ locations, connections = [], autoRotate = false, clas
             cy={p.y}
             r="0.2"
             fill="#ffffff"
-            onPointerEnter={() => setHover({ x: p.x, y: p.y, label: loc.label })}
+            onPointerEnter={() => hoverRef.current?.(loc)}
+            onPointerLeave={() => hoverRef.current?.(null)}
           />
         </g>
       ))}
 
-      {hover && (
-        <g pointerEvents="none">
-          <rect x={Math.min(82, hover.x + 1.5)} y={hover.y - 4} width={Math.min(16, hover.label.length * 0.55 + 2)} height="3.4" fill="#000000" stroke="rgba(255,255,255,0.3)" strokeWidth="0.2" />
-          <text x={Math.min(82, hover.x + 2.2)} y={hover.y - 1.7} fill="#ffffff" fontSize="1.5" fontFamily="ui-monospace, monospace">{hover.label.slice(0, 26)}</text>
-        </g>
-      )}
     </svg>
   );
 }

@@ -29,6 +29,7 @@ export function BrainView() {
   const [mounted, setMounted] = useState(false);
   const [categoryOpen, setCategoryOpen] = useState<string | null>(null);
   const [openedNote, setOpenedNote] = useState<Note | null>(null);
+  const [hovered, setHovered] = useState<{ label: string; text: string } | null>(null);
 
   const load = async (query = q) => {
     setLoading(true); setError("");
@@ -105,7 +106,8 @@ export function BrainView() {
   const globeLocations = useMemo(
     () => sphereDots.map((d) => ({
       id: d.id,
-      label: graph.find((n) => n.id === d.id)?.text.slice(0, 28) || "memory",
+      label: graph.find((n) => n.id === d.id)?.label || "fact",
+      text: graph.find((n) => n.id === d.id)?.text || "",
       lat: d.lat,
       lon: d.lng,
       color: d.color,
@@ -114,20 +116,29 @@ export function BrainView() {
   );
 
   const globeConnections = useMemo(() => {
-    const byCategory = new Map<string, typeof sphereDots>();
-    for (const d of sphereDots) {
-      const key = graph.find((n) => n.id === d.id)?.label || "fact";
-      byCategory.set(key, [...(byCategory.get(key) || []), d]);
-    }
+    if (sphereDots.length < 2) return [];
+    const hash = (s: string) => {
+      let h = 2166136261;
+      for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619) >>> 0; }
+      return h;
+    };
     const rows: { id: string; from: string; to: string; color?: string }[] = [];
+    const used = new Set<string>();
     let i = 0;
-    for (const [, items] of byCategory) {
-      for (let k = 0; k < items.length - 1; k++) {
-        rows.push({ id: `c${i++}`, from: items[k]!.id, to: items[k + 1]!.id, color: items[k]!.color });
-      }
+    let guard = 0;
+    while (rows.length < Math.min(18, sphereDots.length) && guard++ < 400) {
+      const a = sphereDots[hash(`a${i}`) % sphereDots.length]!;
+      const b = sphereDots[hash(`b${i}`) % sphereDots.length]!;
+      i++;
+      if (a.id === b.id) continue;
+      const key = `${a.id}-${b.id}`;
+      const rev = `${b.id}-${a.id}`;
+      if (used.has(key) || used.has(rev)) continue;
+      used.add(key);
+      rows.push({ id: `r${rows.length}`, from: a.id, to: b.id, color: a.color });
     }
     return rows;
-  }, [sphereDots, graph]);
+  }, [sphereDots]);
 
   const categoryItems = useMemo<{ id: string; title: string; text: string; meta: string; note?: Note }[]>(() => {
     if (!categoryOpen) return [];
@@ -191,7 +202,18 @@ export function BrainView() {
         </div>
         <div className="relative min-w-0 flex-1 overflow-hidden">
           {mounted && (
-            <GeoGlobe locations={globeLocations} connections={globeConnections} className="h-full w-full rounded-md border border-border bg-black" />
+            <GeoGlobe
+              locations={globeLocations}
+              connections={globeConnections}
+              onHoverNode={(loc) => setHovered(loc ? { label: categoryOf(loc.label).label, text: loc.text || "" } : null)}
+              className="h-full w-full rounded-md border border-border bg-black"
+            />
+          )}
+          {hovered && (
+            <div className="pointer-events-none absolute bottom-3 right-3 z-10 max-w-[280px] rounded-md border border-border bg-background/95 p-3 shadow-xl">
+              <div className="font-mono text-[9px] uppercase tracking-widest text-primary">{hovered.label}</div>
+              <div className="mt-1 line-clamp-4 text-[11px] leading-4 text-foreground/90">{hovered.text}</div>
+            </div>
           )}
         </div>
       </div>
