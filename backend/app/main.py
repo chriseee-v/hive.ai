@@ -90,6 +90,8 @@ from . import sessions
 from . import changes
 from . import second_brain
 from . import brain_vector
+from . import brain_mcp
+from . import brain_schema
 from . import task_persistence
 from . import network_status
 from . import workspace_items
@@ -799,7 +801,7 @@ async def owner_guard(request: Request, call_next):
     # Endpoints that are tenant-scoped: any authenticated user may access, but handlers must filter by tenant.
     tenant_scoped_prefixes = (
         "/api/machines", "/api/windows", "/api/hardware", "/api/devices/action", "/api/remote/pair",
-        "/api/ps5", "/api/browser", "/api/brain", "/api/playground",
+        "/api/ps5", "/api/browser", "/api/brain", "/api/playground", "/api/mcp",
     )
     # Endpoints that remain owner-only until per-tenant isolation is implemented.
     owner_only_prefixes = (
@@ -1246,6 +1248,143 @@ async def memory_remember(body: dict[str, Any]):
     if not content:
         raise HTTPException(400, "Memory content is required")
     return await remember(content, kind=str(body.get("kind", "fact")), verified=bool(body.get("verified", False)))
+
+
+# -- Second Brain MCP bridge -------------------------------------------------
+# The hivedeck MCP server (tools/hivedeck-mcp.py) calls these paths via the
+# hub. Responses carry both the compact brain_schema envelope ("items") and
+# the legacy keys the MCP client formats ("results"/"facts"/"notes"), so
+# either client shape renders. Every route is tenant-scoped to the verified
+# principal (Clerk user, gateway identity, or delegation ticket).
+async def _brain_call(fn, *args, **kwargs):
+    try:
+        return await asyncio.to_thread(fn, *args, **kwargs)
+    except FileNotFoundError as exc:
+        raise HTTPException(404, str(exc))
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+
+
+@app.get("/api/mcp/brain/schema")
+async def mcp_brain_schema(request: Request):
+    current_user(request)
+    return brain_schema.schema()
+
+
+@app.post("/api/mcp/brain/query")
+async def mcp_brain_query(body: dict[str, Any], request: Request):
+    u = current_user(request)
+    kinds = body.get("kinds") if isinstance(body.get("kinds"), list) else None
+    return await _brain_call(
+        brain_mcp.query, str(body.get("query") or ""), u["tenant_id"],
+        kinds=kinds, limit=body.get("limit") or 8,
+    )
+
+
+@app.post("/api/mcp/brain/fetch")
+async def mcp_brain_fetch(body: dict[str, Any], request: Request):
+    u = current_user(request)
+    return await _brain_call(
+        brain_mcp.fetch, str(body.get("type") or ""), str(body.get("id") or ""),
+        str(body.get("area") or "sources"), u["tenant_id"],
+    )
+
+
+@app.post("/api/mcp/brain/recall")
+async def mcp_brain_recall(body: dict[str, Any], request: Request):
+    u = current_user(request)
+    return await _brain_call(
+        brain_mcp.recall, str(body.get("query") or ""), u["tenant_id"],
+        limit=body.get("limit") or 3,
+    )
+
+
+@app.post("/api/mcp/brain/search")
+async def mcp_brain_search(body: dict[str, Any], request: Request):
+    u = current_user(request)
+    env = await _brain_call(
+        brain_mcp.search, str(body.get("query") or ""), u["tenant_id"],
+        limit=body.get("limit") or 5,
+    )
+    results = [{**r, "prompt": r.get("summary", "")} for r in env.get("items", [])]
+    return {**env, "results": results}
+
+
+@app.post("/api/mcp/brain/facts")
+async def mcp_brain_facts(body: dict[str, Any], request: Request):
+    u = current_user(request)
+    env = await _brain_call(
+        brain_mcp.facts, str(body.get("q") or ""), u["tenant_id"],
+        limit=body.get("limit") or 10,
+    )
+    facts = [{**r, "text": r.get("summary", "")} for r in env.get("items", [])]
+    return {**env, "facts": facts}
+
+
+@app.post("/api/mcp/brain/notes")
+async def mcp_brain_notes(body: dict[str, Any], request: Request):
+    u = current_user(request)
+    env = await _brain_call(
+        brain_mcp.notes, area=str(body.get("area") or "sources"),
+        q=str(body.get("q") or ""), tenant=u["tenant_id"],
+        limit=body.get("limit") or 10,
+    )
+    notes = [{**r, "snippet": r.get("summary", "")} for r in env.get("items", [])]
+    return {**env, "notes": notes}
+
+
+@app.post("/api/mcp/brain/read")
+async def mcp_brain_read(body: dict[str, Any], request: Request):
+    u = current_user(request)
+    return await _brain_call(
+        second_brain.read_note, str(body.get("area") or "sources"),
+        str(body.get("note_id") or ""), u["tenant_id"],
+    )
+
+
+@app.post("/api/mcp/brain/remember")
+async def mcp_brain_remember(body: dict[str, Any], request: Request):
+    u = current_user(request)
+    tags = body.get("tags") if isinstance(body.get("tags"), list) else []
+    return await _brain_call(
+        brain_mcp.remember, str(body.get("text") or ""), str(body.get("kind") or "fact"),
+        [str(t)[:80] for t in tags][:20], u["tenant_id"],
+    )
+
+
+@app.post("/api/mcp/brain/agents")
+async def mcp_brain_agents(body: dict[str, Any], request: Request):
+    """Registered swarm agents visible to this tenant (MCP discovery, replaces roster injection)."""
+    u = current_user(request)
+    q = str(body.get("q") or "").strip().lower()
+    try:
+        limit = max(1, min(int(body.get("limit") or 10), 25))
+    except (TypeError, ValueError):
+        limit = 10
+    rows: list[dict[str, Any]] = []
+    sentinel = agents.get("security")
+    if sentinel and (not q or q in sentinel.name.lower() or q in (sentinel.description or "").lower()):
+        rows.append({"id": sentinel.id, "name": sentinel.name, "description": sentinel.description,
+                     "enabled": sentinel.enabled, "kind": sentinel.kind})
+    for aid, spec in _AGENT_SPECS.items():
+        spec_tenant = str(spec.get("tenant_id") or "")
+        visible = (
+            u["is_owner"]
+            or (u["tenant_id"] and spec_tenant == u["tenant_id"])
+            or (spec.get("owner_email") and str(spec.get("owner_email")).lower() == str(u["email"] or "").lower())
+            or not spec_tenant
+        )
+        if not visible:
+            continue
+        name = str(spec.get("name") or aid)
+        desc = str(spec.get("description") or "")
+        if q and q not in name.lower() and q not in desc.lower() and q not in aid.lower():
+            continue
+        live = agents.get(aid)
+        rows.append({"id": aid, "name": name, "description": desc[:300],
+                     "enabled": bool(live.enabled) if live else bool(spec.get("enabled")),
+                     "kind": str(spec.get("kind") or "opencode")})
+    return {"agents": rows[:limit]}
 
 
 @app.post("/api/orchestrate", response_model=Task, status_code=202)

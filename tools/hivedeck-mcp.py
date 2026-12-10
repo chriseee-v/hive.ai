@@ -50,7 +50,6 @@ DEFAULT_API = "http://127.0.0.1:8787/api"
 USER = os.environ.get("HIVEDECK_USER", "admin").strip()
 PASSWORD = os.environ.get("HIVEDECK_PASSWORD", "").strip()
 STATIC_TOKEN = os.environ.get("HIVEDECK_TOKEN", "").strip()
-USER_TOKEN = os.environ.get("HIVEDECK_USER_TOKEN", "").strip() or os.environ.get("HIVEDECK_TENANT_TOKEN", "").strip()
 DEFAULT_MACHINE = os.environ.get("HIVEDECK_MACHINE", "").strip()
 TIMEOUT = float(os.environ.get("HIVEDECK_TIMEOUT", "120"))
 
@@ -106,9 +105,6 @@ def _jwt_exp(token):
 
 def _load_token():
     global _TOKEN, _TOKEN_EXP
-    if USER_TOKEN:
-        _TOKEN, _TOKEN_EXP = USER_TOKEN, _jwt_exp(USER_TOKEN) or (time.time() + 86400 * 365)
-        return _TOKEN
     if STATIC_TOKEN:
         _TOKEN, _TOKEN_EXP = STATIC_TOKEN, _jwt_exp(STATIC_TOKEN) or (time.time() + 3600)
         return _TOKEN
@@ -210,7 +206,7 @@ def api(method, path, body=None, timeout=None, _retry=True):
         status, data = _request(method, path, body, timeout=timeout)
     except ApiError:
         raise
-    if status == 401 and _retry and (PASSWORD or STATIC_TOKEN) and not USER_TOKEN:
+    if status == 401 and _retry and (PASSWORD or STATIC_TOKEN):
         _login()
         return api(method, path, body, timeout, _retry=False)
     if status >= 400:
@@ -545,7 +541,7 @@ def t_music_devices(args):
 
 def t_lights(args):
     on = bool(args.get("on", True))
-    api("POST", "/lights", {"op": "on" if on else "off"}, timeout=60)
+    api("POST", "/lights", {"op": "on" if on else "off"}, timeout=25)
     return "Lights on" if on else "Lights off"
 
 
@@ -663,40 +659,124 @@ def t_install_mcp(args):
     return "Installed hivedeck-mcp on %s.\n\n%s" % (dev.get("name"), fmt_shell(res))
 
 
+
+# --------------------------------------------------------------------------
+# Second Brain as on-demand MCP tools (no prompt dumping)
+# --------------------------------------------------------------------------
+def t_brain_recall(args):
+    query = str(args.get("query") or "").strip()
+    if not query:
+        return "query is required"
+    data = api("POST", "/mcp/brain/recall", {"query": query, "limit": args.get("limit", 3)}, timeout=60)
+    return str(data.get("context") or "No matching prior work.")[:8000]
+
+
+def t_brain_search(args):
+    query = str(args.get("query") or "").strip()
+    if not query:
+        return "query is required"
+    data = api("POST", "/mcp/brain/search", {"query": query, "limit": args.get("limit", 5)}, timeout=60)
+    rows = data.get("results") or []
+    if not rows:
+        return "No matching task outcomes."
+    return "\n".join("[%s] %s\n  %s" % (
+        r.get("score", "?"), str(r.get("prompt", ""))[:200],
+        str(r.get("result_preview", ""))[:400]) for r in rows[:10])
+
+
+def t_brain_facts(args):
+    data = api("POST", "/mcp/brain/facts", {"q": args.get("q", ""), "limit": args.get("limit", 10)}, timeout=30)
+    rows = data.get("facts") or []
+    if not rows:
+        return "No matching facts."
+    return "\n".join("- [%s] %s" % (r.get("kind", "fact"), str(r.get("text", ""))[:400]) for r in rows[:50])
+
+
+def t_brain_notes(args):
+    data = api("POST", "/mcp/brain/notes", {
+        "area": args.get("area", "sources"), "q": args.get("q", ""),
+        "limit": args.get("limit", 10)}, timeout=30)
+    rows = data.get("notes") or []
+    if not rows:
+        return "No matching notes."
+    return "\n".join("- [%s] %s: %s" % (
+        r.get("area", "?"), r.get("title", "?"), r.get("snippet", "")) for r in rows[:50])
+
+
+def t_brain_read_note(args):
+    note_id = str(args.get("note_id") or "").strip()
+    if not note_id:
+        return "note_id is required"
+    data = api("POST", "/mcp/brain/read", {
+        "area": args.get("area", "sources"), "note_id": note_id}, timeout=30)
+    return "# %s\n\n%s" % (data.get("title", note_id), str(data.get("content", ""))[:12000])
+
+
+def t_brain_remember(args):
+    text = str(args.get("text") or "").strip()
+    if not text:
+        return "text is required"
+    tags = args.get("tags") or []
+    data = api("POST", "/mcp/brain/remember", {
+        "text": text, "kind": args.get("kind", "fact"),
+        "tags": tags if isinstance(tags, list) else []}, timeout=30)
+    return "Remembered: %s (id %s)" % (text[:200], data.get("id", "?"))
+
+
+def t_brain_agents(args):
+    data = api("POST", "/mcp/brain/agents", {
+        "q": args.get("q", ""), "limit": args.get("limit", 10)}, timeout=30)
+    rows = data.get("agents") or []
+    if not rows:
+        return "No matching agents."
+    return "\n".join("- %s [id=%s] %s%s" % (
+        r.get("name", "?"), r.get("id", "?"), str(r.get("description", ""))[:220],
+        "" if r.get("enabled") else " (disabled)") for r in rows[:25])
+
+
+
+def t_brain_schema(args):
+    data = api("GET", "/mcp/brain/schema", timeout=20)
+    return json.dumps(data, ensure_ascii=False, indent=2)[:6000]
+
+
+def t_brain_query(args):
+    query = str(args.get("query") or "").strip()
+    if not query:
+        return "query is required"
+    body = {"query": query, "limit": args.get("limit", 8)}
+    if isinstance(args.get("kinds"), list):
+        body["kinds"] = args["kinds"]
+    data = api("POST", "/mcp/brain/query", body, timeout=60)
+    items = data.get("items") or []
+    if not items:
+        return "No brain matches for: %s" % query
+    lines = ["%s (%s)" % (str(i.get("summary", ""))[:280], i.get("type", "?")) +
+             "  [id=%s]" % i.get("id", "?") for i in items[:20]]
+    lines.append("Fetch detail with hivedeck_brain_fetch(type,id) only when needed.")
+    return "\n".join(lines)
+
+
+def t_brain_fetch(args):
+    record_type = str(args.get("type") or "").strip()
+    record_id = str(args.get("id") or "").strip()
+    if not record_type or not record_id:
+        return "type and id are required"
+    data = api("POST", "/mcp/brain/fetch", {
+        "type": record_type, "id": record_id,
+        "area": args.get("area", "sources")}, timeout=30)
+    text = data.get("text") or data.get("result") or data.get("content") or ""
+    if isinstance(text, (dict, list)):
+        text = json.dumps(text, ensure_ascii=False)
+    return "# %s (%s)\n\n%s" % (data.get("title") or data.get("prompt") or record_id,
+                                  record_type, str(text)[:12000])
+
+
 # --------------------------------------------------------------------------
 # tool schemas
 # --------------------------------------------------------------------------
 MACHINE_DESC = ("Target machine: a device id (e.g. 2), a device name, 'hive-2', "
                 "'local' for the machine running this server, or omit for the primary online agent.")
-
-
-def t_brain_view(args):
-    base, _ = ensure_local()
-    _get_token(base)
-    q = str(args.get("q") or "").strip()
-    path = "/brain?q=" + urllib.parse.quote(q) if q else "/brain"
-    return json.dumps(_get(base, path), indent=2)
-
-
-def t_brain_remember(args):
-    base, _ = ensure_local()
-    _get_token(base)
-    text = str(args.get("text") or "").strip()
-    if not text:
-        raise ApiError(400, "text is required")
-    body = {"text": text, "kind": args.get("kind") or "fact", "source": "mcp", "tags": args.get("tags") or []}
-    return json.dumps(_post(base, "/brain/remember", body), indent=2)
-
-
-def t_brain_ingest(args):
-    base, _ = ensure_local()
-    _get_token(base)
-    title = str(args.get("title") or "").strip()
-    content = str(args.get("content") or "").strip()
-    if not title or not content:
-        raise ApiError(400, "title and content are required")
-    body = {"title": title, "content": content, "remember": bool(args.get("remember", True))}
-    return json.dumps(_post(base, "/brain/ingest", body), indent=2)
 
 
 def _obj(props=None, required=None):
@@ -867,27 +947,108 @@ TOOLS = [
         "_fn": t_install_mcp,
     },
     {
-        "name": "hivedeck_brain_view",
-        "description": "View Hivedeck Second Brain (memory facts, sources, wiki). Use q to search.",
-        "inputSchema": _obj({"q": {"type": "string", "description": "Optional search query."}}),
-        "_fn": t_brain_view,
+        "name": "hivedeck_brain_recall",
+        "description": ("Recall relevant past task outcomes from the Second Brain. "
+                        "Call only when prior work could help; nothing is injected automatically."),
+        "inputSchema": _obj({
+            "query": {"type": "string", "description": "What to recall."},
+            "limit": {"type": "integer", "description": "Max results (1-10, default 3)."},
+        }, ["query"]),
+        "_fn": t_brain_recall,
+    },
+    {
+        "name": "hivedeck_brain_search",
+        "description": "Semantic/lexical search over stored task outcomes with scores and result previews.",
+        "inputSchema": _obj({
+            "query": {"type": "string", "description": "Search query."},
+            "limit": {"type": "integer", "description": "Max results (1-10, default 5)."},
+        }, ["query"]),
+        "_fn": t_brain_search,
+    },
+    {
+        "name": "hivedeck_brain_facts",
+        "description": "List or filter stored Second Brain facts/memory entries.",
+        "inputSchema": _obj({
+            "q": {"type": "string", "description": "Optional text filter."},
+            "limit": {"type": "integer", "description": "Max results (1-50, default 10)."},
+        }),
+        "_fn": t_brain_facts,
+    },
+    {
+        "name": "hivedeck_brain_notes",
+        "description": "List or filter Second Brain notes (sources or wiki).",
+        "inputSchema": _obj({
+            "area": {"type": "string", "description": "sources or wiki (default sources)."},
+            "q": {"type": "string", "description": "Optional text filter."},
+            "limit": {"type": "integer", "description": "Max results (1-50, default 10)."},
+        }),
+        "_fn": t_brain_notes,
+    },
+    {
+        "name": "hivedeck_brain_read_note",
+        "description": "Read one Second Brain note by id (get ids from hivedeck_brain_notes).",
+        "inputSchema": _obj({
+            "area": {"type": "string", "description": "sources or wiki."},
+            "note_id": {"type": "string", "description": "Note id."},
+        }, ["note_id"]),
+        "_fn": t_brain_read_note,
     },
     {
         "name": "hivedeck_brain_remember",
-        "description": "Save a fact into Hivedeck Second Brain memory.",
-        "inputSchema": _obj({"text": {"type": "string", "description": "Fact to remember."}, "kind": {"type": "string"}, "tags": {"type": "array", "items": {"type": "string"}}}, ["text"]),
+        "description": "Save a durable fact to the Second Brain.",
+        "inputSchema": _obj({
+            "text": {"type": "string", "description": "Fact to store."},
+            "kind": {"type": "string", "description": "fact, source, task, etc. (default fact)."},
+            "tags": {"type": "array", "items": {"type": "string"}, "description": "Optional tags."},
+        }, ["text"]),
         "_fn": t_brain_remember,
     },
     {
-        "name": "hivedeck_brain_ingest",
-        "description": "Ingest text into Hivedeck Second Brain as source + wiki note (+ memory summary).",
-        "inputSchema": _obj({"title": {"type": "string"}, "content": {"type": "string"}, "remember": {"type": "boolean"}}, ["title", "content"]),
-        "_fn": t_brain_ingest,
+        "name": "hivedeck_agents",
+        "description": "Find registered swarm agents by name/description. Use instead of a giant agent roster injected into every prompt.",
+        "inputSchema": _obj({
+            "q": {"type": "string", "description": "Optional search term."},
+            "limit": {"type": "integer", "description": "Max results (1-25, default 10)."},
+        }),
+        "_fn": t_brain_agents,
+    },
+    {
+        "name": "hivedeck_brain_schema",
+        "description": "Read the compact record schema and usage rules for the Second Brain. Call first if unsure.",
+        "inputSchema": _obj(),
+        "_fn": t_brain_schema,
+    },
+    {
+        "name": "hivedeck_brain_query",
+        "description": ("Single entry point: one compact search across facts, past task outcomes and notes. "
+                        "Returns short summaries with id+type; use hivedeck_brain_fetch only for needed detail."),
+        "inputSchema": _obj({
+            "query": {"type": "string", "description": "Short natural-language query."},
+            "kinds": {"type": "array", "items": {"type": "string"}, "description": "fact, outcome, note (default all)."},
+            "limit": {"type": "integer", "description": "Max results (1-20, default 8)."},
+        }, ["query"]),
+        "_fn": t_brain_query,
+    },
+    {
+        "name": "hivedeck_brain_fetch",
+        "description": "Fetch full detail for one brain record by type and id from hivedeck_brain_query.",
+        "inputSchema": _obj({
+            "type": {"type": "string", "description": "fact, outcome or note."},
+            "id": {"type": "string", "description": "Record id returned by query."},
+            "area": {"type": "string", "description": "sources or wiki (notes only)."},
+        }, ["type", "id"]),
+        "_fn": t_brain_fetch,
     },
 ]
-
 TOOL_MAP = {t["name"]: t for t in TOOLS}
-PUBLIC_TOOLS = [{k: v for k, v in t.items() if not k.startswith("_")} for t in TOOLS]
+# Legacy brain tools stay callable but are not advertised: agents use the
+# unified hivedeck_brain_query / hivedeck_brain_fetch tools instead.
+HIDDEN_TOOLS = {
+    "hivedeck_brain_recall", "hivedeck_brain_search", "hivedeck_brain_facts",
+    "hivedeck_brain_notes", "hivedeck_brain_read_note",
+}
+PUBLIC_TOOLS = [{k: v for k, v in t.items() if not k.startswith("_")}
+                for t in TOOLS if t["name"] not in HIDDEN_TOOLS]
 
 
 # --------------------------------------------------------------------------
