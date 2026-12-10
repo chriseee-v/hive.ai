@@ -244,7 +244,7 @@ function DeckPane({ paneTab }: { paneTab: Tab }) {
   const [box, setBox] = useState<string | null>(null);
   const [stoppingAll, setStoppingAll] = useState(false);
   const [swarmPaused, setSwarmPaused] = useState(false);
-  const [swarmView, setSwarmView] = useState<"playground" | "live" | "roundtable">("playground");
+  const [swarmView, setSwarmView] = useState<"playground" | "roundtable">("playground");
   const [backendAgents, setBackendAgents] = useState<BackendAgent[]>([]);
   const [t3State, setT3State] = useState<T3State | null>(null);
   const [t3Telemetry, setT3Telemetry] = useState<T3Telemetry | null>(null);
@@ -453,7 +453,7 @@ function DeckPane({ paneTab }: { paneTab: Tab }) {
       {tab === "Swarm" && (
         <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
           <div className="flex shrink-0 items-center gap-1 border-b border-border px-2 py-1.5" role="tablist" aria-label="Swarm views">
-            {([["playground", "Playground"], ["live", "Live"], ["roundtable", "Roundtable"]] as const).map(([value, label]) => (
+            {([["playground", "Playground"], ["roundtable", "Roundtable"]] as const).map(([value, label]) => (
               <button
                 key={value}
                 type="button"
@@ -467,18 +467,6 @@ function DeckPane({ paneTab }: { paneTab: Tab }) {
             ))}
           </div>
           {swarmView === "playground" && <PlaygroundView onBuild={() => setBuildOpen(true)} />}
-          {swarmView === "live" && (
-            <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-auto p-4">
-              <LiveSwarmOverview agents={backendAgents} dockerStatus={dockerStatus} t3State={t3State} t3Telemetry={t3Telemetry} />
-              <T3ProviderCards state={t3State} telemetry={t3Telemetry} />
-              <section className="grid grid-cols-1 gap-4 @xl:grid-cols-2 @4xl:grid-cols-3">
-                {backendAgents.map((a) => (
-                  <BackendAgentCard key={a.id} agent={a} onStart={() => void startAgent(a.id)} onStop={() => void stopAgent(a.id)} onDelete={() => void deleteAgent(a.id)} />
-                ))}
-                {backendAgents.length === 0 && <p className="text-sm text-muted-foreground">No agents registered yet. Build one from the Playground.</p>}
-              </section>
-            </div>
-          )}
           {swarmView === "roundtable" && <SwarmTerminal />}
         </div>
       )}

@@ -2530,6 +2530,46 @@ async def system_status():
     }
 
 
+_OPENCODE_MODELS_CACHE: tuple[float, list[str]] = (0.0, [])
+
+
+def _discover_opencode_models() -> list[str]:
+    """All models the host's opencode binary advertises (cached 10 min).
+
+    Falls back to env + in-repo defaults when the binary is unavailable
+    (e.g. local dev without opencode installed).
+    """
+    global _OPENCODE_MODELS_CACHE
+    now = time.monotonic()
+    cached_at, cached = _OPENCODE_MODELS_CACHE
+    if cached and now - cached_at < 600:
+        return list(cached)
+    models: list[str] = []
+    binary = os.getenv("COMMAND_CENTRE_OPENCODE_BIN", "").strip()
+    if not binary:
+        import shutil
+
+        binary = shutil.which("opencode") or "/home/ubuntu/.opencode/bin/opencode"
+    try:
+        import subprocess
+
+        result = subprocess.run([binary, "models"], capture_output=True, text=True, timeout=20)
+        if result.returncode == 0:
+            for line in (result.stdout or "").splitlines():
+                slug = line.strip()
+                if slug.startswith("opencode/") and " " not in slug:
+                    models.append(slug)
+    except Exception as exc:
+        logger.info("opencode model discovery failed: %s", exc)
+    if not models:
+        models = [m.strip() for m in os.getenv("COMMAND_CENTRE_OPENCODE_MODELS", "").split(",") if m.strip()]
+        for candidate in ("opencode/iceman-free", "opencode/hy4-flash-free"):
+            if candidate not in models:
+                models.append(candidate)
+    _OPENCODE_MODELS_CACHE = (now, list(models))
+    return models
+
+
 @app.get("/api/agents/config")
 async def agents_config(request: Request):
     """Built-agent settings for the Agent Playground (tenant-scoped)."""
@@ -2551,10 +2591,9 @@ async def agents_config(request: Request):
     # Provider catalog for the playground composer. OpenCode is a first-class
     # provider: its models come from env + the known free defaults in-repo.
     oc_default = os.getenv("COMMAND_CENTRE_OPENCODE_MODEL", "opencode/iceman-free").strip()
-    oc_models = [m.strip() for m in os.getenv("COMMAND_CENTRE_OPENCODE_MODELS", "").split(",") if m.strip()]
-    for candidate in (oc_default, "opencode/iceman-free", "opencode/hy4-flash-free"):
-        if candidate and candidate not in oc_models:
-            oc_models.insert(0, candidate) if candidate == oc_default else oc_models.append(candidate)
+    oc_models = await asyncio.to_thread(_discover_opencode_models)
+    if oc_default and oc_default not in oc_models:
+        oc_models.insert(0, oc_default)
     # Built agents may also carry provider models worth offering.
     for spec in _AGENT_SPECS.values():
         m = str(spec.get("model") or "").strip()
