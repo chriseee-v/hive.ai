@@ -1,4 +1,5 @@
 ﻿import { useEffect, useMemo, useRef, useState } from "react";
+import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Bot, Trash2, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { ThinkingState, type TraceNode } from "@/components/ui/ai-thinking-and-tool-calls";
@@ -13,6 +14,8 @@ import { deletePlaygroundChat, loadPlaygroundChat, savePlaygroundChat } from "@/
 
 const API = commandCentreApi();
 const LAST_AGENT_KEY = "hivedeck.playground.agent";
+// Session-local transcript cache (7761 build): repaint instantly on revisit.
+const messageCache = new Map<string, Msg[]>();
 
 type Agent = { id: string; name: string; kind: string; description?: string; state?: string; enabled?: boolean };
 type AgentConfig = { id: string; name: string; description: string; instructions: string; model: string; provider: string; kind?: string; models?: string[]; tools: string[]; enabled: boolean };
@@ -87,12 +90,35 @@ function mapEvents(events: any[], prompt: string, agentName: string): TimedTrace
 }
 
 export function PlaygroundView({ onBuild }: { onBuild?: () => void }) {
-  const [agents, setAgents] = useState<Agent[]>([]);
-  const [configs, setConfigs] = useState<Record<string, AgentConfig>>({});
-  const [providers, setProviders] = useState<Record<string, ProviderInfo>>({});
+  const queryClient = useQueryClient();
+  const agentsQuery = useQuery<Agent[]>({
+    queryKey: ["playground-agents"],
+    queryFn: async () => { const data = await j("GET", "/api/agents"); return Array.isArray(data) ? data : []; },
+    staleTime: 30_000,
+    placeholderData: keepPreviousData,
+  });
+  const configsQuery = useQuery<{ cfg: Record<string, AgentConfig>; providers: Record<string, ProviderInfo> }>({
+    queryKey: ["playground-agent-configs"],
+    queryFn: async () => {
+      const data = await j("GET", "/api/agents/config");
+      const cfg: Record<string, AgentConfig> = {};
+      for (const row of (data?.agents || [])) cfg[row.id] = row;
+      return { cfg, providers: (data?.providers && typeof data.providers === "object") ? data.providers : {} };
+    },
+    staleTime: 30_000,
+    placeholderData: keepPreviousData,
+  });
+  const conversationsQuery = useQuery<Conversation[]>({
+    queryKey: ["playground-conversations"],
+    queryFn: async () => { const data = await j("GET", "/api/playground/conversations"); return Array.isArray(data?.conversations) ? data.conversations : []; },
+    placeholderData: keepPreviousData,
+  });
+  const agents = useMemo(() => agentsQuery.data ?? [], [agentsQuery.data]);
+  const configs = useMemo(() => configsQuery.data?.cfg ?? {}, [configsQuery.data]);
+  const providers = useMemo(() => configsQuery.data?.providers ?? {}, [configsQuery.data]);
+  const conversations = useMemo(() => conversationsQuery.data ?? [], [conversationsQuery.data]);
   const [modelOverrides, setModelOverrides] = useState<Record<string, string>>({});
   const [selected, setSelected] = useState("");
-  const [conversations, setConversations] = useState<Conversation[]>([]);
   const [prompt, setPrompt] = useState("");
   const [messages, setMessages] = useState<Msg[]>([]);
   const [busy, setBusy] = useState(false);
@@ -117,6 +143,7 @@ export function PlaygroundView({ onBuild }: { onBuild?: () => void }) {
   const commitMessages = (next: Msg[], agentId: string = selected) => {
     messagesRef.current = next;
     messagesAgentRef.current = agentId;
+    if (agentId) messageCache.set(agentId, next);
     setMessages(next);
     return next;
   };
@@ -125,34 +152,24 @@ export function PlaygroundView({ onBuild }: { onBuild?: () => void }) {
     try { localStorage.setItem(LAST_AGENT_KEY, id); } catch {}
   };
 
-  const loadConversations = async () => {
-    try {
-      const d = await j("GET", "/api/playground/conversations");
-      setConversations(Array.isArray(d?.conversations) ? d.conversations : []);
-    } catch { /* best effort */ }
-  };
+  const loadConversations = () => queryClient.invalidateQueries({ queryKey: ["playground-conversations"] });
+  const load = () => Promise.all([
+    queryClient.invalidateQueries({ queryKey: ["playground-agents"] }),
+    queryClient.invalidateQueries({ queryKey: ["playground-agent-configs"] }),
+  ]);
 
-  const load = async () => {
-    setError("");
-    try {
-      const [a, c] = await Promise.all([j("GET", "/api/agents"), j("GET", "/api/agents/config")]);
-      const list: Agent[] = Array.isArray(a) ? a : [];
-      setAgents(list);
-      const cfg: Record<string, AgentConfig> = {};
-      for (const row of (c?.agents || [])) cfg[row.id] = row;
-      setConfigs(cfg);
-      if (c?.providers && typeof c.providers === "object") setProviders(c.providers);
-      // OpenCode-only for now: filter to the system OpenCode agent plus any
-      // built agents on the opencode provider.
-      const visible = list.filter((x) => x.id === "opencode" || x.kind === "opencode" || cfg[x.id]?.provider === "opencode" || cfg[x.id]?.kind === "opencode");
-      const pool = visible.length ? visible : list;
-      setSelected((prev) => {
-        if (prev && pool.some((x) => x.id === prev) && (prev === "opencode" || prev.startsWith("built-"))) return prev;
-        return pool.find((x) => x.id === "opencode")?.id || pool[0]?.id || "";
-      });
-    } catch (e: any) { setError(e?.message || "Failed to load agents"); }
-  };
-  useEffect(() => { void load(); void loadConversations(); }, []);
+  useEffect(() => {
+    const failure = agentsQuery.error ?? configsQuery.error;
+    if (failure) setError(failure instanceof Error ? failure.message : "Failed to load agents");
+  }, [agentsQuery.error, configsQuery.error]);
+
+  // Default selection: OpenCode system agent (OpenCode-only roster for now).
+  useEffect(() => {
+    if (!agents.length || selected) return;
+    const pool = agents.filter((x) => x.id === "opencode" || x.kind === "opencode" || configs[x.id]?.provider === "opencode" || configs[x.id]?.kind === "opencode");
+    const list = pool.length ? pool : agents;
+    setSelected(list.find((x) => x.id === "opencode")?.id || list[0]?.id || "");
+  }, [agents, configs, selected]);
 
   // OpenCode-only roster for the playground (system + built opencode agents).
   const visibleAgents = useMemo(() => {
@@ -182,6 +199,8 @@ export function PlaygroundView({ onBuild }: { onBuild?: () => void }) {
       const last = [...rows].reverse().find((m) => m.role === "assistant" && Array.isArray(m.trace));
       updateTrace(last?.trace || []);
     };
+    const cached = messageCache.get(selected);
+    if (cached?.length) apply(cached);
     const title = agents.find((a) => a.id === selected)?.name || selected;
     void loadPlaygroundChat(selected, title)
       .then((rows) => { if (rows && rows.length) { apply(rows); return true; } return false; })
@@ -239,7 +258,7 @@ export function PlaygroundView({ onBuild }: { onBuild?: () => void }) {
 
   const setModel = async (model: string) => {
     setModelOverrides((m) => ({ ...m, [selected]: model }));
-    setConfigs((m) => ({ ...m, [selected]: { ...(m[selected] as AgentConfig), model } }));
+    queryClient.setQueryData<{ cfg: Record<string, AgentConfig>; providers: Record<string, ProviderInfo> }>(["playground-agent-configs"], (d) => d ? { ...d, cfg: { ...d.cfg, [selected]: { ...(d.cfg[selected] as AgentConfig), model } } } : d);
     if (!isBuilt) return;
     try { await j("PATCH", `/api/agents/${selected}/settings`, { model }); await load(); }
     catch (e: any) { setError(e?.message || "Could not change model"); }
@@ -303,7 +322,7 @@ export function PlaygroundView({ onBuild }: { onBuild?: () => void }) {
     // Optimistically hide the row (including when it's the selected agent —
     // convRows otherwise re-adds `selected` unconditionally).
     setDeletedIds((prev) => new Set(prev).add(agentId));
-    setConversations((prev) => prev.filter((c) => c.agent_id !== agentId));
+    queryClient.setQueryData<Conversation[]>(["playground-conversations"], (prev) => (prev ?? []).filter((c) => c.agent_id !== agentId));
     if (agentId === selected) { commitMessages([]); updateTrace([]); }
     let failed = "";
     try { await deletePlaygroundChat(agentId); } catch (e: any) { failed = e?.message || "cloud copy"; }

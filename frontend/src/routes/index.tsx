@@ -23,6 +23,8 @@ import { SwarmTerminal } from "@/components/deck/swarm-terminal";
 import { LogsView } from "@/components/deck/logs-view";
 import { GitHubStarsView } from "@/components/deck/github-stars-view";
 import { useHive, TABS, type Tab } from "@/components/deck/hive-provider";
+import { useApiQuery } from "@/lib/api-query";
+import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import {
   Dialog,
@@ -244,9 +246,13 @@ function DeckPane({ paneTab }: { paneTab: Tab }) {
   const [stoppingAll, setStoppingAll] = useState(false);
   const [swarmPaused, setSwarmPaused] = useState(false);
   const [swarmView, setSwarmView] = useState<"playground" | "roundtable">("playground");
-  const [backendAgents, setBackendAgents] = useState<BackendAgent[]>([]);
-  const [t3State, setT3State] = useState<T3State | null>(null);
-  const [t3Telemetry, setT3Telemetry] = useState<T3Telemetry | null>(null);
+  const queryClient = useQueryClient();
+  const agentsQuery = useApiQuery<BackendAgent[]>(["agents"], "/api/agents", { refetchInterval: 5000, staleTime: 4000 });
+  const backendAgents = agentsQuery.data ?? [];
+  const t3StatusQuery = useApiQuery<T3State>(["t3-status"], "/api/t3/status", { refetchInterval: 5000, staleTime: 4000 });
+  const t3TelemetryQuery = useApiQuery<T3Telemetry>(["t3-telemetry"], "/api/t3/telemetry", { refetchInterval: 5000, staleTime: 4000 });
+  const t3State = t3StatusQuery.data ?? null;
+  const t3Telemetry = t3TelemetryQuery.data ?? (t3State?.telemetry_available ? { available: true, runs: [], subagents: [], provider_sessions: [] } as T3Telemetry : null);
   const toggleSwarmPause = async () => {
     setStoppingAll(true);
     try {
@@ -291,13 +297,11 @@ function DeckPane({ paneTab }: { paneTab: Tab }) {
   };
 
   const reloadAgents = async () => {
-    try {
-      const r = await fetch(`${API}/api/agents`, { credentials: "include" });
-      const data = await r.json().catch(() => []);
-      setBackendAgents(Array.isArray(data) ? data : []);
-    } catch {
-      /* polling will retry */
-    }
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: ["agents"] }),
+      queryClient.invalidateQueries({ queryKey: ["playground-agents"] }),
+      queryClient.invalidateQueries({ queryKey: ["playground-agent-configs"] }),
+    ]);
   };
 
   const startAgent = async (id: string) => {
@@ -327,59 +331,10 @@ function DeckPane({ paneTab }: { paneTab: Tab }) {
   };
 
   useEffect(() => {
-    let alive = true;
-    const load = () =>
-      fetch(`${API}/api/agents`, { credentials: "include" })
-        .then((r) => (r.ok ? r.json() : Promise.reject(new Error(String(r.status)))))
-        .then((data) => {
-          if (alive && Array.isArray(data)) setBackendAgents(data);
-        })
-        .catch(() => {
-          /* keep last known agents on transient/auth errors */
-        });
-    void load();
-    const timer = setInterval(load, 2000);
-    window.addEventListener("hivedeck:agents-changed", load);
-    return () => {
-      alive = false;
-      clearInterval(timer);
-      window.removeEventListener("hivedeck:agents-changed", load);
-    };
-  }, []);
-
-  useEffect(() => {
-    let alive = true;
-    const loadT3 = async () => {
-      try {
-        const telemetryInit: RequestInit = { credentials: "include" };
-        const [statusResponse, telemetryResponse] = await Promise.all([
-          fetch(`${API}/api/t3/status`),
-          fetch(`${API}/api/t3/telemetry`, telemetryInit),
-        ]);
-        const status = await statusResponse.json();
-        const telemetry = telemetryResponse.ok
-          ? await telemetryResponse.json()
-          : status.telemetry_available
-            ? { available: true, runs: [], subagents: [], provider_sessions: [] }
-            : null;
-        if (alive) {
-          setT3State(status);
-          setT3Telemetry(telemetry);
-        }
-      } catch {
-        if (alive) {
-          setT3State(null);
-          setT3Telemetry(null);
-        }
-      }
-    };
-    void loadT3();
-    const timer = setInterval(() => void loadT3(), 5000);
-    return () => {
-      alive = false;
-      clearInterval(timer);
-    };
-  }, []);
+    const onChanged = () => { void reloadAgents(); };
+    window.addEventListener("hivedeck:agents-changed", onChanged);
+    return () => window.removeEventListener("hivedeck:agents-changed", onChanged);
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     for (const a of s.alerts) {

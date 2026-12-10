@@ -3,6 +3,7 @@ import { Brain, Network, RefreshCw, Search } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { commandCentreApi } from "@/lib/command-centre-api";
 import { GeoGlobe } from "@/components/ui/geo-globe";
+import { useApiQuery } from "@/lib/api-query";
 
 const API = commandCentreApi();
 
@@ -23,22 +24,21 @@ async function j(method: string, path: string, body?: any) {
 
 export function BrainView() {
   const [q, setQ] = useState("");
-  const [loading, setLoading] = useState(false);
+  const [appliedQ, setAppliedQ] = useState("");
   const [error, setError] = useState("");
-  const [brain, setBrain] = useState<any>({ facts: [], sources: [], wiki: [], stats: {} });
+  const brainQuery = useApiQuery<any>(["brain", appliedQ], `/api/brain?q=${encodeURIComponent(appliedQ)}`, { staleTime: 30_000 });
+  const brain = brainQuery.data ?? { facts: [], sources: [], wiki: [], stats: {}, graph: { entities: [], relations: [] } };
+  const loading = brainQuery.isLoading;
   const [mounted, setMounted] = useState(false);
   const [categoryOpen, setCategoryOpen] = useState<string | null>(null);
   const [openedNote, setOpenedNote] = useState<Note | null>(null);
   const [hovered, setHovered] = useState<{ label: string; text: string } | null>(null);
 
   const load = async (query = q) => {
-    setLoading(true); setError("");
-    try { setBrain(await j("GET", `/api/brain?q=${encodeURIComponent(query)}`)); }
-    catch (e: any) { setError(e?.message || "Failed to load brain"); }
-    finally { setLoading(false); }
+    setError("");
+    if (query === appliedQ) { await brainQuery.refetch(); return; }
+    setAppliedQ(query);
   };
-
-  useEffect(() => { void load(""); }, []);
   useEffect(() => { setMounted(true); }, []);
 
   const openNote = async (n: Note) => {

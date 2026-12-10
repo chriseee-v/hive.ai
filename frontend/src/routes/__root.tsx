@@ -82,7 +82,17 @@ function AuthenticatedFetch() {
 }
 
 function RootComponent() {
-  const queryClient = new QueryClient();
+  const queryClient = new QueryClient({
+    defaultOptions: {
+      queries: {
+        // Paint cached data instantly on tab switches/refresh paints while
+        // revalidating in the background; views opt into faster polling.
+        staleTime: 20_000,
+        refetchOnWindowFocus: false,
+        retry: 1,
+      },
+    },
+  });
   return <QueryClientProvider client={queryClient}><IdentityBridge /><AuthenticatedFetch /><ThemeProvider><HiveProvider><WorkspaceProvider><AgentAvatarProvider><Outlet /></AgentAvatarProvider></WorkspaceProvider></HiveProvider><ThemeToaster /></ThemeProvider></QueryClientProvider>;
 }
 
