@@ -4,11 +4,10 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { ConsoleShell } from "@/components/deck/console-shell";
 import { T3ChatPanel } from "@/components/chat/t3-chat-panel";
 import { MachinesMap } from "@/components/deck/machines-map";
-import { MoneyView, HoursView, DevicesView } from "@/components/deck/admin-views";
+import { DevicesView } from "@/components/deck/admin-views";
 import { InboxView, ServersView } from "@/components/deck/inbox-servers-views";
-import { AuditView, ChangesView } from "@/components/deck/audit-changes-views";
+import { AuditView } from "@/components/deck/audit-changes-views";
 import { useVisitTrail } from "@/components/deck/visit-trail";
-import { BlueprintsView } from "@/components/deck/blueprints-view";
 import { MusicView } from "@/components/deck/music-view";
 import { Ps5View } from "@/components/deck/ps5-view";
 import { LightsView } from "@/components/deck/lights-view";
@@ -480,16 +479,11 @@ function DeckPane({ paneTab }: { paneTab: Tab }) {
       {tab === "Map" && <MachinesMap />}
       {tab === "Work" && <JobsView />}
       {tab === "Brain" && <BrainView />}
-      {tab === "Hours" && <HoursView />}
-      {tab === "Money" && <MoneyView />}
       {tab === "Devices" && <DevicesView />}
       {tab === "PlayStation" && <Ps5View />}
       {tab === "Inbox" && <InboxView />}
       {tab === "Servers" && <ServersView />}
       {tab === "Audit" && <AuditView />}
-      {tab === "Changes" && <ChangesView />}
-      {tab === "Review" && <ReviewView />}
-      {tab === "Blueprints" && <BlueprintsView />}
       {tab === "Music" && <MusicView />}
       {tab === "Lights" && <LightsView />}
       {tab === "Repos" && (
@@ -2227,144 +2221,6 @@ type ReviewTask = {
   } | null;
   created_at: string;
 };
-
-function ReviewView() {
-  const [tasks, setTasks] = useState<ReviewTask[]>([]);
-  const [agents, setAgents] = useState<{ id: string; name: string }[]>([]);
-  const [busy, setBusy] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const load = useCallback(async () => {
-    try {
-      const [tasksResponse, agentsResponse] = await Promise.all([
-        fetch(`${API}/api/tasks`),
-        fetch(`${API}/api/agents`),
-      ]);
-      const taskData = await tasksResponse.json();
-      const agentData = await agentsResponse.json();
-      if (!tasksResponse.ok) throw new Error(taskData?.detail || "Could not load review tasks");
-      setTasks(
-        (Array.isArray(taskData) ? taskData : []).filter(
-          (task: ReviewTask) => task.status === "awaiting_approval",
-        ),
-      );
-      setAgents(Array.isArray(agentData) ? agentData : []);
-      setError(null);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "Could not load review tasks");
-    }
-  }, []);
-  useEffect(() => {
-    void load();
-    const timer = setInterval(() => void load(), 1500);
-    return () => clearInterval(timer);
-  }, [load]);
-  const decide = async (task: ReviewTask, approved: boolean) => {
-    setBusy(task.id);
-    try {
-      const response = await fetch(`${API}/api/tasks/${task.id}/approval`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ approved }),
-      });
-      const data = await response.json();
-      if (!response.ok) throw new Error(data?.detail || "Approval decision failed");
-      await load();
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "Approval decision failed");
-    } finally {
-      setBusy(null);
-    }
-  };
-  return (
-    <section className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto">
-      {error && (
-        <div className="border border-destructive/50 bg-destructive/10 p-3 text-sm text-destructive">
-          {error}
-        </div>
-      )}
-      <div className="border border-border bg-card p-5">
-        <div className="flex items-center justify-between">
-          <div>
-            <div className="font-mono text-[11px] tracking-widest text-muted-foreground">
-              PENDING REVIEW
-            </div>
-            <div className="mt-1 text-sm text-muted-foreground">
-              Only live backend actions that require explicit approval appear here.
-            </div>
-          </div>
-          <span className="font-mono text-xs text-muted-foreground">{tasks.length} pending</span>
-        </div>
-      </div>
-      {!tasks.length ? (
-        <div className="grid min-h-64 place-items-center border border-dashed border-border p-8 text-center text-sm text-muted-foreground">
-          No actions are waiting for approval.
-        </div>
-      ) : (
-        <div className="space-y-3">
-          {tasks.map((task) => {
-            const proposal = task.tool_proposal;
-            const agent = agents.find((item) => item.id === task.agent_id);
-            return (
-              <article key={task.id} className="border border-primary/50 bg-card p-5">
-                <div className="flex flex-wrap items-start justify-between gap-3">
-                  <div>
-                    <div className="font-mono text-[11px] uppercase tracking-widest text-primary">
-                      {proposal?.tool ?? "Action"}
-                    </div>
-                    <h2 className="mt-2 text-lg font-semibold">{task.prompt}</h2>
-                    <p className="mt-1 text-sm text-muted-foreground">
-                      {agent?.name ?? task.agent_id} ·{" "}
-                      {task.reason ?? "This action changes the local system."}
-                    </p>
-                  </div>
-                  <time className="font-mono text-[11px] text-muted-foreground">
-                    {new Date(task.created_at).toLocaleString()}
-                  </time>
-                </div>
-                {proposal?.explanation && (
-                  <p className="mt-4 text-sm text-muted-foreground">{proposal.explanation}</p>
-                )}
-                {proposal?.arguments && (
-                  <div className="mt-4 space-y-1 border border-border bg-background p-3 font-mono text-xs">
-                    {Object.entries(proposal.arguments).map(([key, value]) => (
-                      <div key={key}>
-                        <span className="text-muted-foreground">{key}:</span>{" "}
-                        {typeof value === "string" ? value : JSON.stringify(value)}
-                      </div>
-                    ))}
-                  </div>
-                )}
-                {task.plan?.length ? (
-                  <ol className="mt-4 list-decimal space-y-1 pl-5 text-sm text-muted-foreground">
-                    {task.plan.map((step) => (
-                      <li key={step}>{step}</li>
-                    ))}
-                  </ol>
-                ) : null}
-                <div className="mt-5 flex flex-wrap gap-2">
-                  <DeckButton
-                    disabled={busy === task.id}
-                    onClick={() => void decide(task, false)}
-                    className={cn(pill, "border border-border bg-background")}
-                  >
-                    Reject
-                  </DeckButton>
-                  <DeckButton
-                    disabled={busy === task.id}
-                    onClick={() => void decide(task, true)}
-                    className={cn(pill, "bg-primary text-primary-foreground")}
-                  >
-                    {busy === task.id ? "Working…" : "Approve action"}
-                  </DeckButton>
-                </div>
-              </article>
-            );
-          })}
-        </div>
-      )}
-    </section>
-  );
-}
 
 function Constellation({
   s,

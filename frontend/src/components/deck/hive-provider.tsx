@@ -26,16 +26,11 @@ export type Tab =
   | "Map"
   | "Work"
   | "Brain"
-  | "Hours"
-  | "Money"
   | "Devices"
   | "PlayStation"
   | "Inbox"
   | "Servers"
   | "Audit"
-  | "Changes"
-  | "Review"
-  | "Blueprints"
   | "Music"
   | "Chat"
   | "Lights"
@@ -53,16 +48,11 @@ export const TABS: Tab[] = [
   "Map",
   "Work",
   "Brain",
-  "Hours",
-  "Money",
   "Devices",
   "PlayStation",
   "Inbox",
   "Servers",
   "Audit",
-  "Changes",
-  "Review",
-  "Blueprints",
   "Music",
   "Chat",
   "Lights",

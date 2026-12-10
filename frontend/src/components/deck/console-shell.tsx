@@ -119,24 +119,6 @@ export function ConsoleShell({
         { label: "Timers", value: "Live below" },
       ],
     },
-    Hours: {
-      kicker: "TIME TRACKING",
-      title: "Hours",
-      stats: [
-        { label: "Storage", value: "Windows host" },
-        { label: "Timer", value: "One at a time" },
-        { label: "History", value: "14 days" },
-      ],
-    },
-    Money: {
-      kicker: "BILLS & SPENDING",
-      title: "Money",
-      stats: [
-        { label: "Bills", value: "Live below" },
-        { label: "Source", value: "Manual + bank CSV" },
-        { label: "Card data", value: "Last 4 only" },
-      ],
-    },
     Devices: {
       kicker: "ALARMS & PHONES",
       title: "Devices",
@@ -180,33 +162,6 @@ export function ConsoleShell({
         { label: "Sign-in", value: "One pass per device" },
         { label: "Trail", value: "90 days" },
         { label: "Access", value: "Approve or deny" },
-      ],
-    },
-    Changes: {
-      kicker: "LIVE SYSTEMS",
-      title: "Changes",
-      stats: [
-        { label: "Window", value: "Last 5 days" },
-        { label: "Order", value: "Newest first" },
-        { label: "Source", value: "Chat reports only" },
-      ],
-    },
-    Review: {
-      kicker: "ACTION REVIEW",
-      title: "Review",
-      stats: [
-        { label: "Source", value: "Live backend tasks" },
-        { label: "Scope", value: "Major changes only" },
-        { label: "Approval", value: "Explicit" },
-      ],
-    },
-    Blueprints: {
-      kicker: "WORKFLOW GRAPHS",
-      title: "Blueprints",
-      stats: [
-        { label: "Source", value: "Windows host files" },
-        { label: "Validation", value: "Live" },
-        { label: "Demo data", value: "None" },
       ],
     },
     Music: {
