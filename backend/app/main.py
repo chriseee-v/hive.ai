@@ -141,6 +141,43 @@ running_jobs: dict[str, asyncio.Task[Any]] = {}
 # layer issues these instead and the handshake consumes them.
 _ws_tickets: dict[str, dict[str, Any]] = {}
 _WS_TICKET_TTL = 60
+# One-task delegation tickets: spawned agents run in a shell with no Clerk
+# session, so execute() mints a short-lived ticket bound to the parent task's
+# tenant/user and hands it to the worker env. Without this, delegations from
+# inside an agent thread loop forever on 401s.
+_delegation_tickets: dict[str, dict[str, Any]] = {}
+_DELEGATION_TTL = 3600
+
+
+def _mint_delegation_ticket(task: Task) -> str:
+    token = uuid.uuid4().hex
+    _delegation_tickets[token] = {
+        "tenant_id": task.tenant_id,
+        "email": task.owner_email,
+        "is_owner": task.tenant_id == OWNER_EMAIL,
+        "parent_task_id": task.id,
+        "exp": time.time() + _DELEGATION_TTL,
+    }
+    return token
+
+
+def _delegation_principal(token: str) -> dict[str, Any] | None:
+    record = _delegation_tickets.get(token)
+    if not record:
+        return None
+    if time.time() > float(record.get("exp") or 0):
+        _delegation_tickets.pop(token, None)
+        return None
+    return {
+        "email": str(record.get("email") or ""),
+        "role": "owner" if record.get("is_owner") else "user",
+        "is_owner": bool(record.get("is_owner")),
+        "tenant_id": str(record.get("tenant_id") or ""),
+        "is_local": True,
+        "authenticated": True,
+        "source": "delegation-ticket",
+        "user_id": str(record.get("email") or ""),
+    }
 logger = logging.getLogger(__name__)
 logging.getLogger().addHandler(cloud_db.LogHandler())
 cloud_db.start_shipper()
@@ -203,6 +240,13 @@ def current_user(request: Request) -> dict:
     paired = _paired_identity(request.cookies, request.headers)
     if paired:
         return paired
+    # Delegation ticket (spawned-agent shell calls over loopback only).
+    if is_local:
+        authz = str(request.headers.get("authorization") or "")
+        if authz.lower().startswith("bearer "):
+            delegated = _delegation_principal(authz[7:].strip())
+            if delegated:
+                return delegated
     # Local-dev owner fallback: never in production, never once Clerk is on.
     if is_local and not auth.clerk_enabled() and not _production:
         return {
@@ -472,6 +516,7 @@ async def execute(task_id: str) -> None:
             user_id=task.owner_email,
             model=str(getattr(task, "model", None) or (_AGENT_SPECS.get(task.agent_id, {}) or {}).get("model") or ""),
             parent_task_id=task.id,
+            delegation_token=_mint_delegation_ticket(task),
         ),
     }
     try:
@@ -479,6 +524,10 @@ async def execute(task_id: str) -> None:
         if agent.kind == "opencode":
             execution_prompt += (
                 f"\n\n[system] Your Hivedeck task id is {task.id} (env HIVEDECK_PARENT_TASK_ID). "
+                "To use the Hivedeck backend API from your shell, call "
+                "http://127.0.0.1:8001/api/... with header "
+                "\"Authorization: Bearer $HIVEDECK_DELEGATION_TOKEN\" (already in your env; "
+                "do NOT use the hub port 8787 or look for passwords/tokens on disk). "
                 "If you delegate by POSTing /api/orchestrate, include \"parent_task_id\": "
                 f"\"{task.id}\" in the body so the spawned agent links back to this thread."
             )
@@ -553,6 +602,10 @@ async def execute(task_id: str) -> None:
                 await asyncio.to_thread(second_brain.remember, f"Completed task: {task.prompt[:300]} -> {full[:3500]}", "task_outcome", "task", ["task", agent.id], task.tenant_id)
                 # Index the full outcome so similar future tasks can reuse it.
                 await asyncio.to_thread(brain_vector.record_outcome, task.prompt, task.result or "", agent.name, task.tenant_id)
+                # Learn the procedure (steps that worked), not just the final
+                # text, so the next similar task starts from a proven approach.
+                if agent.kind == "opencode":
+                    await learn_procedure_from_success(task.prompt, task.result or "", tool=agent.id)
         except Exception:
             pass
     except asyncio.CancelledError:

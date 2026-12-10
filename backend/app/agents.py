@@ -329,8 +329,9 @@ class OpenCodeWorker:
     into the Hivedeck task log.
     """
 
-    def __init__(self, agent_id: str = "", agent_name: str = "", instructions: str = "", tenant_id: str = "", user_id: str = "", model: str = "", parent_task_id: str = ""):
+    def __init__(self, agent_id: str = "", agent_name: str = "", instructions: str = "", tenant_id: str = "", user_id: str = "", model: str = "", parent_task_id: str = "", delegation_token: str = ""):
         self.parent_task_id = str(parent_task_id or "").strip()
+        self.delegation_token = str(delegation_token or "").strip()
         self.enabled = os.getenv("COMMAND_CENTRE_OPENCODE_ENABLED", "true").lower() == "true"
         self.binary = os.getenv("COMMAND_CENTRE_T3_BIN", "/home/ubuntu/.local/bin/t3").strip()
         base = os.getenv("COMMAND_CENTRE_OPENCODE_WORKSPACE", "/home/ubuntu/hivedeck-agent-workspace").strip()
@@ -391,6 +392,9 @@ class OpenCodeWorker:
         env = dict(os.environ)
         if self.parent_task_id:
             env["HIVEDECK_PARENT_TASK_ID"] = self.parent_task_id
+        if self.delegation_token:
+            env["HIVEDECK_DELEGATION_TOKEN"] = self.delegation_token
+            env["HIVEDECK_API_BASE"] = "http://127.0.0.1:8001/api"
 
         async def _run(cmd: list[str]):
             return await asyncio.to_thread(
