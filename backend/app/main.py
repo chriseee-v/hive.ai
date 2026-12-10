@@ -1175,12 +1175,15 @@ async def list_agents(request: Request):
     u = current_user(request)
     rows = []
     for agent_id, agent in agents.items():
-        # Built agents are user-facing swarm agents. Default service stubs are
-        # not shown in Swarm unless explicitly built/registered.
+        # Hide the internal deterministic demo worker.
+        if agent_id == "demo":
+            continue
+        # Built agents are tenant-scoped; only the owning tenant (or owner) sees them.
         if agent_id.startswith("built-"):
             spec = _AGENT_SPECS.get(agent_id, {})
-            if u["is_owner"] or spec.get("tenant_id", "") == u["tenant_id"]:
-                rows.append(agent)
+            if not (u["is_owner"] or spec.get("tenant_id", "") == u["tenant_id"]):
+                continue
+        rows.append(agent)
     try:
         ctx = service_catalog.catalog()
         services = [
