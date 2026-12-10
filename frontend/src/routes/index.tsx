@@ -1723,11 +1723,9 @@ function Logs({ s, ask }: { s: State; ask: (id: string) => void }) {
       t: new Date(agent.updated_at).getTime(),
     })),
   ].sort((a, b) => a.t - b.t);
-  const [mode, setMode] = useState<"Gantt" | "Output" | "Events" | "UserDevice">("Gantt");
+  const [mode, setMode] = useState<"Gantt" | "UserDevice">("Gantt");
   const MODE_LABELS: Record<typeof mode, string> = {
     Gantt: "Gantt",
-    Output: "Output",
-    Events: "Events",
     UserDevice: "User / Device",
   };
   const ACTION_CATEGORIES = ["all", "access", "auth", "agents", "tasks", "tools", "invites", "devices", "settings", "data"];
@@ -1782,7 +1780,7 @@ function Logs({ s, ask }: { s: State; ask: (id: string) => void }) {
     <section className="flex min-h-0 flex-1 flex-col border border-border p-4">
       <div className="mb-3 flex flex-wrap items-center gap-2">
         <div className="flex gap-1 rounded-full bg-card p-1">
-          {(["Gantt", "Output", "Events", "UserDevice"] as const).map((m) => (
+          {(["Gantt", "UserDevice"] as const).map((m) => (
             <DeckButton
               key={m}
               onClick={() => setMode(m)}
@@ -1848,8 +1846,6 @@ function Logs({ s, ask }: { s: State; ask: (id: string) => void }) {
         <div className="mt-4 min-h-0 flex-1 overflow-hidden">
           <LogsView />
         </div>
-      ) : mode === "Output" ? (
-        <Terminal logs={lines} live={!s.paused} className="mt-4 min-h-96 flex-1" />
       ) : mode === "UserDevice" ? (
         <div className="mt-4 min-h-96 flex-1 overflow-y-auto">
           <div className="mb-2 font-mono text-[11px] text-muted-foreground">
