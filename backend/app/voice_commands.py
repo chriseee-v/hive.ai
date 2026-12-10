@@ -16,6 +16,7 @@ import re
 from pathlib import Path
 from typing import Any
 
+from . import brain_vector
 from . import voice_brain
 from . import voice_llm
 
@@ -422,10 +423,16 @@ def _llm_route(text: str, context: dict[str, Any] | None) -> dict[str, Any] | No
             snapshot = _deck_snapshot()
         except Exception:
             snapshot = ""
+    reuse = ""
+    try:
+        reuse = brain_vector.reuse_block(text, str((context or {}).get("_tenant_id") or (context or {}).get("tenant_id") or "") or None, 3)
+    except Exception:
+        reuse = ""
     user_block = (
         f"Current tab: {ctx.get('current_tab')}\n"
         f"Music target pref: {ctx.get('music_target')}\n"
         f"Deck: {deck_ctx}\n"
+        + (f"{reuse}\n" if reuse else "")
         + (f"Live snapshot (ground truth):\n{snapshot}\n" if snapshot else "")
         + "Memory:\n" + ("\n".join(mem_lines) if mem_lines else "- none") + "\n\n"
         f"Recent conversation:\n" + ("\n\n".join(recent) if recent else "(none)") + "\n\n"
@@ -725,3 +732,16 @@ def _finalize(result: dict[str, Any], intent: str | None, params: dict[str, Any]
     result["learned"] = learned
     result["brain"] = _brain_summary()
     _record(result, context, ok=ok)
+    # Persist successful approaches into the shared Second Brain outcome store
+    # so the next similar voice/task request reuses them instead of re-deriving.
+    if ok and tool:
+        try:
+            tenant = str((context or {}).get("_tenant_id") or (context or {}).get("tenant_id") or "")
+            brain_vector.record_outcome(
+                f"voice command: {result.get('transcript', '')}",
+                f"Used tool {tool} -> {str(result.get('response') or '')[:1500]}",
+                agent=tool,
+                tenant=tenant or None,
+            )
+        except Exception:
+            pass

@@ -93,7 +93,7 @@ def _get_light() -> "bc.Light":
                 pass
         _light = None
         try:
-            _submit(_connect(), timeout=40.0)
+            _submit(_connect(), timeout=18.0)
         except Exception:
             _light = None
             raise

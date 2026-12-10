@@ -545,7 +545,7 @@ def t_music_devices(args):
 
 def t_lights(args):
     on = bool(args.get("on", True))
-    api("POST", "/lights", {"on": on}, timeout=25)
+    api("POST", "/lights", {"op": "on" if on else "off"}, timeout=60)
     return "Lights on" if on else "Lights off"
 
 

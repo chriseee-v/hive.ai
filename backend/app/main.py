@@ -997,7 +997,9 @@ async def voice_command(request: Request, body: dict[str, Any] = Body(default={}
     except Exception:
         pass
     try:
-        return await asyncio.to_thread(voice_commands.handle, text, body.get("context"))
+        ctx = dict(body.get("context") or {})
+        ctx["_tenant_id"] = u["tenant_id"]
+        return await asyncio.to_thread(voice_commands.handle, text, ctx)
     except Exception as exc:
         raise HTTPException(500, str(exc))
 

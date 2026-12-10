@@ -117,8 +117,10 @@ def _cosine(a: np.ndarray, b: np.ndarray) -> float:
 
 def record_outcome(prompt: str, result: str, agent: str = "", tenant: str | None = None) -> dict[str, Any]:
     rows = _rows(tenant)
-    text = f"{prompt} {result}"
-    vec = _embed([text[:6000]])
+    # Embed the intent (prompt) plus a short result preview: embedding the full
+    # result made similar tasks with different outputs fail to match.
+    text = f"{prompt} {str(result or '')[:800]}"
+    vec = _embed([text[:3000]])
 
     # Consolidation: near-identical episodes update the existing record
     # instead of growing the store with duplicates.
@@ -234,7 +236,8 @@ def reuse_block(query: str, tenant: str | None = None, limit: int = 3) -> str:
     lines = ["Second Brain reusable outcomes (reuse/adapt these instead of starting from scratch):"]
     for h in hits:
         lines.append(f"- [{h.get('score')}] Task: {str(h.get('prompt', ''))[:300]}")
-        lines.append(f"  Result: {str(h.get('result_preview', ''))[:500]}")
+        # Include enough of the outcome to reuse the approach, not just a gist.
+        lines.append(f"  Result: {str(h.get('result') or h.get('result_preview', ''))[:1200]}")
     # Real reuse telemetry: count every injection, so metrics reflect usage.
     try:
         used = {h.get("id") for h in hits}

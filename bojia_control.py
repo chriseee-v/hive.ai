@@ -20,8 +20,14 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import os
 import sys
 from pathlib import Path
+
+# BLE connect timeout (seconds). The old 25-30s defaults made unreachable
+# lights stall voice/hub calls for ~45s; 8s fails fast while still covering
+# normal in-range connects (usually <2s). Override with HIVEDECK_BLE_TIMEOUT.
+BLE_TIMEOUT = float(os.environ.get("HIVEDECK_BLE_TIMEOUT", "8"))
 
 try:
     from bleak import BleakClient, BleakScanner, BLEDevice
@@ -134,7 +140,7 @@ class Light:
     async def connect(self) -> None:
         print(f"Connecting to {self.name} ({self.address}) ...")
         if self.device is not None:
-            self.client = BleakClient(self.device, timeout=25.0)
+            self.client = BleakClient(self.device, timeout=BLE_TIMEOUT)
             await self.client.connect()
             if not self.client.is_connected:
                 raise RuntimeError("connection failed")
@@ -150,7 +156,7 @@ class Light:
             except Exception as exc:
                 print(f"  direct connect unusable ({exc}); scanning instead ...")
                 await self.disconnect()
-                devices = await scan(8.0, 10.0)
+                devices = await scan(5.0, 5.0)
                 found = next((d for d in devices if d["address"].lower() == self.address.lower()), None)
                 if found is None:
                     found = next((d for d in devices if d["likely"]), None)
@@ -159,7 +165,7 @@ class Light:
                 self.device = found["device"]
                 self.address = found["address"]
                 self.name = found["name"] or self.name
-                self.client = BleakClient(self.device, timeout=25.0)
+                self.client = BleakClient(self.device, timeout=BLE_TIMEOUT)
                 await self.client.connect()
                 if not self.client.is_connected:
                     raise RuntimeError("connection failed")
@@ -180,7 +186,7 @@ class Light:
         addr_int = int(self.address.replace(":", "").replace("-", ""), 16)
         bt_dev = await BluetoothLEDevice.from_bluetooth_address_async(addr_int)
         ble = BLEDevice(self.address, self.name, bt_dev)
-        client = BleakClient(ble, timeout=30.0)
+        client = BleakClient(ble, timeout=BLE_TIMEOUT)
         await client.connect()
         return client
 
