@@ -319,11 +319,11 @@ class OpenCodeWorker:
     into the Hivedeck task log.
     """
 
-    def __init__(self, agent_id: str = "", agent_name: str = "", instructions: str = "", tenant_id: str = "", user_id: str = ""):
+    def __init__(self, agent_id: str = "", agent_name: str = "", instructions: str = "", tenant_id: str = "", user_id: str = "", model: str = ""):
         self.enabled = os.getenv("COMMAND_CENTRE_OPENCODE_ENABLED", "true").lower() == "true"
         self.binary = os.getenv("COMMAND_CENTRE_T3_BIN", "/home/ubuntu/.local/bin/t3").strip()
         base = os.getenv("COMMAND_CENTRE_OPENCODE_WORKSPACE", "/home/ubuntu/hivedeck-agent-workspace").strip()
-        self.model = os.getenv("COMMAND_CENTRE_OPENCODE_MODEL", "opencode/iceman-free").strip()
+        self.model = (str(model or "").strip() or os.getenv("COMMAND_CENTRE_OPENCODE_MODEL", "opencode/iceman-free").strip())
         self.timeout = int(os.getenv("COMMAND_CENTRE_OPENCODE_TIMEOUT", "600"))
         self.agent_id = agent_id
         self.agent_name = agent_name or "Hivedeck agent"

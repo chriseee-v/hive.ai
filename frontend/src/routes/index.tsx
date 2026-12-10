@@ -21,6 +21,7 @@ import { BrowserView } from "@/components/deck/browser-view";
 import { BrainView } from "@/components/deck/brain-view";
 import { JobsView } from "@/components/deck/jobs-view";
 import { PlaygroundView } from "@/components/deck/playground-view";
+import { SwarmTerminal } from "@/components/deck/swarm-terminal";
 import { WorkTasks } from "@/components/deck/work-tasks";
 import { useHive, TABS, type Tab } from "@/components/deck/hive-provider";
 import { toast } from "sonner";
@@ -243,6 +244,7 @@ function DeckPane({ paneTab }: { paneTab: Tab }) {
   const [box, setBox] = useState<string | null>(null);
   const [stoppingAll, setStoppingAll] = useState(false);
   const [swarmPaused, setSwarmPaused] = useState(false);
+  const [swarmView, setSwarmView] = useState<"playground" | "live" | "roundtable">("playground");
   const [backendAgents, setBackendAgents] = useState<BackendAgent[]>([]);
   const [t3State, setT3State] = useState<T3State | null>(null);
   const [t3Telemetry, setT3Telemetry] = useState<T3Telemetry | null>(null);
@@ -448,7 +450,38 @@ function DeckPane({ paneTab }: { paneTab: Tab }) {
           </Button>
         </div>
       )}
-      {tab === "Swarm" && <PlaygroundView onBuild={() => setBuildOpen(true)} />}
+      {tab === "Swarm" && (
+        <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+          <div className="flex shrink-0 items-center gap-1 border-b border-border px-2 py-1.5" role="tablist" aria-label="Swarm views">
+            {([["playground", "Playground"], ["live", "Live"], ["roundtable", "Roundtable"]] as const).map(([value, label]) => (
+              <button
+                key={value}
+                type="button"
+                role="tab"
+                aria-selected={swarmView === value}
+                onClick={() => setSwarmView(value)}
+                className={`rounded-md px-3 py-1.5 font-mono text-[11px] uppercase tracking-widest ${swarmView === value ? "bg-primary/15 text-foreground" : "text-muted-foreground hover:bg-background/60 hover:text-foreground"}`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+          {swarmView === "playground" && <PlaygroundView onBuild={() => setBuildOpen(true)} />}
+          {swarmView === "live" && (
+            <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-auto p-4">
+              <LiveSwarmOverview agents={backendAgents} dockerStatus={dockerStatus} t3State={t3State} t3Telemetry={t3Telemetry} />
+              <T3ProviderCards state={t3State} telemetry={t3Telemetry} />
+              <section className="grid grid-cols-1 gap-4 @xl:grid-cols-2 @4xl:grid-cols-3">
+                {backendAgents.map((a) => (
+                  <BackendAgentCard key={a.id} agent={a} onStart={() => void startAgent(a.id)} onStop={() => void stopAgent(a.id)} onDelete={() => void deleteAgent(a.id)} />
+                ))}
+                {backendAgents.length === 0 && <p className="text-sm text-muted-foreground">No agents registered yet. Build one from the Playground.</p>}
+              </section>
+            </div>
+          )}
+          {swarmView === "roundtable" && <SwarmTerminal />}
+        </div>
+      )}
       {tab === "Hardware" && <Hardware s={s} />}
       {tab === "Containers" && (
         <Containers s={s} pick={setBox} d={dispatch} dockerStatus={dockerStatus} />

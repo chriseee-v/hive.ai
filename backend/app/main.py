@@ -107,12 +107,14 @@ from . import snapclient_control
 from . import lights
 from . import voice_commands
 from . import voice_brain
+from . import voice_tts
 from . import browser_control
 from . import voice_stt
 from . import auth
 
 
 agents = {
+    "opencode": Agent(id="opencode", name="OpenCode (T3 Code)", kind="opencode", description="Real T3 Code / OpenCode agent on this host", state=AgentState.idle),
     "demo": Agent(id="demo", name="Local Demo", kind="demo", description="Deterministic local worker", state=AgentState.idle, requires_approval=False),
     "codex": Agent(id="codex", name="Codex CLI", kind="codex", description="Opt-in local Codex CLI adapter"),
     "ollama": Agent(id="ollama", name="Ollama", kind="ollama", description="Optional local inference adapter", state=AgentState.idle),
@@ -128,7 +130,7 @@ DECK_TABS = [
     "Devices", "PlayStation", "Inbox", "Servers", "Audit", "Changes", "Review",
     "Blueprints", "Music", "Chat", "Lights", "Repos", "Connect", "Automations", "Compute", "TestTabs",
 ]
-PUBLIC_AGENT_IDS = {"ollama", "proxy", "langsearch"}
+PUBLIC_AGENT_IDS = {"opencode", "ollama", "proxy", "langsearch"}
 tasks: dict[str, Task] = {}
 swarm_paused = False
 subscribers: dict[str, set[asyncio.Queue[str]]] = defaultdict(set)
@@ -471,6 +473,7 @@ async def execute(task_id: str) -> None:
             # and its own T3 thread, never a shared one.
             tenant_id=task.tenant_id,
             user_id=task.owner_email,
+            model=str(getattr(task, "model", None) or (_AGENT_SPECS.get(task.agent_id, {}) or {}).get("model") or ""),
         ),
     }
     try:
@@ -998,6 +1001,64 @@ async def voice_command(request: Request, body: dict[str, Any] = Body(default={}
         raise HTTPException(500, str(exc))
 
 
+@app.post("/api/voice/speak")
+async def voice_speak(request: Request, body: dict[str, Any] = Body(default={})):
+    """Text -> local Piper speech (WAV). 501 when no Piper voice is installed
+    (the browser then falls back to speechSynthesis)."""
+    current_user(request)
+    text = str(body.get("text") or "").strip()
+    if not text:
+        raise HTTPException(400, "text is required")
+    try:
+        audio = await asyncio.to_thread(voice_tts.synthesize, text[:1200])
+    except FileNotFoundError as exc:
+        raise HTTPException(501, str(exc))
+    except Exception as exc:
+        raise HTTPException(500, str(exc))
+    return Response(content=audio, media_type="audio/wav", headers={"Cache-Control": "no-store"})
+
+
+@app.post("/api/swarm/roundtable")
+async def swarm_roundtable(request: Request, body: dict[str, Any] = Body(default={})):
+    """Crew roundtable: Octo plans, Scout gathers, Quill drafts — three real
+    sequential LLM turns (local Ollama), each seeing the previous turns."""
+    current_user(request)
+    prompt = str(body.get("prompt") or "").strip()
+    if not prompt:
+        raise HTTPException(400, "prompt is required")
+    from .orchestrator import OllamaClient
+
+    crew = [
+        ("octo", "Octo", "orchestrate", "Break the user's request into a short, concrete plan (max 3 steps). Be brief."),
+        ("scout", "Scout", "research", "Add key facts, risks and unknowns given the plan so far. Be brief and factual; say what you don't know."),
+        ("quill", "Quill", "writer", "Draft the final answer for the user, using the plan and research above. Clear and complete, no meta commentary."),
+    ]
+    client = OllamaClient()
+    turns: list[dict[str, Any]] = []
+    history = ""
+    for agent_id, name, role, instruction in crew:
+        system = (
+            f"You are {name}, part of the Hivedeck swarm crew (role: {role}). {instruction} "
+            "Reply in plain text, 2-5 short sentences. Do not claim you ran tools or contacted anyone."
+        )
+        user = f"User request: {prompt}"
+        if history:
+            user += f"\n\nCrew so far:\n{history}"
+        try:
+            text = await client.chat(
+                [{"role": "system", "content": system}, {"role": "user", "content": user}],
+                num_predict=260, json_mode=False,
+            )
+        except Exception as exc:
+            raise HTTPException(503, f"Roundtable model unavailable ({exc})")
+        text = str(text or "").strip()[:4000]
+        if not text:
+            raise HTTPException(503, "Roundtable model returned an empty reply")
+        turns.append({"agent": agent_id, "name": name, "role": role, "text": text})
+        history = (history + f"\n{name} ({role}): {text}")[-6000:]
+    return {"turns": turns}
+
+
 @app.post("/api/voice/transcribe")
 async def voice_transcribe(request: Request):
     content_type = (request.headers.get("content-type") or "").lower()
@@ -1123,6 +1184,7 @@ async def orchestrate(body: TaskCreate, request: Request):
             agent_id="ollama", status="queued", mode="local",
             reason="Ollama is answering directly.", plan=[],
             tenant_id=u["tenant_id"], owner_email=u["email"],
+            model=(str(body.model).strip()[:120] if getattr(body, "model", None) else None),
         )
         tasks[task.id] = task
         request.state.audit_target = task.agent_id
@@ -1134,6 +1196,7 @@ async def orchestrate(body: TaskCreate, request: Request):
         reason=f"{LocalOrchestrator().engine_name} is classifying the request.",
         plan=["Understand the request", "Select the agent", "Prepare the next action"],
         tenant_id=u["tenant_id"], owner_email=u["email"],
+        model=(str(body.model).strip()[:120] if getattr(body, "model", None) else ((_AGENT_SPECS.get(requested_agent, {}) or {}).get("model") or None)),
     )
     tasks[task.id] = task
     request.state.audit_target = requested_agent or "auto"
@@ -2485,7 +2548,26 @@ async def agents_config(request: Request):
                 "enabled": bool(spec.get("enabled")),
                 "tenant_id": spec.get("tenant_id") or "",
             })
-    return {"agents": rows}
+    # Provider catalog for the playground composer. OpenCode is a first-class
+    # provider: its models come from env + the known free defaults in-repo.
+    oc_default = os.getenv("COMMAND_CENTRE_OPENCODE_MODEL", "opencode/iceman-free").strip()
+    oc_models = [m.strip() for m in os.getenv("COMMAND_CENTRE_OPENCODE_MODELS", "").split(",") if m.strip()]
+    for candidate in (oc_default, "opencode/iceman-free", "opencode/hy4-flash-free"):
+        if candidate and candidate not in oc_models:
+            oc_models.insert(0, candidate) if candidate == oc_default else oc_models.append(candidate)
+    # Built agents may also carry provider models worth offering.
+    for spec in _AGENT_SPECS.values():
+        m = str(spec.get("model") or "").strip()
+        if m and (spec.get("provider") == "opencode" or spec.get("kind") == "opencode") and m not in oc_models:
+            oc_models.append(m)
+    return {
+        "agents": rows,
+        "providers": {
+            "opencode": {"models": oc_models, "default_model": oc_default},
+            "ollama": {"models": [os.getenv("COMMAND_CENTRE_OLLAMA_MODEL", "qwen3.5:4b").strip()], "default_model": os.getenv("COMMAND_CENTRE_OLLAMA_MODEL", "qwen3.5:4b").strip()},
+        },
+        "default_opencode_model": oc_default,
+    }
 
 
 @app.patch("/api/agents/{agent_id}/settings")

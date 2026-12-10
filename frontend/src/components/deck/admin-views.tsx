@@ -4,11 +4,17 @@ import { toast } from "sonner";
 import { cn } from "@/lib/utils";
 import { pill } from "@/components/deck/parts";
 import { commandCentreApi } from "@/lib/command-centre-api";
+import { identityHeaders } from "@/lib/identity";
 
 const API = commandCentreApi();
 
 async function call<T>(path: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(`${API}${path}`, init);
+  const auth = await identityHeaders().catch(() => ({} as Record<string, string>));
+  const response = await fetch(`${API}${path}`, {
+    credentials: "include",
+    ...init,
+    headers: { ...auth, ...(init?.headers as Record<string, string> | undefined) },
+  });
   const data = (await response.json().catch(() => ({}))) as { detail?: string };
   if (!response.ok) throw new Error(data?.detail || `Request failed (${response.status})`);
   return data as T;

@@ -24,11 +24,13 @@ class Agent(BaseModel):
     enabled: bool = True
     requires_approval: bool = False
     deck_context: dict[str, Any] | None = None
+    logo: str | None = None
 
 
 class TaskCreate(BaseModel):
     prompt: str = Field(min_length=1, max_length=4000)
     agent_id: str = "demo"
+    model: str | None = None
     approved: bool = False
     context: str = Field(default="", max_length=12000)
     thread_id: str | None = None
@@ -54,6 +56,7 @@ class Task(BaseModel):
     repair_note: str | None = None
     tenant_id: str = ""
     owner_email: str = ""
+    model: str | None = None
 
 
 class ApprovalDecision(BaseModel):

@@ -1,7 +1,9 @@
 ﻿import { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { useNavigate } from "@tanstack/react-router";
 import { VoiceBeam } from "voice-glow";
 import { ThinkingOrb } from "thinking-orbs";
+import { BigThinkingOrb } from "@/components/ui/big-thinking-orb";
 import { useWorkspace } from "@/components/deck/workspace-provider";
 import type { Tab } from "@/components/deck/hive-provider";
 import { commandCentreApi } from "@/lib/command-centre-api";
@@ -23,9 +25,13 @@ export function VoiceControl({ active }: { active: Tab | "Today" }) {
   const workspace = useWorkspace();
   const [busy, setBusy] = useState(false);
   const [listening, setListening] = useState(false);
+  const [speaking, setSpeaking] = useState(false);
   const [caption, setCaption] = useState("");
   const [options, setOptions] = useState<string[]>([]);
   const [micStream, setMicStream] = useState<MediaStream | null>(null);
+  const [orbOpen, setOrbOpen] = useState(false);
+  const [orbRun, setOrbRun] = useState(0);
+  const [zoomed, setZoomed] = useState(false);
   const [pos, setPos] = useState<{x:number;y:number}>(() => {
     if (typeof window === "undefined") return { x: 20, y: 20 };
     try { const raw = localStorage.getItem("hivedeck.voiceBtnPos"); if (raw) return JSON.parse(raw); } catch {}
@@ -36,6 +42,9 @@ export function VoiceControl({ active }: { active: Tab | "Today" }) {
   const captionTimer = useRef<number | null>(null);
   const silenceTimer = useRef<number | null>(null);
   const busyAbort = useRef<AbortController | null>(null);
+  const speakAbort = useRef<AbortController | null>(null);
+  const speakGen = useRef(0);
+  const audioRef = useRef<HTMLAudioElement | null>(null);
   const lastHeardRef = useRef("");
 
   const showCaption = (text: string, ms = 5000) => {
@@ -45,11 +54,45 @@ export function VoiceControl({ active }: { active: Tab | "Today" }) {
   };
 
   const clearSilence = () => { if (silenceTimer.current) { window.clearTimeout(silenceTimer.current); silenceTimer.current = null; } };
-  const armSilence = (fn: () => void, ms = 3000) => { clearSilence(); silenceTimer.current = window.setTimeout(fn, ms); };
+  const armSilence = (fn: () => void, ms = 1000) => { clearSilence(); silenceTimer.current = window.setTimeout(fn, ms); };
 
   const stopMic = () => {
     setMicStream((s) => { s?.getTracks().forEach((t) => t.stop()); return null; });
   };
+
+  const openOrb = () => { setOrbOpen(true); setOrbRun((n) => n + 1); };
+  const closeOrb = () => { setOrbOpen(false); };
+
+  useEffect(() => {
+    if (!orbOpen) { setZoomed(false); return; }
+    setZoomed(false);
+    const raf = requestAnimationFrame(() => setZoomed(true));
+    return () => cancelAnimationFrame(raf);
+  }, [orbOpen, orbRun]);
+
+  useEffect(() => {
+    if (!orbOpen) return;
+    const prev = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    return () => { document.body.style.overflow = prev; };
+  }, [orbOpen]);
+
+  useEffect(() => {
+    if (!orbOpen) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      try { recognitionRef.current?.abort?.(); } catch {}
+      try { if (recognitionRef.current instanceof MediaRecorder) recognitionRef.current.stop(); } catch {}
+      recognitionRef.current = null;
+      setListening(false);
+      stopMic();
+      stopSpeaking();
+      closeOrb();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [orbOpen]);
 
   useEffect(() => () => {
     clearSilence();
@@ -57,7 +100,82 @@ export function VoiceControl({ active }: { active: Tab | "Today" }) {
     try { recognitionRef.current?.abort?.(); } catch {}
     try { recognitionRef.current?.stop?.(); } catch {}
     busyAbort.current?.abort();
+    stopSpeaking();
   }, []);
+
+  function speechChunks(text: string): string[] {
+    const clean = text.replace(/\s+/g, " ").trim();
+    if (!clean) return [];
+    const sentences = clean.match(/[^.!?]+[.!?]+|[^.!?]+$/g)?.map((s) => s.trim()).filter(Boolean) ?? [clean];
+    const chunks: string[] = [];
+    let cur = "";
+    for (const s of sentences) {
+      if (cur && (cur + " " + s).length > 220) { chunks.push(cur); cur = s; }
+      else cur = cur ? cur + " " + s : s;
+    }
+    if (cur) chunks.push(cur);
+    return chunks.slice(0, 3);
+  }
+
+  function playAudio(url: string): Promise<void> {
+    return new Promise((resolve) => {
+      const audio = new Audio(url);
+      audioRef.current = audio;
+      audio.onended = () => resolve();
+      audio.onerror = () => resolve();
+      void audio.play().catch(() => resolve());
+    });
+  }
+
+  async function speak(text: string) {
+    const gen = ++speakGen.current;
+    const chunks = speechChunks(text);
+    if (!chunks.length) return;
+    const fallback = () => {
+      try { const u = new SpeechSynthesisUtterance(text.slice(0, 280)); window.speechSynthesis?.cancel(); window.speechSynthesis?.speak(u); } catch {}
+    };
+    const fetchAudio = async (t: string): Promise<string> => {
+      const ctrl = new AbortController();
+      speakAbort.current = ctrl;
+      const r = await fetch(`${API}/api/voice/speak`, {
+        method: "POST",
+        credentials: "include",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text: t }),
+        signal: ctrl.signal,
+      });
+      if (!r.ok) throw new Error(String(r.status));
+      const blob = await r.blob();
+      if (!blob.size) throw new Error("empty audio");
+      return URL.createObjectURL(blob);
+    };
+    try {
+      setSpeaking(true);
+      audioRef.current?.pause();
+      let pending = fetchAudio(chunks[0]);
+      for (let i = 0; i < chunks.length; i++) {
+        const url = await pending;
+        if (gen !== speakGen.current) { URL.revokeObjectURL(url); return; }
+        if (i + 1 < chunks.length) pending = fetchAudio(chunks[i + 1]);
+        await playAudio(url);
+        URL.revokeObjectURL(url);
+        if (gen !== speakGen.current) return;
+      }
+    } catch (reason: any) {
+      if (reason?.name !== "AbortError" && gen === speakGen.current) fallback();
+    } finally {
+      if (gen === speakGen.current) setSpeaking(false);
+    }
+  }
+
+  function stopSpeaking() {
+    speakGen.current++;
+    setSpeaking(false);
+    try { speakAbort.current?.abort(); } catch {}
+    speakAbort.current = null;
+    if (audioRef.current) { try { audioRef.current.pause(); audioRef.current.currentTime = 0; } catch {} audioRef.current = null; }
+    try { window.speechSynthesis?.cancel(); } catch {}
+  }
 
   async function send(value: string) {
     const command = value.trim();
@@ -84,7 +202,7 @@ export function VoiceControl({ active }: { active: Tab | "Today" }) {
       const msg = data.response || "Done.";
       setOptions(Array.isArray(data.options) ? data.options.slice(0, 6) : []);
       showCaption(msg, 12000);
-      try { const u = new SpeechSynthesisUtterance(msg.slice(0, 280)); window.speechSynthesis?.cancel(); window.speechSynthesis?.speak(u); } catch {}
+      void speak(msg);
       if (data.action?.type === "navigate" && data.action.tab) {
         const tab = data.action.tab as Tab;
         workspace.dispatch({ type: "open", tab, current: active === "Today" ? "Hardware" : active, split: false });
@@ -136,12 +254,18 @@ export function VoiceControl({ active }: { active: Tab | "Today" }) {
       const data = new Uint8Array(analyser.frequencyBinCount);
       let heardSpeech = false;
       let lastLoud = Date.now();
+      const started = Date.now();
+      let floor = 0;
+      let floorSamples = 0;
       const vad = window.setInterval(() => {
         if (recognitionRef.current !== recorder || recorder.state !== "recording") { window.clearInterval(vad); try { ctx.close(); } catch {} return; }
         analyser.getByteFrequencyData(data);
         const avg = data.reduce((a, b) => a + b, 0) / data.length;
-        if (avg > 18) { heardSpeech = true; lastLoud = Date.now(); }
-        if (heardSpeech && Date.now() - lastLoud > 3000) {
+        if (floorSamples < 6) { floor = (floor * floorSamples + avg) / (floorSamples + 1); floorSamples++; }
+        const threshold = Math.max(6, floor + 5);
+        if (avg > threshold) { heardSpeech = true; lastLoud = Date.now(); }
+        // 1s of silence after speech -> auto transcribe; 8s with no speech -> give up
+        if ((heardSpeech && Date.now() - lastLoud > 1000) || (!heardSpeech && Date.now() - started > 8000)) {
           window.clearInterval(vad);
           try { recorder.requestData(); recorder.stop(); } catch {}
         }
@@ -180,32 +304,42 @@ export function VoiceControl({ active }: { active: Tab | "Today" }) {
   }
 
   async function listen() {
-    // click while busy => stop current task/tts
+    // click while speaking => interrupt instantly
+    if (speaking) {
+      stopSpeaking();
+      showCaption("Stopped speaking.");
+      return;
+    }
+    // click while busy => interrupt the current task
     if (busy) {
       busyAbort.current?.abort();
-      try { window.speechSynthesis?.cancel(); } catch {}
+      stopSpeaking();
       setBusy(false);
       setOptions([]);
       showCaption("Stopped.");
       return;
     }
-    // click while listening => stop listening
+    // click while listening => stop now and transcribe immediately
     if (listening) {
       clearSilence();
       const cur = recognitionRef.current;
       try {
-        if (cur && typeof cur.abort === "function") cur.abort();
-        else if (cur && typeof cur.stop === "function") { if (cur.state === "recording") { try { cur.requestData(); } catch {} } cur.stop(); }
+        if (cur instanceof MediaRecorder) {
+          if (cur.state === "recording") cur.requestData();
+          cur.stop();
+        } else if (cur && typeof cur.stop === "function") {
+          cur.stop(); // browser STT onend sends what was heard
+        }
       } catch {}
-      recognitionRef.current = null;
-      setListening(false);
-      stopMic();
-      showCaption("Stopped.");
+      showCaption("Transcribing...", 0);
       return;
     }
 
     lastHeardRef.current = "";
     setOptions([]);
+    // If the orb overlay is already showing an answer, a fresh click closes it.
+    if (orbOpen) { closeOrb(); showCaption("Closed."); return; }
+    openOrb();
     await ensureMic(); // warm up mic permission for glow + fallback
 
     const Speech = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
@@ -259,7 +393,7 @@ export function VoiceControl({ active }: { active: Tab | "Today" }) {
         // 3s silence after last speech result => auto send
         armSilence(() => {
           try { recognition.stop(); } catch {}
-        }, 3000);
+        }, 1000);
       };
       recognition.start();
     } catch (reason) {
@@ -272,6 +406,47 @@ export function VoiceControl({ active }: { active: Tab | "Today" }) {
 
   return (
     <>
+      {orbOpen && typeof document !== "undefined" && createPortal(
+        <div className="fixed inset-0 z-[100] overflow-hidden" style={{ background: "rgba(11,11,13,0.35)", backdropFilter: "blur(10px) saturate(0.8)", WebkitBackdropFilter: "blur(10px) saturate(0.8)" }}>
+          {(() => {
+            const cx = typeof window !== "undefined" ? window.innerWidth / 2 : 0;
+            const cy = typeof window !== "undefined" ? window.innerHeight / 2 : 0;
+            const dx = pos.x + 36 - cx;
+            const dy = pos.y + 36 - cy;
+            return (
+              <div className="grid h-full w-full place-items-center">
+                <div
+                  className="grid place-items-center"
+                  style={{
+                    width: 360,
+                    height: 360,
+                    transform: zoomed ? "translate(0, 0) scale(1)" : `translate(${dx}px, ${dy}px) scale(0.16)`,
+                    transition: "transform 750ms cubic-bezier(.22,1,.36,1)",
+                  }}
+                >
+                  <button
+                    type="button"
+                    onClick={() => void listen()}
+                    aria-label={listening ? "Start transcribing" : busy || speaking ? "Interrupt" : "Close voice mode"}
+                    className="grid place-items-center rounded-full outline-none focus-visible:ring-2 focus-visible:ring-neutral-500"
+                  >
+                    <BigThinkingOrb
+                      state={busy ? "solving" : listening ? "listening" : speaking ? "composing" : "breathing"}
+                      size={360}
+                      dark
+                    />
+                  </button>
+                </div>
+                <p className="pointer-events-none absolute bottom-40 font-mono text-[11px] uppercase tracking-[0.35em] text-neutral-400">
+                  {listening ? "Listening - tap to transcribe" : busy ? "Thinking - tap to interrupt" : speaking ? "Speaking - tap to interrupt" : "Ready"}
+                </p>
+              </div>
+            );
+          })()}
+        </div>,
+        document.body,
+      )}
+
       <div className="pointer-events-none fixed inset-x-0 bottom-0 z-30">
         <VoiceBeam stream={micStream} processing={busy} active={activeGlow} type="mobile" colorVariant="ocean" strength={activeGlow ? 1 : 0}>
           <div style={{ height: 72, width: "100%" }} />
@@ -279,8 +454,8 @@ export function VoiceControl({ active }: { active: Tab | "Today" }) {
       </div>
 
       {(caption || options.length > 0) && (
-        <div className="fixed inset-x-0 bottom-24 z-40 flex flex-col items-center gap-2 px-4">
-          {caption && <div className="pointer-events-none max-w-xl rounded-full border border-border/60 bg-background/80 px-4 py-2 text-center text-xs text-foreground shadow-lg backdrop-blur">{caption}</div>}
+        <div className="fixed inset-x-0 bottom-24 z-[110] flex flex-col items-center gap-2 px-4">
+          {caption && <div className="pointer-events-none max-w-xl rounded-full border border-border bg-background px-4 py-2 text-center text-xs text-foreground shadow-lg">{caption}</div>}
           {options.length > 0 && (
             <div className="flex flex-wrap justify-center gap-2">
               {options.map((opt) => (
@@ -293,6 +468,7 @@ export function VoiceControl({ active }: { active: Tab | "Today" }) {
         </div>
       )}
 
+      {!orbOpen && (
       <button
         type="button"
         onClick={() => { if (dragRef.current?.moved) { if (dragRef.current) dragRef.current.moved = false; return; } void listen(); }}
@@ -316,13 +492,14 @@ export function VoiceControl({ active }: { active: Tab | "Today" }) {
         aria-label={busy ? "Stop" : listening ? "Stop listening" : "Talk to Hivedeck"}
         style={{ left: pos.x, top: pos.y, touchAction: "none" }}
         className={cn(
-          "fixed z-40 grid place-items-center rounded-full border shadow-lg transition-shadow",
-          "h-[72px] w-[72px] border-border bg-card/90 backdrop-blur hover:border-primary cursor-grab active:cursor-grabbing",
+          "fixed z-[110] grid place-items-center rounded-full border shadow-lg transition-shadow",
+          "h-[72px] w-[72px] border-border bg-card hover:border-primary cursor-grab active:cursor-grabbing",
           activeGlow && "border-primary/60 shadow-[0_0_30px_rgba(34,211,238,0.25)]"
         )}
       >
         <ThinkingOrb state={busy ? "solving" : listening ? "listening" : "breathing"} size={64} theme="auto" />
       </button>
+      )}
     </>
   );
 }

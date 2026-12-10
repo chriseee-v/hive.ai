@@ -6,6 +6,8 @@ import { Markdown } from "@/components/ui/markdown";
 import { OrbComposer } from "@/components/ui/orb-composer";
 import { commandCentreApi } from "@/lib/command-centre-api";
 import { captureVoice } from "@/lib/voice-capture";
+import { Mascot } from "@/components/ui/mascot";
+import { AGENTS as CREW } from "@/lib/mascot-agents";
 import { deletePlaygroundChat, loadPlaygroundChat, savePlaygroundChat } from "@/lib/playground-persistence";
 
 const API = commandCentreApi();
@@ -15,6 +17,13 @@ type Agent = { id: string; name: string; kind: string; description?: string; sta
 type AgentConfig = { id: string; name: string; description: string; instructions: string; model: string; provider: string; tools: string[]; enabled: boolean };
 type Msg = { role: "user" | "assistant"; text: string; trace?: TraceNode[] };
 type Conversation = { agent_id: string; count: number; updated_at: string; last_text: string };
+type ProviderInfo = { models?: string[]; default_model?: string };
+
+function mascotFor(agentId: string): string {
+  let h = 0;
+  for (const ch of agentId) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
+  return CREW[h % CREW.length]?.id || "coder";
+}
 
 async function j(method: string, path: string, body?: any) {
   const init: RequestInit = { method, credentials: "include" };
@@ -59,6 +68,8 @@ function mapEvents(events: any[], prompt: string, agentName: string): TraceNode[
 export function PlaygroundView({ onBuild }: { onBuild?: () => void }) {
   const [agents, setAgents] = useState<Agent[]>([]);
   const [configs, setConfigs] = useState<Record<string, AgentConfig>>({});
+  const [providers, setProviders] = useState<Record<string, ProviderInfo>>({});
+  const [modelOverrides, setModelOverrides] = useState<Record<string, string>>({});
   const [selected, setSelected] = useState("");
   const [conversations, setConversations] = useState<Conversation[]>([]);
   const [prompt, setPrompt] = useState("");
@@ -107,12 +118,13 @@ export function PlaygroundView({ onBuild }: { onBuild?: () => void }) {
       const cfg: Record<string, AgentConfig> = {};
       for (const row of (c?.agents || [])) cfg[row.id] = row;
       setConfigs(cfg);
+      if (c?.providers && typeof c.providers === "object") setProviders(c.providers);
       setSelected((prev) => {
         if (prev && list.some((x) => x.id === prev)) return prev;
         let stored = "";
         try { stored = localStorage.getItem(LAST_AGENT_KEY) || ""; } catch {}
         if (stored && list.some((x) => x.id === stored)) return stored;
-        return list[0]?.id || "";
+        return list.find((x) => x.id === "opencode")?.id || list[0]?.id || "";
       });
     } catch (e: any) { setError(e?.message || "Failed to load agents"); }
   };
@@ -121,7 +133,14 @@ export function PlaygroundView({ onBuild }: { onBuild?: () => void }) {
   const agent = useMemo(() => agents.find((a) => a.id === selected) || null, [agents, selected]);
   const cfg = selected ? configs[selected] : undefined;
   const isBuilt = selected.startsWith("built-");
-  const models = useMemo(() => Array.from(new Set(Object.values(configs).map((c) => c.model).filter(Boolean))), [configs]);
+  const isOpenCode = selected === "opencode" || agent?.kind === "opencode" || cfg?.provider === "opencode";
+  const providerModels = useMemo(() => {
+    const base = Array.from(new Set(Object.values(configs).map((c) => c.model).filter(Boolean)));
+    if (isOpenCode) return Array.from(new Set([...(providers.opencode?.models || []), ...base].filter(Boolean)));
+    return base;
+  }, [configs, isOpenCode, providers]);
+  const models = providerModels;
+  const currentModel = modelOverrides[selected] || cfg?.model || (isOpenCode ? providers.opencode?.default_model || "" : "");
 
   // Restore the persisted conversation for the selected agent.
   useEffect(() => {
@@ -189,6 +208,7 @@ export function PlaygroundView({ onBuild }: { onBuild?: () => void }) {
   };
 
   const setModel = async (model: string) => {
+    setModelOverrides((m) => ({ ...m, [selected]: model }));
     setConfigs((m) => ({ ...m, [selected]: { ...(m[selected] as AgentConfig), model } }));
     if (!isBuilt) return;
     try { await j("PATCH", `/api/agents/${selected}/settings`, { model }); await load(); }
@@ -203,7 +223,7 @@ export function PlaygroundView({ onBuild }: { onBuild?: () => void }) {
     updateTrace(mapEvents([], text, agent.name));
     setTraceLabel(`${agent.kind || "opencode"} • ${agent.name} • working...`);
     try {
-      const task = await j("POST", "/api/orchestrate", { prompt: text, agent_id: agent.id });
+      const task = await j("POST", "/api/orchestrate", { prompt: text, agent_id: agent.id, ...(currentModel ? { model: currentModel } : {}) });
       const deadline = Date.now() + 180000;
       let current = task;
       while (Date.now() < deadline && ["routing", "queued", "running", "awaiting_approval"].includes(String(current?.status))) {
@@ -279,7 +299,7 @@ export function PlaygroundView({ onBuild }: { onBuild?: () => void }) {
                 onClick={() => pickAgent(agent_id)}
                 className={`group mb-1 flex cursor-pointer items-start gap-2 rounded-md border p-2 ${agent_id === selected ? "border-primary/60 bg-primary/10" : "border-border bg-background/40 hover:border-primary/30"}`}
               >
-                <Bot size={14} className="mt-0.5 shrink-0 text-muted-foreground" />
+                <span className="mt-0.5 shrink-0"><Mascot agentId={mascotFor(agent_id)} size={20} /></span>
                 <div className="min-w-0 flex-1">
                   <div className="truncate text-xs font-medium">{a?.name || agent_id}</div>
                   <div className="truncate text-[10px] text-muted-foreground">{conv?.last_text || "Empty conversation"}</div>
@@ -311,6 +331,23 @@ export function PlaygroundView({ onBuild }: { onBuild?: () => void }) {
               <Button variant="outline" size="sm" onClick={newConversation} disabled={!agent}>New conversation</Button>
             </div>
           </div>
+          {/* Agent roster strip: one mascot icon per agent, click to switch. */}
+          <div className="flex shrink-0 items-center gap-1 overflow-x-auto border-b border-border px-3 py-2" aria-label="Agents">
+            {agents.map((a) => (
+              <button
+                key={a.id}
+                type="button"
+                onClick={() => pickAgent(a.id)}
+                title={`${a.name} · ${a.kind}`}
+                aria-pressed={a.id === selected}
+                className={`flex shrink-0 flex-col items-center gap-1 rounded-md border px-2 py-1.5 ${a.id === selected ? "border-primary/60 bg-primary/10" : "border-transparent hover:border-border hover:bg-background/60"}`}
+              >
+                <Mascot agentId={mascotFor(a.id)} size={26} />
+                <span className="max-w-[76px] truncate text-[9px] text-muted-foreground">{a.name}</span>
+              </button>
+            ))}
+            {agents.length === 0 && <span className="text-[11px] text-muted-foreground">Loading agents…</span>}
+          </div>
           <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-auto p-4">
             {!messages.length && <div className="grid flex-1 place-items-center text-center text-sm text-muted-foreground"><div><Bot className="mx-auto mb-3 h-10 w-10 opacity-40" /><p>Speak or type to start a conversation with {agent?.name || "your agent"}.</p></div></div>}
             {messages.map((m, i) => (
@@ -333,9 +370,9 @@ export function PlaygroundView({ onBuild }: { onBuild?: () => void }) {
               agentId={selected}
               onAgentChange={pickAgent}
               models={models}
-              model={cfg?.model || ""}
+              model={currentModel}
               onModelChange={(m) => void setModel(m)}
-              modelEditable={isBuilt}
+              modelEditable={isBuilt || isOpenCode}
               value={prompt}
               onChange={setPrompt}
               onSend={() => void send()}
