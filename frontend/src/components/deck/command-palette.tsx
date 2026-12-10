@@ -20,7 +20,6 @@ const HINTS: Record<Tab, string> = {
   Containers: "docker cluster",
   Logs: "backend event stream",
   Map: "machines, windows and screen control",
-  Work: "projects, tasks and time",
   Hours: "project timers",
   Money: "bills, payments and spending",
   Devices: "alarms and phones",

@@ -1,4 +1,4 @@
-import { AudioLines, Bot, Box, BriefcaseBusiness, Brain, CalendarDays, Cpu, FileClock, FlaskConical, Gamepad2, Globe, Inbox, LampDesk, LayoutDashboard, MessageSquare, Monitor, Network, ScrollText, Server, Github, Share2, Workflow, Zap, type LucideIcon } from "lucide-react";
+import { AudioLines, Bot, Box, Brain, CalendarDays, Cpu, FileClock, FlaskConical, Gamepad2, Globe, Inbox, LampDesk, LayoutDashboard, MessageSquare, Monitor, Network, ScrollText, Server, Github, Share2, Workflow, Zap, type LucideIcon } from "lucide-react";
 import type { Tab } from "@/components/deck/hive-provider";
 
 export const SECTION_META: Record<Tab, { label: string; icon: LucideIcon; hint: string; group: string }> = {
@@ -11,7 +11,6 @@ export const SECTION_META: Record<Tab, { label: string; icon: LucideIcon; hint: 
   Logs: { label: "Logs", icon: ScrollText, hint: "Event stream", group: "Systems" },
   Devices: { label: "Devices", icon: Monitor, hint: "Paired devices and alarms", group: "Systems" },
   Audit: { label: "Audit", icon: FileClock, hint: "Sessions and sign-ins", group: "Systems" },
-  Work: { label: "Jobs", icon: BriefcaseBusiness, hint: "Agent task queue (Kanban)", group: "Workspace" },
   Brain: { label: "Brain", icon: Brain, hint: "Second brain memory, sources and wiki", group: "Workspace" },
   Inbox: { label: "Inbox", icon: Inbox, hint: "Messages and decisions", group: "Workspace" },
   Music: { label: "Music", icon: AudioLines, hint: "Player and speakers", group: "Personal" },

@@ -110,15 +110,6 @@ export function ConsoleShell({
         { label: "Control", value: "Apps · Tabs · Screen" },
       ],
     },
-    Work: {
-      kicker: "PERSISTENT WORK",
-      title: "Work",
-      stats: [
-        { label: "Storage", value: "Windows SQLite" },
-        { label: "Projects", value: "Live below" },
-        { label: "Timers", value: "Live below" },
-      ],
-    },
     Devices: {
       kicker: "ALARMS & PHONES",
       title: "Devices",

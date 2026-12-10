@@ -24,7 +24,6 @@ export type Tab =
   | "Containers"
   | "Logs"
   | "Map"
-  | "Work"
   | "Brain"
   | "Devices"
   | "PlayStation"
@@ -46,7 +45,6 @@ export const TABS: Tab[] = [
   "Containers",
   "Logs",
   "Map",
-  "Work",
   "Brain",
   "Devices",
   "PlayStation",
