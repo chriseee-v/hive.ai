@@ -2560,6 +2560,25 @@ async def agents_config(request: Request):
         m = str(spec.get("model") or "").strip()
         if m and (spec.get("provider") == "opencode" or spec.get("kind") == "opencode") and m not in oc_models:
             oc_models.append(m)
+    # System OpenCode agent pseudo-config so the playground always has an
+    # OpenCode row (with its model catalog) even with no built agents.
+    rows.insert(0, {
+        "id": "opencode",
+        "name": "OpenCode (T3 Code)",
+        "description": "Real T3 Code / OpenCode agent on this host",
+        "instructions": "",
+        "model": oc_default,
+        "models": oc_models,
+        "provider": "opencode",
+        "kind": "opencode",
+        "tools": [],
+        "enabled": True,
+        "tenant_id": "",
+    })
+    for row in rows:
+        if row.get("provider") == "opencode" or row.get("id") == "opencode":
+            row.setdefault("models", oc_models)
+            row["kind"] = "opencode"
     return {
         "agents": rows,
         "providers": {

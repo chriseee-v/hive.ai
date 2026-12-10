@@ -14,7 +14,7 @@ const API = commandCentreApi();
 const LAST_AGENT_KEY = "hivedeck.playground.agent";
 
 type Agent = { id: string; name: string; kind: string; description?: string; state?: string; enabled?: boolean };
-type AgentConfig = { id: string; name: string; description: string; instructions: string; model: string; provider: string; tools: string[]; enabled: boolean };
+type AgentConfig = { id: string; name: string; description: string; instructions: string; model: string; provider: string; kind?: string; models?: string[]; tools: string[]; enabled: boolean };
 type Msg = { role: "user" | "assistant"; text: string; trace?: TraceNode[] };
 type Conversation = { agent_id: string; count: number; updated_at: string; last_text: string };
 type ProviderInfo = { models?: string[]; default_model?: string };
@@ -119,24 +119,31 @@ export function PlaygroundView({ onBuild }: { onBuild?: () => void }) {
       for (const row of (c?.agents || [])) cfg[row.id] = row;
       setConfigs(cfg);
       if (c?.providers && typeof c.providers === "object") setProviders(c.providers);
+      // OpenCode-only for now: filter to the system OpenCode agent plus any
+      // built agents on the opencode provider.
+      const visible = list.filter((x) => x.id === "opencode" || x.kind === "opencode" || cfg[x.id]?.provider === "opencode" || cfg[x.id]?.kind === "opencode");
+      const pool = visible.length ? visible : list;
       setSelected((prev) => {
-        if (prev && list.some((x) => x.id === prev)) return prev;
-        let stored = "";
-        try { stored = localStorage.getItem(LAST_AGENT_KEY) || ""; } catch {}
-        if (stored && list.some((x) => x.id === stored)) return stored;
-        return list.find((x) => x.id === "opencode")?.id || list[0]?.id || "";
+        if (prev && pool.some((x) => x.id === prev) && (prev === "opencode" || prev.startsWith("built-"))) return prev;
+        return pool.find((x) => x.id === "opencode")?.id || pool[0]?.id || "";
       });
     } catch (e: any) { setError(e?.message || "Failed to load agents"); }
   };
   useEffect(() => { void load(); void loadConversations(); }, []);
 
-  const agent = useMemo(() => agents.find((a) => a.id === selected) || null, [agents, selected]);
+  // OpenCode-only roster for the playground (system + built opencode agents).
+  const visibleAgents = useMemo(() => {
+    const filtered = agents.filter((a) => a.id === "opencode" || a.kind === "opencode" || configs[a.id]?.provider === "opencode" || configs[a.id]?.kind === "opencode");
+    return filtered.length ? filtered : agents;
+  }, [agents, configs]);
+  const agent = useMemo(() => visibleAgents.find((a) => a.id === selected) || agents.find((a) => a.id === selected) || null, [visibleAgents, agents, selected]);
   const cfg = selected ? configs[selected] : undefined;
   const isBuilt = selected.startsWith("built-");
   const isOpenCode = selected === "opencode" || agent?.kind === "opencode" || cfg?.provider === "opencode";
   const providerModels = useMemo(() => {
     const base = Array.from(new Set(Object.values(configs).map((c) => c.model).filter(Boolean)));
-    if (isOpenCode) return Array.from(new Set([...(providers.opencode?.models || []), ...base].filter(Boolean)));
+    const cfgModels = (cfg?.models || []).filter(Boolean);
+    if (isOpenCode) return Array.from(new Set([...(providers.opencode?.models || []), ...cfgModels, ...base].filter(Boolean)));
     return base;
   }, [configs, isOpenCode, providers]);
   const models = providerModels;
@@ -333,7 +340,7 @@ export function PlaygroundView({ onBuild }: { onBuild?: () => void }) {
           </div>
           {/* Agent roster strip: one mascot icon per agent, click to switch. */}
           <div className="flex shrink-0 items-center gap-1 overflow-x-auto border-b border-border px-3 py-2" aria-label="Agents">
-            {agents.map((a) => (
+            {visibleAgents.map((a) => (
               <button
                 key={a.id}
                 type="button"
@@ -346,7 +353,7 @@ export function PlaygroundView({ onBuild }: { onBuild?: () => void }) {
                 <span className="max-w-[76px] truncate text-[9px] text-muted-foreground">{a.name}</span>
               </button>
             ))}
-            {agents.length === 0 && <span className="text-[11px] text-muted-foreground">Loading agents…</span>}
+            {visibleAgents.length === 0 && <span className="text-[11px] text-muted-foreground">Loading agents…</span>}
           </div>
           <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-auto p-4">
             {!messages.length && <div className="grid flex-1 place-items-center text-center text-sm text-muted-foreground"><div><Bot className="mx-auto mb-3 h-10 w-10 opacity-40" /><p>Speak or type to start a conversation with {agent?.name || "your agent"}.</p></div></div>}
@@ -366,7 +373,7 @@ export function PlaygroundView({ onBuild }: { onBuild?: () => void }) {
           </div>
           <div className="border-t border-border p-3">
             <OrbComposer
-              agents={agents.map((a) => ({ id: a.id, name: configs[a.id]?.name || a.name }))}
+              agents={visibleAgents.map((a) => ({ id: a.id, name: configs[a.id]?.name || a.name }))}
               agentId={selected}
               onAgentChange={pickAgent}
               models={models}
