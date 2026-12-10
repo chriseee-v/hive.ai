@@ -211,8 +211,12 @@ class T3CodeClient:
             router_tid = str(saved.get("id") or "") if isinstance(saved, dict) else ""
             result = None
             if router_tid:
+                # Reuse: send only the latest user turn (system prompt is
+                # already in the thread history from the first message).
+                last_user = next((m.get("content", "") for m in reversed(messages) if m.get("role") == "user"), brief)
+                short_brief = f"{last_user}\n\nReply with ONLY the requested JSON object. No prose, no markdown fences."
                 result = subprocess.run(
-                    [self.binary, "thread", "send", router_tid, brief, "--wait", "--json"],
+                    [self.binary, "thread", "send", router_tid, short_brief, "--wait", "--json"],
                     capture_output=True, text=True, timeout=self.timeout,
                 )
                 if result.returncode != 0 and "not found" in ((result.stderr or "") + (result.stdout or "")).lower():
@@ -246,7 +250,11 @@ class T3CodeClient:
 
 class LocalOrchestrator:
     def __init__(self) -> None:
-        self.engine = os.getenv("COMMAND_CENTRE_ROUTER", "opencode").strip().lower()
+        # Default to Ollama: stateless HTTP routing with no T3 thread spam.
+        # (The T3 router spawned a thread per decision, polluting the thread
+        # list with giant system prompts.) Set COMMAND_CENTRE_ROUTER=opencode
+        # to opt back into T3-thread routing.
+        self.engine = os.getenv("COMMAND_CENTRE_ROUTER", "ollama").strip().lower()
         self.client = T3CodeClient() if self.engine in {"opencode", "t3", "t3code"} else OllamaClient()
 
     @property
