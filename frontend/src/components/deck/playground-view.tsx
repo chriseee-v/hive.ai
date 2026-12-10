@@ -64,6 +64,12 @@ function mapEvents(events: any[], prompt: string, agentName: string): TimedTrace
     else if (type === "task.failed" || type === "task.cancelled") node = { ...node, type: "error", title: type.replace("task.", ""), detail: String(p.error || text || "") };
     else node = { ...node, type: "tool", title: type.replace(/^task\./, "").replaceAll(".", " "), detail: text };
     if (type === "task.started" || type === "task.routing") node.status = "running";
+    // Dedupe identical consecutive reasoning/tool nodes (T3 sometimes stores
+    // the same item twice, which rendered as every step appearing twice).
+    const prev = nodes[nodes.length - 1];
+    if (prev && prev.type === node.type && prev.title === node.title && (prev.detail || "") === (node.detail || "")) {
+      continue;
+    }
     nodes.push(node);
   }
   // Attach real event timestamps (backend task_logs record created_at per

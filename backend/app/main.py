@@ -523,11 +523,15 @@ async def execute(task_id: str) -> None:
         execution_prompt = task.prompt
         if agent.kind == "opencode":
             execution_prompt += (
-                f"\n\n[system] Your Hivedeck task id is {task.id} (env HIVEDECK_PARENT_TASK_ID). "
-                "To use the Hivedeck backend API from your shell, call "
+                f"\n\n[system] Your Hivedeck task id is {task.id}. "
+                "Prefer the hivedeck MCP tools in your catalog (hivedeck_agents, "
+                "hivedeck_brain_query, hivedeck_api) — they are already authenticated. "
+                "Query the brain first for similar past work. "
+                "For direct backend API calls from your shell use "
                 "http://127.0.0.1:8001/api/... with header "
-                "\"Authorization: Bearer $HIVEDECK_DELEGATION_TOKEN\" (already in your env; "
-                "do NOT use the hub port 8787 or look for passwords/tokens on disk). "
+                f"\"Authorization: Bearer {_mint_delegation_ticket(task)}\" "
+                "(do NOT use hub port 8787 or look for passwords/tokens on disk; "
+                "shell env vars from the launcher do not reach your shell). "
                 "If you delegate by POSTing /api/orchestrate, include \"parent_task_id\": "
                 f"\"{task.id}\" in the body so the spawned agent links back to this thread."
             )

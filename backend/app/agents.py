@@ -258,6 +258,87 @@ class HybridWorker:
 
 
 
+def _t3_item_to_trace(typ: str, payload: str) -> dict[str, Any] | None:
+    """Convert one stored T3 turn item to a Hivedeck trace node (or None)."""
+    try:
+        p = json.loads(payload)
+    except Exception:
+        return None
+    if typ == "reasoning":
+        text = str(p.get("text") or "").strip()
+        if not text:
+            return None
+        half = len(text) // 2
+        if half > 40 and text[:half].strip() == text[half:].strip():
+            text = text[:half].strip()
+        return {"kind": "reasoning", "title": "Reasoning", "detail": text[:1800]}
+    if typ == "command_execution":
+        cmd = str(p.get("input") or "").strip()
+        output = str(p.get("output") or "").strip()
+        if not cmd:
+            return None
+        detail = f"$ {cmd}" + (f"\n\n{output}" if output else "")
+        return {"kind": "tool", "title": f"Command: {cmd[:60]}", "detail": detail[:2200]}
+    if typ == "dynamic_tool":
+        name = str(p.get("toolName") or "tool")
+        args = p.get("input")
+        output = p.get("output")
+        detail = json.dumps(args, ensure_ascii=False)[:1200] if args is not None else ""
+        if output:
+            detail += "\n\nOutput:\n" + str(output)[:800]
+        return {"kind": "tool", "title": name, "detail": detail.strip()[:2000]}
+    return None
+
+
+def _t3_db_path() -> str:
+    return os.getenv("COMMAND_CENTRE_T3_DB", str(Path.home() / ".t3" / "userdata" / "statev2.sqlite"))
+
+
+def _max_t3_item_rowid() -> int:
+    db = _t3_db_path()
+    if not Path(db).is_file():
+        return 0
+    import sqlite3
+
+    con = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=5)
+    try:
+        row = con.execute("SELECT COALESCE(MAX(rowid), 0) FROM orchestration_v2_projection_turn_items").fetchone()
+        return int(row[0] or 0) if row else 0
+    except Exception:
+        return 0
+    finally:
+        con.close()
+
+
+def _read_t3_items_since(since_rowid: int, limit: int = 100) -> tuple[list[dict[str, Any]], int]:
+    """New turn items inserted after ``since_rowid`` (live trace polling)."""
+    db = _t3_db_path()
+    if not Path(db).is_file():
+        return [], since_rowid
+    import sqlite3
+
+    con = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=5)
+    try:
+        rows = con.execute(
+            "SELECT rowid, type, payload_json FROM orchestration_v2_projection_turn_items "
+            "WHERE rowid > ? AND type IN ('reasoning','command_execution','dynamic_tool') "
+            "ORDER BY rowid ASC LIMIT ?",
+            (since_rowid, limit),
+        ).fetchall()
+    except Exception:
+        return [], since_rowid
+    finally:
+        con.close()
+    items: list[dict[str, Any]] = []
+    last = since_rowid
+    for rowid, typ, payload in rows:
+        last = int(rowid)
+        item = _t3_item_to_trace(str(typ), str(payload))
+        if item:
+            items.append(item)
+    return items, last
+
+
 def _read_t3_items(thread_id: str, limit: int = 120) -> list[dict[str, Any]]:
     """Read a T3 thread's turn items (read-only) for the Hivedeck trace.
 
@@ -282,37 +363,14 @@ def _read_t3_items(thread_id: str, limit: int = 120) -> list[dict[str, Any]]:
     items: list[dict[str, Any]] = []
     seen_items: set[tuple[str, str]] = set()
     for typ, status, payload in reversed(rows):
-        try:
-            p = json.loads(payload)
-        except Exception:
+        item = _t3_item_to_trace(str(typ), str(payload))
+        if not item:
             continue
-        if typ == "reasoning":
-            text = str(p.get("text") or "").strip()
-            if text:
-                # Collapse an immediately repeated paragraph (model glitch) and
-                # dedupe identical reasoning items stored twice in the thread.
-                half = len(text) // 2
-                if half > 40 and text[:half].strip() == text[half:].strip():
-                    text = text[:half].strip()
-                key = (typ, text[:300])
-                if key in seen_items:
-                    continue
-                seen_items.add(key)
-                items.append({"kind": "reasoning", "title": "Reasoning", "detail": text[:1800]})
-        elif typ == "command_execution":
-            cmd = str(p.get("input") or "").strip()
-            output = str(p.get("output") or "").strip()
-            if cmd:
-                detail = f"$ {cmd}" + (f"\n\n{output}" if output else "")
-                items.append({"kind": "tool", "title": f"Command: {cmd[:60]}", "detail": detail[:2200]})
-        elif typ == "dynamic_tool":
-            name = str(p.get("toolName") or "tool")
-            args = p.get("input")
-            output = p.get("output")
-            detail = json.dumps(args, ensure_ascii=False)[:1200] if args is not None else ""
-            if output:
-                detail += "\n\nOutput:\n" + str(output)[:800]
-            items.append({"kind": "tool", "title": name, "detail": detail.strip()[:2000]})
+        key = (str(typ), str(item.get("detail") or "")[:300])
+        if key in seen_items:
+            continue
+        seen_items.add(key)
+        items.append(item)
     return items
 
 
@@ -375,13 +433,19 @@ class OpenCodeWorker:
         def _start_cmd() -> list[str]:
             seed = prompt
             if self.instructions:
-                # Many built agents' instructions already open with
-                # "You are <name>..." — don't stack a second identical header.
+                # Strip repeated "You are X. Follow these instructions:" header
+                # lines (specs often contain the header twice) before seeding.
                 stripped = self.instructions.lstrip()
+                while True:
+                    m = re.match(r"You are [^\n]{0,80}Follow these instructions:\s*\n", stripped)
+                    if m and stripped[m.end():].lstrip().lower().startswith("you are"):
+                        stripped = stripped[m.end():].lstrip()
+                        continue
+                    break
                 if stripped.lower().startswith(f"you are {self.agent_name.lower()}"):
                     seed = f"{stripped}\n\nTask:\n{prompt}"
                 else:
-                    seed = f"You are {self.agent_name}. Follow these instructions:\n{self.instructions}\n\nTask:\n{prompt}"
+                    seed = f"You are {self.agent_name}. Follow these instructions:\n{stripped}\n\nTask:\n{prompt}"
             return [self.binary, "thread", "start", self.workspace, seed,
                     "--title", self.agent_name, "--wait", "--json",
                     "--provider", "opencode", "--model", self.model]
@@ -402,17 +466,56 @@ class OpenCodeWorker:
                 capture_output=True, text=True, timeout=self.timeout, env=env,
             )
 
+        async def _run_live(cmd: list[str], result_box: dict[str, Any]):
+            """Run the blocking T3 CLI while polling stored turn items so the
+            dashboard trace updates during the run instead of only at the end.
+            The subprocess result lands in result_box (async generators cannot
+            return values)."""
+            since = await asyncio.to_thread(_max_t3_item_rowid)
+            task = asyncio.create_task(_run(cmd))
+            seen: set[str] = set()
+            while not task.done():
+                await asyncio.sleep(3)
+                try:
+                    fresh, since = await asyncio.to_thread(_read_t3_items_since, since)
+                except Exception:
+                    fresh = []
+                for item in fresh:
+                    key = f"{item.get('kind')}|{str(item.get('detail') or '')[:200]}"
+                    if key in seen:
+                        continue
+                    seen.add(key)
+                    yield "[trace] " + json.dumps(item, ensure_ascii=False)
+            result_box["result"] = await task
+
+        async def _exec(cmd: list[str], result_box: dict[str, Any]):
+            async for chunk in _run_live(cmd, result_box):
+                yield chunk
+
+        async def _drive(cmd: list[str], box: dict[str, Any]):
+            async for chunk in _exec(cmd, box):
+                yield chunk
+
         if thread_id:
             yield f"[thinking] Continuing T3 thread for {self.agent_name} ({thread_id})."
-            result = await _run([self.binary, "thread", "send", thread_id, prompt, "--wait", "--json"])
+            box: dict[str, Any] = {}
+            async for chunk in _drive([self.binary, "thread", "send", thread_id, prompt, "--wait", "--json"], box):
+                yield chunk
+            result = box.get("result")
             if result.returncode != 0 and "not found" in ((result.stderr or "") + (result.stdout or "")).lower():
                 # The stored thread no longer exists in T3; start a fresh one.
                 yield f"[thinking] Previous T3 thread is gone; starting a new one for {self.agent_name}..."
                 thread_id = ""
-                result = await _run(_start_cmd())
+                box = {}
+                async for chunk in _drive(_start_cmd(), box):
+                    yield chunk
+                result = box.get("result")
         else:
             yield f"[thinking] Starting a named T3 thread for {self.agent_name}..."
-            result = await _run(_start_cmd())
+            box = {}
+            async for chunk in _drive(_start_cmd(), box):
+                yield chunk
+            result = box.get("result")
 
         if result.returncode != 0:
             raise WorkerError((result.stderr or result.stdout or "OpenCode task failed").strip()[:500])
