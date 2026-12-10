@@ -661,7 +661,7 @@ app.add_middleware(
          r"172\.(1[6-9]|2\d|3[0-1])\.\d{1,3}\.\d{1,3}):30\d{2}$") if _allow_lan else None
     ),
     allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-    allow_headers=["*"],
+    allow_headers=["Authorization", "Content-Type", "Accept", "X-Requested-With"],
     allow_credentials=True,
 )
 

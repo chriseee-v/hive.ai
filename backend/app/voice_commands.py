@@ -26,10 +26,12 @@ KNOWLEDGE = ROOT / "docs" / "DECK-TABS.md"
 TOOL_FILE = Path(os.getenv("HIVEDECK_MCP_TOOL_FILE", str(ROOT / "tools" / "hivedeck-mcp.py")))
 
 # Match the environment used by the deployed MCP service so call_tool() reaches
-# the hub gateway with the same credentials.
+# the hub gateway with the same credentials. Secrets come from the environment
+# only (see .env.example) — never hardcode credentials in source.
 os.environ.setdefault("HIVEDECK_API", HUB_API)
 os.environ.setdefault("HIVEDECK_USER", "admin")
-os.environ.setdefault("HIVEDECK_PASSWORD", "kXj7Za6bLwP1H503qRqTBGAC")
+# When unset, voice tool calls fail with a clear hub-login error instead of
+# silently using a shared default baked into source.
 
 TAB_ALIASES: dict[str, str] = {
     "today": "Today", "home": "Today", "dashboard": "Today",
