@@ -502,6 +502,9 @@ async def execute(task_id: str) -> None:
     agent.state = AgentState.running
     task.status = "running"
     await publish(Event(type="task.started", task_id=task_id, payload={"agent_id": agent.id, "agent": agent.name, "text": f"{agent.name} started.", "snapshot": snapshot(task)}))
+    # Mint once: the same ticket goes to the worker env and into the prompt's
+    # system note (shell env from the launcher does not reach the agent shell).
+    delegation_ticket = _mint_delegation_ticket(task)
     workers = {
         "demo": DemoWorker(), "codex": CodexWorker(), "ollama": OllamaWorker(), "proxy": ProxyWorker(),
         "hybrid": HybridWorker(), "langsearch": LangSearchWorker(),
@@ -516,7 +519,7 @@ async def execute(task_id: str) -> None:
             user_id=task.owner_email,
             model=str(getattr(task, "model", None) or (_AGENT_SPECS.get(task.agent_id, {}) or {}).get("model") or ""),
             parent_task_id=task.id,
-            delegation_token=_mint_delegation_ticket(task),
+            delegation_token=delegation_ticket,
         ),
     }
     try:
@@ -530,10 +533,13 @@ async def execute(task_id: str) -> None:
                 "hivedeck_brain_query, hivedeck_api) — they are already authenticated. "
                 "To spawn subagents, use T3's native delegate_task tool (search the "
                 "catalog for it): children run as linked subagent threads under this "
-                "thread, visible in T3 lineage. "
+                "thread, visible in T3 lineage. Keep the same model as this thread "
+                "when delegating so the child shares the prompt cache (fork). "
+                "Discover Hivedeck agents with the hivedeck_agents MCP tool instead "
+                "of expecting a roster in this prompt. "
                 "For direct backend API calls from your shell use "
                 "http://127.0.0.1:8001/api/... with header "
-                f"\"Authorization: Bearer {_mint_delegation_ticket(task)}\" "
+                f"\"Authorization: Bearer {delegation_ticket}\" "
                 "(do NOT use hub port 8787 or look for passwords/tokens on disk; "
                 "shell env vars from the launcher do not reach your shell). "
                 "If you delegate by POSTing /api/orchestrate, include \"parent_task_id\": "
@@ -575,10 +581,11 @@ async def execute(task_id: str) -> None:
                     f"[id={aid}] instructions={str(spec.get('instructions') or '')[:150]}"
                 )
         agent_roster = ("Agent registry (collaborators available):\n" + "\n".join(roster_lines[:25])) if roster_lines else ""
-        # Plain chat has no way to invoke a collaborator, so listing one only
-        # invites the model to narrate a fake multi-agent conversation.
-        if agent_roster and agent.kind != "ollama":
-            injected.append(agent_roster[:1800])
+        # Deliberately NOT injected into the prompt: the roster is volatile
+        # (changes bust the provider prompt cache and bloat every task).
+        # Agents discover collaborators on demand via the hivedeck_agents MCP
+        # tool — the same catalog-delta pattern OpenClaude uses. The roster
+        # still appears in the trace UI via the brain_context event below.
         # Brain context is actually injected (it previously was only published
         # as a trace event). Dedupe: reuse_block already carries graph lines,
         # so strip the graph section from context_for when reuse has it.
@@ -593,9 +600,15 @@ async def execute(task_id: str) -> None:
         if injected:
             execution_prompt += "\n\n" + "\n\n".join(injected)
         if brain_ctx or agent_roster:
+            # Roster is shown in the trace UI only — never in the prompt
+            # (see above), so it is appended to the event payload here
+            # rather than to `injected`.
+            event_context = "\n\n".join(injected)
+            if agent_roster and agent_roster not in event_context:
+                event_context = f"{event_context}\n\n{agent_roster}" if event_context else agent_roster
             await publish(Event(type="task.brain_context", task_id=task_id, payload={
                 "text": "Second Brain context attached to this run.",
-                "context": "\n\n".join(injected)[:3000],
+                "context": event_context[:3000],
                 "snapshot": snapshot(task),
             }))
         if agent.kind == "ollama" and task.context.strip():
@@ -1734,7 +1747,15 @@ def _write_agent_skill(spec: dict[str, Any]) -> None:
         slug = path.parent.name
         description = str(spec.get("description") or spec.get("name") or slug)[:300]
         body = str(spec.get("instructions") or "").strip()
-        content = f"---\nname: {slug}\ndescription: {description}\n---\n\n{body}\n"
+        # OpenClaude-style agent definition: frontmatter identity + explicit
+        # tool allowlist from the spec (soft-enforced via instructions on the
+        # CLI path, where opencode has no per-thread tool restriction flag).
+        tools = spec.get("tools") if isinstance(spec.get("tools"), list) else []
+        tools_line = ", ".join(str(t) for t in tools if str(t).strip()) or "all tools"
+        content = (
+            f"---\nname: {slug}\ndescription: {description}\n---\n\n"
+            f"Tools: {tools_line}\n\n{body}\n"
+        )
         path.write_text(content, encoding="utf-8")
     except Exception as exc:
         logger.warning("could not write agent skill for %s: %s", spec.get("id"), exc)
