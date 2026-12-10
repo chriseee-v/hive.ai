@@ -48,36 +48,25 @@ export function BrainView() {
 
   const stats = brain.stats || {};
 
-  const CATEGORIES = [
-    { key: "activity", label: "Activity", dot: "bg-primary", hex: "#ffffff", opacity: 1 },
-    { key: "task_outcome", label: "Outcomes", dot: "bg-foreground", hex: "#d4d4d4", opacity: 0.75 },
-    { key: "voice_fact", label: "Voice", dot: "bg-foreground", hex: "#a3a3a3", opacity: 0.45 },
-    { key: "fact", label: "Facts", dot: "bg-muted-foreground", hex: "#8a8a8a", opacity: 1 },
-    { key: "source", label: "Sources", dot: "bg-muted-foreground", hex: "#737373", opacity: 0.65 },
-    { key: "wiki", label: "Wiki", dot: "bg-muted-foreground", hex: "#5c5c5c", opacity: 0.35 },
-  ] as const;
-  const categoryOf = (label: string) => CATEGORIES.find((c) => c.key === label) || CATEGORIES[3]!;
-
-  const graph = useMemo(() => {
-    // Real knowledge-graph entities when available; facts/notes only as a
-    // fallback for tenants whose graph is still empty.
-    const entities: any[] = brain.graph?.entities || [];
-    if (entities.length) {
-      return entities.map((e) => ({ id: e.entity_key || e.id, label: e.entity_type || "entity", text: e.name }));
-    }
-    const facts: Fact[] = (brain.facts || []).filter((f) => f.kind !== "activity").slice(0, 60);
-    const notes: Note[] = [...(brain.sources || []), ...(brain.wiki || [])].slice(0, 30);
-    return [
-      ...facts.map((f) => ({ id: f.id, label: f.kind || "fact", text: f.text })),
-      ...notes.map((n) => ({ id: n.id, label: n.area, text: n.title })),
-    ];
-  }, [brain.facts, brain.sources, brain.wiki, brain.graph]);
-
-  const countFor = (key: string) => {
-    if (key === "source") return (brain.sources || []).length;
-    if (key === "wiki") return (brain.wiki || []).length;
-    return ((brain.facts || []) as Fact[]).filter((f) => (f.kind || "fact") === key).length;
+  // The globe renders ONLY the knowledge graph: entities are nodes, real
+  // relations are edges. Fact/activity stores are not plotted or counted.
+  const entities: any[] = brain.graph?.entities || [];
+  const relations: any[] = brain.graph?.relations || [];
+  const typeCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const e of entities) counts.set(e.entity_type || "entity", (counts.get(e.entity_type || "entity") || 0) + 1);
+    return [...counts.entries()].map(([key, count]) => ({ key, label: key, count }));
+  }, [brain.graph]);
+  const TYPE_COLORS = ["#ffffff", "#d4d4d4", "#a3a3a3", "#8a8a8a", "#737373", "#bfbfbf"];
+  const colorForType = (label: string) => {
+    const idx = typeCounts.findIndex((t) => t.key === label);
+    return TYPE_COLORS[(idx < 0 ? 5 : idx) % TYPE_COLORS.length];
   };
+
+  const graph = useMemo(
+    () => entities.map((e) => ({ id: e.entity_key || e.id, label: e.entity_type || "entity", text: e.name })),
+    [brain.graph],
+  );
 
   // 3D particle sphere: each brain entry glows near its category anchor.
   const sphereDots = useMemo(() => {
@@ -86,16 +75,8 @@ export function BrainView() {
       for (let i = 0; i < id.length; i++) { h ^= id.charCodeAt(i); h = Math.imul(h, 16777619) >>> 0; }
       return h / 4294967295;
     };
-    const ANCHORS: Record<string, { lat: number; lng: number }> = {
-      activity: { lat: 35, lng: 0 },
-      task_outcome: { lat: -25, lng: 45 },
-      voice_fact: { lat: 15, lng: 100 },
-      fact: { lat: -35, lng: 150 },
-      source: { lat: 25, lng: -110 },
-      wiki: { lat: -20, lng: -55 },
-    };
-    return graph.map((n) => {
-      const a = ANCHORS[n.label] || ANCHORS["fact"] || { lat: 0, lng: 0 };
+    return graph.map((n, idx) => {
+      const a = { lat: -60 + (idx % 5) * 30, lng: -150 + (idx % 4) * 90 };
       // Spread across the whole sphere with a slight pull toward the category
       // anchor, so clusters are visible without becoming dense blobs.
       const spreadLat = -78 + geo(n.id, 1) * 156;
@@ -104,10 +85,10 @@ export function BrainView() {
         id: n.id,
         lat: Math.max(-85, Math.min(85, spreadLat * 0.82 + a.lat * 0.18)),
         lng: spreadLng * 0.82 + a.lng * 0.18,
-        color: categoryOf(n.label).hex,
+        color: colorForType(n.label),
       };
     });
-  }, [graph]);
+  }, [graph]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const globeLocations = useMemo(
     () => sphereDots.map((d) => ({
@@ -122,47 +103,24 @@ export function BrainView() {
   );
 
   const globeConnections = useMemo(() => {
-    // Real graph edges first; invented layout links only as fallback.
-    const relations: any[] = brain.graph?.relations || [];
     const ids = new Set(sphereDots.map((d) => d.id));
-    const real = relations
+    return relations
       .filter((r) => ids.has(r.from_key) && ids.has(r.to_key))
       .map((r, i) => ({ id: `e${i}`, from: r.from_key, to: r.to_key, color: "#a3a3a3" }));
-    if (real.length) return real;
-    if (sphereDots.length < 2) return [];
-    const hash = (s: string) => {
-      let h = 2166136261;
-      for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619) >>> 0; }
-      return h;
-    };
-    const rows: { id: string; from: string; to: string; color?: string }[] = [];
-    const used = new Set<string>();
-    let i = 0;
-    let guard = 0;
-    while (rows.length < Math.min(18, sphereDots.length) && guard++ < 400) {
-      const a = sphereDots[hash(`a${i}`) % sphereDots.length]!;
-      const b = sphereDots[hash(`b${i}`) % sphereDots.length]!;
-      i++;
-      if (a.id === b.id) continue;
-      const key = `${a.id}-${b.id}`;
-      const rev = `${b.id}-${a.id}`;
-      if (used.has(key) || used.has(rev)) continue;
-      used.add(key);
-      rows.push({ id: `r${rows.length}`, from: a.id, to: b.id, color: a.color });
-    }
-    return rows;
   }, [sphereDots, brain.graph]);
 
   const categoryItems = useMemo<{ id: string; title: string; text: string; meta: string; note?: Note }[]>(() => {
     if (!categoryOpen) return [];
-    if (categoryOpen === "source" || categoryOpen === "wiki") {
-      const rows: Note[] = categoryOpen === "source" ? brain.sources || [] : brain.wiki || [];
-      return rows.map((n) => ({ id: n.id, title: n.title, text: n.snippet || "", meta: n.area, note: n }));
-    }
-    return ((brain.facts || []) as Fact[])
-      .filter((f) => (f.kind || "fact") === categoryOpen)
-      .map((f) => ({ id: f.id, title: f.kind, text: f.text, meta: `${f.source}${f.created_at ? ` • ${new Date(f.created_at).toLocaleString()}` : ""}` }));
-  }, [categoryOpen, brain]);
+    return entities
+      .filter((e) => (e.entity_type || "entity") === categoryOpen)
+      .map((e) => {
+        const rels = relations.filter((r) => r.from_key === e.entity_key || r.to_key === e.entity_key);
+        const text = rels.length
+          ? rels.map((r) => `${r.from_name} --${r.relation}--> ${r.to_name}${r.fact ? ` (${r.fact})` : ""}`).join("\n")
+          : "(no relations yet)";
+        return { id: e.entity_key || e.id, title: e.name, text, meta: e.entity_type || "entity" };
+      });
+  }, [categoryOpen, brain.graph]);
 
   const openCategory = (key: string) => { setOpenedNote(null); setCategoryOpen(key); };
 
@@ -172,28 +130,29 @@ export function BrainView() {
         <GeoGlobe
           locations={globeLocations}
           connections={globeConnections}
-          onHoverNode={(loc) => setHovered(loc ? { label: categoryOf(loc.label).label, text: loc.text || "" } : null)}
+          onHoverNode={(loc) => setHovered(loc ? { label: loc.label || "entity", text: loc.text || "" } : null)}
           className="absolute inset-0 h-full w-full"
         />
       )}
       <div className="absolute left-6 top-1/2 z-10 flex w-[170px] -translate-y-1/2 flex-col justify-center rounded-md border border-border/40 bg-background/70 p-3 backdrop-blur-sm">
-          <div className="flex items-center gap-2 font-mono text-[10px] tracking-widest text-muted-foreground"><Network size={13} />NEURAL GLOBE</div>
-          <div className="mt-1 text-2xl font-semibold">{graph.length} nodes</div>
-          <div className="text-xs text-muted-foreground">Drag the globe to spin it</div>
+          <div className="flex items-center gap-2 font-mono text-[10px] tracking-widest text-muted-foreground"><Network size={13} />KNOWLEDGE GRAPH</div>
+          <div className="mt-1 text-2xl font-semibold">{entities.length} entities</div>
+          <div className="text-xs text-muted-foreground">{relations.length} relations · drag to spin</div>
           <ul className="mt-4 space-y-1">
-            {CATEGORIES.map((c) => (
+            {typeCounts.map((c) => (
               <li key={c.key}>
                 <button
                   type="button"
                   onClick={() => openCategory(c.key)}
                   className="flex w-full items-center gap-2 rounded px-1 py-1 font-mono text-[10px] text-muted-foreground hover:bg-muted/30 hover:text-foreground"
-                  title={`Open ${c.label}`}
+                  title={`Open ${c.label} entities`}
                 >
-                  <span className={`h-2 w-2 rounded-full ${c.dot}`} style={{ opacity: c.opacity }} />
-                  <span>{c.label}</span><span className="ml-auto">{countFor(c.key)}</span>
+                  <span className="h-2 w-2 rounded-full" style={{ background: colorForType(c.key) }} />
+                  <span>{c.label}</span><span className="ml-auto">{c.count}</span>
                 </button>
               </li>
             ))}
+            {typeCounts.length === 0 && <li className="px-1 py-1 text-[10px] text-muted-foreground">Graph is empty — facts and outcomes build it as they are learned.</li>}
           </ul>
       </div>
       <div
@@ -208,7 +167,7 @@ export function BrainView() {
           <div className="max-h-[80vh] w-full max-w-2xl overflow-auto rounded-lg border border-border bg-card p-4" onClick={(e) => e.stopPropagation()}>
             <div className="mb-3 flex items-center justify-between gap-3">
               <div>
-                <div className="font-mono text-[10px] tracking-widest text-muted-foreground">BRAIN CATEGORY</div>
+                <div className="font-mono text-[10px] tracking-widest text-muted-foreground">GRAPH ENTITIES</div>
                 <h3 className="text-lg font-semibold capitalize">{categoryOpen.replaceAll("_", " ")} <span className="text-sm font-normal text-muted-foreground">({categoryItems.length})</span></h3>
               </div>
               <div className="flex gap-2">
