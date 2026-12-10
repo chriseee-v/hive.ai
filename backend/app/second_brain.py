@@ -212,7 +212,7 @@ def view(q: str = "", tenant_id: str | None = None) -> dict[str, Any]:
     root = _root(tenant_id)
     try:
         knowledge_graph.use_tenant(tenant_id)
-        graph = knowledge_graph.inspect(q=q, limit=60)
+        graph = knowledge_graph.inspect(query=q, limit=60)
     except Exception:
         graph = {"entities": [], "relations": [], "stats": {}}
     return {
