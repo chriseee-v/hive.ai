@@ -110,6 +110,7 @@ function MinimalTrace({ nodes, label, defaultOpen }: { nodes: TraceNode[]; label
         <div className="mt-1 space-y-1">
           {nodes.map((n, i) => (
             <div key={n.id || i}>
+              <span className="text-muted-foreground">{n.type === "tool" ? "tool · " : n.type === "reasoning" ? "thinking · " : n.type === "error" ? "error · " : ""}</span>
               <span className="text-foreground/80">{n.title || n.type}</span>
               {n.status === "running" && <span className="text-muted-foreground"> · running</span>}
               {n.detail && <div className="whitespace-pre-wrap text-muted-foreground">{n.detail}</div>}

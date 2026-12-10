@@ -429,6 +429,17 @@ class OpenCodeWorker:
 
         threads = store.read_json("t3_agent_threads.json", {}) or {}
         thread_id = str(threads.get(self.thread_key, "") or "")
+        # Thread rotation = our compaction for OpenCode threads: T3's idle
+        # compaction is Claude-only, and provider sessions compact natively,
+        # but an ever-growing thread still bloats context. After N sends,
+        # start a fresh thread (the skill/instructions prefix re-seeds it, so
+        # provider prompt cache stays warm on the stable prefix).
+        thread_runs = store.read_json("t3_agent_thread_runs.json", {}) or {}
+        run_count = int(thread_runs.get(self.thread_key, 0) or 0) if isinstance(thread_runs, dict) else 0
+        if thread_id and run_count >= 25:
+            yield f"[thinking] Rotating long-lived T3 thread for {self.agent_name} after {run_count} runs (fresh context)."
+            thread_id = ""
+            run_count = 0
 
         def _start_cmd() -> list[str]:
             seed = prompt
@@ -529,6 +540,11 @@ class OpenCodeWorker:
         if new_thread:
             threads[self.thread_key] = new_thread
             store.write_json("t3_agent_threads.json", threads)
+        try:
+            thread_runs[self.thread_key] = run_count + 1
+            store.write_json("t3_agent_thread_runs.json", thread_runs)
+        except Exception:
+            pass
         # Systematic tracing: read the real T3 turn items (reasoning, commands,
         # tool calls with inputs and outputs) so the UI shows what happened.
         trace_thread = new_thread or thread_id
