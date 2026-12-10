@@ -85,6 +85,7 @@ export function PlaygroundView({ onBuild }: { onBuild?: () => void }) {
   const updateTrace = (rows: TraceNode[]) => { traceRef.current = rows; setTrace(rows); };
   const [traceLabel, setTraceLabel] = useState("");
   const [micBusy, setMicBusy] = useState(false);
+  const [deletedIds, setDeletedIds] = useState<Set<string>>(new Set());
   const [micNote, setMicNote] = useState("");
   const messagesRef = useRef<Msg[]>([]);
   const messagesAgentRef = useRef("");
@@ -225,6 +226,7 @@ export function PlaygroundView({ onBuild }: { onBuild?: () => void }) {
   const send = async () => {
     const text = prompt.trim();
     if (!text || !agent || busy) return;
+    setDeletedIds((prev) => { const next = new Set(prev); next.delete(agent.id); return next; });
     setBusy(true); setError(""); setPrompt("");
     commitMessages([...messagesRef.current, { role: "user", text }], agent.id);
     updateTrace(mapEvents([], text, agent.name));
@@ -265,6 +267,7 @@ export function PlaygroundView({ onBuild }: { onBuild?: () => void }) {
   };
 
   const newConversation = () => {
+    if (agent) setDeletedIds((prev) => { const next = new Set(prev); next.delete(agent.id); return next; });
     commitMessages([]); updateTrace([]);
     if (agent) {
       void savePlaygroundChat(agent.id, agent.name, []).catch(() => {});
@@ -275,19 +278,30 @@ export function PlaygroundView({ onBuild }: { onBuild?: () => void }) {
 
   const deleteConversation = async (agentId: string) => {
     if (!window.confirm("Delete this conversation?")) return;
-    try { await deletePlaygroundChat(agentId); } catch {}
-    try { await j("DELETE", `/api/playground/conversations?agent_id=${encodeURIComponent(agentId)}`); } catch {}
+    // Optimistically hide the row (including when it's the selected agent —
+    // convRows otherwise re-adds `selected` unconditionally).
+    setDeletedIds((prev) => new Set(prev).add(agentId));
+    setConversations((prev) => prev.filter((c) => c.agent_id !== agentId));
     if (agentId === selected) { commitMessages([]); updateTrace([]); }
+    let failed = "";
+    try { await deletePlaygroundChat(agentId); } catch (e: any) { failed = e?.message || "cloud copy"; }
+    try { await j("DELETE", `/api/playground/conversations?agent_id=${encodeURIComponent(agentId)}`); }
+    catch (e: any) { failed = e?.message || "server copy"; }
+    if (failed) {
+      setDeletedIds((prev) => { const next = new Set(prev); next.delete(agentId); return next; });
+      setError(`Could not delete conversation (${failed}). It has been restored.`);
+    }
     await loadConversations();
   };
 
   const convByAgent = useMemo(() => new Map(conversations.map((c) => [c.agent_id, c])), [conversations]);
   const convRows = useMemo(() => {
     const ids = new Set<string>([...conversations.map((c) => c.agent_id), ...(selected ? [selected] : [])]);
+    for (const id of deletedIds) ids.delete(id);
     return [...ids]
       .map((id) => ({ agent_id: id, agent: agents.find((a) => a.id === id), conv: convByAgent.get(id) }))
       .sort((a, b) => String(b.conv?.updated_at || "").localeCompare(String(a.conv?.updated_at || "")));
-  }, [conversations, agents, selected]);
+  }, [conversations, agents, selected, deletedIds]);
 
   return (
     <>
