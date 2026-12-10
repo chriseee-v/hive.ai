@@ -19,7 +19,9 @@ WINDOWS_INTENT_TERMS = (
     "bluetooth", "clipboard", "take a screenshot",
     "camera", "microphone", "browser", "downloads", "open downloads", "open browser", "open my browser", "powershell",
     "new file", "create file", "make a file", "write a file", "save a file",
-    "type in", "type", "write", "enter", "click", "press a key", "keyboard",
+    # NOTE: bare verbs like "write"/"type"/"enter" were removed — they routed
+    # ordinary writing requests ("write a haiku") to the desktop agent.
+    "type in", "click", "press a key", "keyboard",
 )
 WEB_INTENT_TERMS = (
     "search the web", "search online", "look up", "lookup", "latest", "current",
@@ -66,6 +68,19 @@ SECURITY_INTENT_TERMS = (
     "security agent", "vulnerability", "vulnerabilities", "penetration test",
     "harden the", "harden this", "secure this system", "check security",
 )
+
+
+CODING_INTENT_TERMS = (
+    "code", "coding", "function", "bug", "fix the", "refactor", "repository",
+    "repo", "script", "program", "implement", "debug", "test the", "build a",
+    "create a file", "edit the file", "python", "javascript", "typescript",
+)
+
+
+def is_coding_request(prompt: str) -> bool:
+    """Coding/repo work must spawn the real OpenCode agent, not chat Ollama."""
+    lowered = " ".join(prompt.lower().split())
+    return any(term in lowered for term in CODING_INTENT_TERMS)
 
 
 def is_security_request(prompt: str) -> bool:
@@ -223,14 +238,14 @@ class LocalOrchestrator:
         return []
 
     async def route(self, prompt: str) -> Route:
-        system = """You are the router for an AI Command Centre. Return JSON only with keys: mode, agent_id, reason, plan. mode must be local, cloud, or both. agent_id must be ollama, proxy, or hybrid. Use local/ollama for general reasoning, drafting, summarization, and private/offline work. Use cloud/proxy for difficult coding, repository inspection, tool use, or tasks explicitly needing the stronger Codex model. Use both/hybrid when local analysis or planning should be passed to the cloud agent for execution or review. Never choose cloud merely because a task is conversational. Keep plan to at most 4 short steps. Never claim an action was performed."""
+        system = """You are the router for an AI Command Centre. Return JSON only with keys: mode, agent_id, reason, plan. mode must be local, cloud, or both. agent_id must be ollama, proxy, hybrid, or opencode. Use local/ollama for general reasoning, drafting, summarization, and private/offline work. Use opencode (the real T3 Code agent) for coding, repository inspection, file edits, shell/tool work, or multi-step execution tasks. Use cloud/proxy for tasks explicitly needing the stronger Codex model. Use both/hybrid when local analysis or planning should be passed to the cloud agent for execution or review. Never choose cloud merely because a task is conversational. Keep plan to at most 4 short steps. Never claim an action was performed."""
         try:
             raw = await self.client.chat([{"role": "system", "content": system}, {"role": "user", "content": prompt}])
             start, end = raw.find("{"), raw.rfind("}")
             data = json.loads(raw[start:end + 1]) if start >= 0 and end > start else {}
             fallback = self._fallback(prompt)
             mode = data.get("mode") if data.get("mode") in {"local", "cloud", "both"} else fallback.mode
-            agent_id = data.get("agent_id") if data.get("agent_id") in {"ollama", "proxy", "hybrid"} else fallback.agent_id
+            agent_id = data.get("agent_id") if data.get("agent_id") in {"ollama", "proxy", "hybrid", "opencode"} else fallback.agent_id
             return Route(mode=mode, agent_id=agent_id, reason=str(data.get("reason", "Local model route")), plan=self._plan(data.get("plan", [])))
         except (WorkerError, json.JSONDecodeError, TypeError, ValueError):
             return self._fallback(prompt)
@@ -266,7 +281,7 @@ class LocalOrchestrator:
         # Live MCP discovery happens only after approval inside the desktop worker.
         # Starting uvx merely to decide a route made every request visibly slow.
         tool_help = "\n".join(f"- {item['name']}: {item['description']}" for item in tools)
-        system = f"""You are the local AI Command Centre orchestrator running on Windows. Return one JSON object with keys needs_action, mode, agent_id, reason, plan, tool, arguments. needs_action is true whenever the user wants the computer checked or changed, including questions such as 'is Docker installed?', 'check whether X is running', 'open...', 'start...', or 'show me...'. Such requests are actions even when phrased as questions. For normal advice set needs_action=false and tool=null. mode is local/cloud/both. agent_id is ollama/proxy/hybrid. Choose only an exact tool name from this live registered tool list and use its stated argument names:
+        system = f"""You are the local AI Command Centre orchestrator running on Windows. Return one JSON object with keys needs_action, mode, agent_id, reason, plan, tool, arguments. needs_action is true whenever the user wants the computer checked or changed, including questions such as 'is Docker installed?', 'check whether X is running', 'open...', 'start...', or 'show me...'. Such requests are actions even when phrased as questions. For normal advice set needs_action=false and tool=null. mode is local/cloud/both. agent_id is ollama/proxy/hybrid/opencode. Use agent_id=opencode for coding, repository, file-edit or shell execution tasks (the real T3 Code agent). Choose only an exact tool name from this live registered tool list and use its stated argument names:
 {tool_help}
 Any request involving the Windows computer, a Windows app, desktop UI, timer, reminder, system setting, installed program, local process, screenshot, shell, file explorer, or Docker must use tool=windows_mcp_task with arguments={{"request": exact original user request}}. Do not substitute another tool for those requests. If needs_action=true but you cannot confidently choose a registered tool, set tool=null; Luna can help choose. Only broad or irreversible deletion requires human approval; ordinary actions should run directly. Never claim a tool has run."""
         try:
@@ -287,7 +302,7 @@ Any request involving the Windows computer, a Windows app, desktop UI, timer, re
             return fallback, None
         fallback = self._fallback(prompt)
         mode = data.get("mode") if data.get("mode") in {"local", "cloud", "both"} else fallback.mode
-        agent_id = data.get("agent_id") if data.get("agent_id") in {"ollama", "proxy", "hybrid"} else fallback.agent_id
+        agent_id = data.get("agent_id") if data.get("agent_id") in {"ollama", "proxy", "hybrid", "opencode"} else fallback.agent_id
         route = Route(agent_id, mode, str(data.get("reason", "Chosen by the local orchestrator")), self._plan(data.get("plan", [])))
         tool_name = data.get("tool")
         allowed = {item["name"] for item in tools}

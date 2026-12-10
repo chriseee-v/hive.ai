@@ -479,8 +479,27 @@ export function PlaygroundView({ onBuild }: { onBuild?: () => void }) {
               {error && <div className="text-xs text-destructive">{error}</div>}
             </div>
             <div className="sticky bottom-0 flex justify-between gap-2 border-t border-border bg-card px-4 py-3">
-              <Button variant="outline" onClick={() => setEditing(false)}>Cancel</Button>
-              <Button onClick={() => { void save().then(() => setEditing(false)); }} disabled={!isBuilt}>Save changes</Button>
+              <Button
+                variant="destructive"
+                disabled={!isBuilt}
+                onClick={async () => {
+                  if (!window.confirm(`Delete agent ${form.name || selected} permanently? This also removes its conversations.`)) return;
+                  try {
+                    await j("DELETE", `/api/agents/${encodeURIComponent(selected)}`);
+                    setEditing(false);
+                    setDeletedIds((prev) => new Set(prev).add(selected));
+                    pickAgent("opencode");
+                    await load();
+                    await loadConversations();
+                  } catch (e: any) { setError(e?.message || "Could not delete agent"); }
+                }}
+              >
+                Delete agent
+              </Button>
+              <div className="flex gap-2">
+                <Button variant="outline" onClick={() => setEditing(false)}>Cancel</Button>
+                <Button onClick={() => { void save().then(() => setEditing(false)); }} disabled={!isBuilt}>Save changes</Button>
+              </div>
             </div>
           </div>
         </div>

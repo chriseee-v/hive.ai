@@ -363,7 +363,13 @@ class OpenCodeWorker:
         def _start_cmd() -> list[str]:
             seed = prompt
             if self.instructions:
-                seed = f"You are {self.agent_name}. Follow these instructions:\n{self.instructions}\n\nTask:\n{prompt}"
+                # Many built agents' instructions already open with
+                # "You are <name>..." — don't stack a second identical header.
+                stripped = self.instructions.lstrip()
+                if stripped.lower().startswith(f"you are {self.agent_name.lower()}"):
+                    seed = f"{stripped}\n\nTask:\n{prompt}"
+                else:
+                    seed = f"You are {self.agent_name}. Follow these instructions:\n{self.instructions}\n\nTask:\n{prompt}"
             return [self.binary, "thread", "start", self.workspace, seed,
                     "--title", self.agent_name, "--wait", "--json",
                     "--provider", "opencode", "--model", self.model]

@@ -63,7 +63,7 @@ from fastapi.responses import JSONResponse, Response, StreamingResponse
 
 from .agents import CodexWorker, DemoWorker, HandySTT, HybridWorker, LangSearchWorker, OllamaWorker, OpenCodeWorker, ProxyWorker, SecurityWorker, WorkerError, handy_stt
 from .models import Agent, AgentState, ApprovalDecision, Event, Task, TaskCreate
-from .orchestrator import LocalOrchestrator, OllamaClient, is_docker_request, is_security_request, is_web_request, is_windows_request
+from .orchestrator import LocalOrchestrator, OllamaClient, is_coding_request, is_docker_request, is_security_request, is_web_request, is_windows_request
 from .local_tools import ToolProposal, catalog as local_tool_catalog, execute as execute_local_tool, requires_approval, requires_major_deletion_approval
 from .memory import context_for, ensure_procedural_seed, learn_procedure_from_success, recall_procedural, remember_task_outcome, should_recall_context, should_recall_procedural, status as memory_status
 from .openclaw_agent import status as openclaw_status
@@ -502,6 +502,9 @@ async def execute(task_id: str) -> None:
         # know another exists and decide to collaborate with it.
         roster_lines: list[str] = []
         for aid, spec in _AGENT_SPECS.items():
+            # Only suggest agents that can actually run: enabled, and not self.
+            if aid == task.agent_id or spec.get("enabled") is False:
+                continue
             spec_tenant = str(spec.get("tenant_id") or "")
             if (task.tenant_id and spec_tenant == task.tenant_id) or (
                 spec.get("owner_email") and spec.get("owner_email") == task.owner_email
@@ -1181,6 +1184,7 @@ async def orchestrate(body: TaskCreate, request: Request):
         or is_docker_request(body.prompt)
         or is_web_request(body.prompt)
         or is_security_request(body.prompt)
+        or is_coding_request(body.prompt)
     ):
         task = Task(
             id=str(uuid.uuid4()), prompt=body.prompt, context=body.context,
@@ -2808,6 +2812,27 @@ async def delete_agent(agent_id: str, request: Request):
     agents.pop(agent_id, None)
     _AGENT_SPECS.pop(agent_id, None)
     _save_built_agents()
+    # Clean up the deleted agent's playground conversations + T3 thread
+    # mappings for the caller's tenant so orphan rows don't linger in the list.
+    try:
+        data = store.read_json("playground_conversations.json", {}) or {}
+        if isinstance(data, dict):
+            tenant_rows = dict(data.get(spec.get("tenant_id", "") or u["tenant_id"]) or {})
+            if tenant_rows.pop(agent_id, None) is not None:
+                data[spec.get("tenant_id", "") or u["tenant_id"]] = tenant_rows
+                store.write_json("playground_conversations.json", data)
+    except Exception:
+        pass
+    try:
+        threads = store.read_json("t3_agent_threads.json", {}) or {}
+        if isinstance(threads, dict):
+            doomed = [k for k in threads if _thread_key_owner(str(k))[1] == agent_id]
+            for key in doomed:
+                threads.pop(key, None)
+            if doomed:
+                store.write_json("t3_agent_threads.json", threads)
+    except Exception:
+        pass
     return {"ok": True, "id": agent_id}
 
 

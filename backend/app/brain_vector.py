@@ -273,7 +273,7 @@ def reuse_block(query: str, tenant: str | None = None, limit: int = 3) -> str:
             return "\n".join(lines)
     except Exception:
         pass
-    hits = search(query, tenant, limit=limit, min_score=0.45)
+    hits = search(query, tenant, limit=limit, min_score=0.55)
     if not hits:
         return ""
     lines = ["Second Brain reusable outcomes (reuse/adapt these instead of starting from scratch):"]
