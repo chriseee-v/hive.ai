@@ -524,9 +524,13 @@ async def execute(task_id: str) -> None:
         if agent.kind == "opencode":
             execution_prompt += (
                 f"\n\n[system] Your Hivedeck task id is {task.id}. "
-                "Prefer the hivedeck MCP tools in your catalog (hivedeck_agents, "
+                "FIRST query the brain (MCP hivedeck_brain_query) for similar past work "
+                "and reuse proven approaches. "
+                "PREFER the hivedeck MCP tools in your catalog (hivedeck_agents, "
                 "hivedeck_brain_query, hivedeck_api) — they are already authenticated. "
-                "Query the brain first for similar past work. "
+                "To spawn subagents, use T3's native delegate_task tool (search the "
+                "catalog for it): children run as linked subagent threads under this "
+                "thread, visible in T3 lineage. "
                 "For direct backend API calls from your shell use "
                 "http://127.0.0.1:8001/api/... with header "
                 f"\"Authorization: Bearer {_mint_delegation_ticket(task)}\" "
