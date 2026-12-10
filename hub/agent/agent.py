@@ -110,7 +110,8 @@ def _system_status() -> dict:
         "cpu_percent": psutil.cpu_percent(interval=0.1),
         "memory": {"total": vm.total, "used": vm.used, "percent": vm.percent},
         "disk": {"total": disk.total, "used": disk.used, "percent": disk.percent},
-        "capabilities": CAPABILITIES,
+        "capabilities": CAPABILITIES + (["mcp"] if _mcp_registered() else []),
+        "mcp_registered": _mcp_registered(),
         "agent_version": "2.0.0",
     }
     _status_cache.update(t=now, v=result)
@@ -430,6 +431,74 @@ async def handle(msg: dict, client: httpx.AsyncClient) -> dict:
         return {"error": str(exc), "traceback": traceback.format_exc()[-2000:]}
 
 
+# --- MCP self-provisioning ---------------------------------------------------
+# Pairing alone does not install the Hivedeck MCP server into local AI clients
+# (join.ps1 does that manually). On every agent start, register it when the
+# tool ships in this repo so a connected Windows device is MCP-ready without
+# extra setup. Best effort: failures are logged, never block pairing.
+_MCP_CHECK_CACHE: dict[str, Any] = {"t": 0.0, "v": False}
+
+
+def _repo_root() -> Path:
+    return Path(__file__).resolve().parents[2]
+
+
+def _mcp_registered() -> bool:
+    now = time.monotonic()
+    if _MCP_CHECK_CACHE["v"] and now - _MCP_CHECK_CACHE["t"] < 60:
+        return True
+    import shutil
+
+    found = shutil.which("hivedeck-mcp") is not None
+    if not found:
+        marker = _repo_root() / ".hivedeck-mcp-registered"
+        found = marker.exists()
+    if not found:
+        # Look for our server name in common client configs.
+        home = Path.home()
+        candidates = [
+            home / ".config" / "opencode" / "opencode.json",
+            home / ".claude.json",
+            home / "AppData" / "Roaming" / "Claude" / "claude_desktop_config.json",
+            home / "AppData" / "Roaming" / "Code" / "User" / "globalStorage" / "saoudrizwan.claude-dev" / "settings" / "cline_mcp_settings.json",
+        ]
+        for cfg in candidates:
+            try:
+                if cfg.exists() and "hivedeck-mcp" in cfg.read_text(encoding="utf-8", errors="ignore"):
+                    found = True
+                    break
+            except Exception:
+                continue
+    _MCP_CHECK_CACHE.update(t=now, v=found)
+    return found
+
+
+def _ensure_mcp_registered() -> bool:
+    """Register hivedeck-mcp into local AI clients if the tool is present."""
+    tool = _repo_root() / "tools" / "hivedeck-mcp.py"
+    if not tool.exists():
+        log("WARN", f"MCP tool not found at {tool}; skipping registration")
+        return False
+    if _mcp_registered():
+        return True
+    try:
+        result = subprocess.run(
+            [sys.executable, str(tool), "--install-config"],
+            capture_output=True, text=True, timeout=60,
+        )
+        log("INFO", f"MCP install-config exit={result.returncode}: {(result.stdout or result.stderr or '')[:300]}")
+        if result.returncode == 0:
+            try:
+                (_repo_root() / ".hivedeck-mcp-registered").write_text("ok\n", encoding="utf-8")
+            except Exception:
+                pass
+            _MCP_CHECK_CACHE.update(t=time.monotonic(), v=True)
+            return True
+    except Exception as exc:
+        log("WARN", f"MCP registration failed: {exc}")
+    return False
+
+
 # --- main loop ---------------------------------------------------------------
 async def _command_handler(ws, msg: dict, client: httpx.AsyncClient) -> None:
     command_id = msg.get("command_id")
@@ -456,6 +525,11 @@ async def agent_loop() -> None:
     async with httpx.AsyncClient(timeout=httpx.Timeout(120, connect=10), limits=httpx.Limits(max_connections=40)) as client:
         _http = client
         token = await pair_if_needed(client)
+        # Self-provision MCP registration on every connect (idempotent).
+        try:
+            await asyncio.to_thread(_ensure_mcp_registered)
+        except Exception as exc:
+            log("WARN", f"MCP registration skipped: {exc}")
         ws_url = HUB_URL.replace("https://", "wss://").replace("http://", "ws://") + f"/ws/agent?token={token}"
         backoff = RECONNECT_MIN
         while not _stop.is_set():
@@ -466,7 +540,8 @@ async def agent_loop() -> None:
                 ) as ws:
                     backoff = RECONNECT_MIN
                     await ws.send(json.dumps({
-                        "type": "hello", "capabilities": CAPABILITIES,
+                        "type": "hello",
+                        "capabilities": CAPABILITIES + (["mcp"] if _mcp_registered() else []),
                         "name": DEVICE_NAME, "version": "2.0.0",
                     }))
                     log("INFO", f"Connected to hub at {HUB_URL}")

@@ -14,6 +14,13 @@ export default defineConfig({
   // no HTTP listener. This deck is served by a Node process on EC2.
   nitro: {
     preset: process.env["NITRO_PRESET"] ?? "node-server",
+    // Cache policy: hashed assets are immutable; HTML/service-worker must
+    // revalidate so a new deploy is never masked by a stale cached shell.
+    routeRules: {
+      "/assets/**": { headers: { "cache-control": "public, max-age=31536000, immutable" } },
+      "/sw.js": { headers: { "cache-control": "no-cache" } },
+      "/**": { headers: { "cache-control": "no-store" } },
+    },
   },
   vite: {
     // Load the project-level .env and expose only the public Supabase key to browser code.
