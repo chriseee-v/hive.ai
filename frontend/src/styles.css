@@ -115,12 +115,12 @@
 .dark {
   color-scheme: dark;
   --radius: 0.5rem;
-  --background: oklch(0.1 0 0);
+  --background: oklch(0 0 0);
   --foreground: oklch(0.96 0 0);
-  --card: oklch(0.2 0 0);
+  --card: oklch(0.04 0 0);
   --card-foreground: oklch(0.96 0 0);
-  --card-2: oklch(0.24 0 0);
-  --popover: oklch(0.2 0 0);
+  --card-2: oklch(0.08 0 0);
+  --popover: oklch(0.04 0 0);
   --popover-foreground: oklch(0.96 0 0);
   --primary: oklch(0.96 0 0);
   --primary-foreground: oklch(0.1 0 0);

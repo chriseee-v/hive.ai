@@ -2,7 +2,7 @@
 import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Bot, Trash2, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { ThinkingState, type TraceNode } from "@/components/ui/ai-thinking-and-tool-calls";
+import type { TraceNode } from "@/components/ui/ai-thinking-and-tool-calls";
 import { Markdown } from "@/components/ui/markdown";
 import { OrbComposer } from "@/components/ui/orb-composer";
 import { commandCentreApi } from "@/lib/command-centre-api";
@@ -87,6 +87,32 @@ function mapEvents(events: any[], prompt: string, agentName: string): TimedTrace
     }
   }
   return nodes;
+}
+
+/** Minimal plain trace: one text line per step, no boxes/icons chrome. */
+function MinimalTrace({ nodes, label, defaultOpen }: { nodes: TraceNode[]; label?: string; defaultOpen?: boolean }) {
+  const [open, setOpen] = useState(Boolean(defaultOpen));
+  if (!nodes.length) return null;
+  const last = nodes[nodes.length - 1];
+  return (
+    <div className="text-[11px] leading-5">
+      <button type="button" onClick={() => setOpen((v) => !v)} className="text-muted-foreground hover:text-foreground">
+        {open ? "▾" : "▸"} {label || "Thinking"} · {nodes.length} step{nodes.length === 1 ? "" : "s"}
+        {!open && last?.title ? <span className="text-foreground/70"> — {last.title}</span> : null}
+      </button>
+      {open && (
+        <div className="mt-1 space-y-1">
+          {nodes.map((n, i) => (
+            <div key={n.id || i}>
+              <span className="text-foreground/80">{n.title || n.type}</span>
+              {n.status === "running" && <span className="text-muted-foreground"> · running</span>}
+              {n.detail && <div className="whitespace-pre-wrap text-muted-foreground">{n.detail}</div>}
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
 }
 
 export function PlaygroundView({ onBuild }: { onBuild?: () => void }) {
@@ -391,7 +417,9 @@ export function PlaygroundView({ onBuild }: { onBuild?: () => void }) {
               <div className="truncate text-xs text-muted-foreground">{agent?.description || "Speak or type to start a conversation with your agent."}</div>
             </div>
             <div className="flex shrink-0 items-center gap-2">
-              {isBuilt && <span className="rounded-full border border-border px-2 py-1 font-mono text-[10px] text-muted-foreground">{cfg?.enabled ? "Auto on" : "Auto off"}</span>}
+              {isBuilt && (cfg?.enabled
+                ? <span className="rounded-full border border-border px-2 py-1 font-mono text-[10px] text-muted-foreground">Enabled</span>
+                : <Button variant="outline" size="sm" disabled={!agent} onClick={async () => { try { await j("PATCH", `/api/agents/${selected}/settings`, { enabled: true }); await load(); } catch (e: any) { setError(e?.message || "Could not enable agent"); } }}>Enable agent</Button>)}
               <div className="flex overflow-hidden rounded-md border border-border" role="group" aria-label="Trace view">
                 {(["list", "gantt"] as const).map((v) => (
                   <button
@@ -428,14 +456,14 @@ export function PlaygroundView({ onBuild }: { onBuild?: () => void }) {
           <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-auto p-4">
             {!messages.length && <div className="grid flex-1 place-items-center text-center text-sm text-muted-foreground"><div><Bot className="mx-auto mb-3 h-10 w-10 opacity-40" /><p>Speak or type to start a conversation with {agent?.name || "your agent"}.</p></div></div>}
             {messages.map((m, i) => (
-              <div key={i} className={`max-w-[90%] rounded-lg border px-3 py-2 text-xs ${m.role === "user" ? "ml-auto border-primary/30 bg-primary/10" : "border-border bg-background/50"}`}>
-                <div className="mb-1 font-mono text-[10px] uppercase tracking-widest text-muted-foreground">{m.role === "user" ? "You" : agent?.name || "Agent"}</div>
+              <div key={i} className={`max-w-[92%] px-1 py-1 text-xs ${m.role === "user" ? "ml-auto text-right" : ""}`}>
+                <div className="mb-0.5 font-mono text-[10px] uppercase tracking-widest text-muted-foreground">{m.role === "user" ? "You" : agent?.name || "Agent"}</div>
                 {m.role === "assistant" ? <Markdown text={m.text} /> : <div className="whitespace-pre-wrap">{m.text}</div>}
                 {m.role === "assistant" && Array.isArray(m.trace) && m.trace.length > 0 && (
-                  <div className="mt-2">
+                  <div className="mt-1 text-left">
                     {traceView === "gantt"
                       ? <TraceGantt nodes={m.trace as TimedTraceNode[]} />
-                      : <ThinkingState nodes={m.trace} workingLabel={agent?.name} defaultExpanded={false} />}
+                      : <MinimalTrace nodes={m.trace} label={agent?.name} defaultOpen={false} />}
                   </div>
                 )}
               </div>
@@ -443,7 +471,7 @@ export function PlaygroundView({ onBuild }: { onBuild?: () => void }) {
             {busy && trace.length > 0 && (
               traceView === "gantt"
                 ? <TraceGantt nodes={trace as TimedTraceNode[]} />
-                : <ThinkingState nodes={trace} workingLabel={traceLabel || `${agent?.kind || "opencode"} • working...`} defaultExpanded />
+                : <MinimalTrace nodes={trace} label={traceLabel || `${agent?.kind || "opencode"} • working...`} defaultOpen />
             )}
             {error && <div className="border border-destructive/30 bg-destructive/5 p-2 text-xs text-destructive">{error}</div>}
           </div>
@@ -494,7 +522,7 @@ export function PlaygroundView({ onBuild }: { onBuild?: () => void }) {
               <label className="block text-xs text-muted-foreground">System prompt (full instructions file)<textarea value={form.instructions} onChange={(e) => setForm({ ...form, instructions: e.target.value })} disabled={!isBuilt} spellCheck={false} className="mt-1 min-h-[320px] w-full rounded-md border border-border bg-background p-3 font-mono text-xs leading-5 text-foreground outline-none focus:border-primary disabled:opacity-60" /></label>
               <label className="flex items-center gap-2 text-xs text-muted-foreground">
                 <input type="checkbox" checked={editingAuto} onChange={(e) => setEditingAuto(e.target.checked)} disabled={!isBuilt} />
-                Auto on (allow this agent to run automatically)
+                Enable agent
               </label>
               {saved && <div className="text-xs text-primary">Saved.</div>}
               {error && <div className="text-xs text-destructive">{error}</div>}

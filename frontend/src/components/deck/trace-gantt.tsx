@@ -31,7 +31,7 @@ export function TraceGantt({ nodes }: { nodes: TimedTraceNode[] }) {
   const span = Math.max(max - min, 1);
 
   return (
-    <div className="rounded-md border border-border bg-background/60 p-2" aria-label="Trace timeline">
+    <div className="p-0" aria-label="Trace timeline">
       <div className="mb-1 flex items-center justify-between font-mono text-[9px] uppercase tracking-widest text-muted-foreground">
         <span>Trace timeline</span>
         <span>{hasTimes ? `${(span / 1000).toFixed(1)}s` : "sequence order (no timestamps)"}</span>
