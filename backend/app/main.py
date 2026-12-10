@@ -3082,6 +3082,34 @@ def _t3_thread_messages(thread_id: str, limit: int = 80) -> list[dict[str, Any]]
     return rows
 
 
+def _thread_key_owner(key: str) -> tuple[str, str]:
+    """(tenant, agent_id) for a t3_agent_threads key.
+
+    New keys are ``tenant|user|agent_id`` (per-profile isolation); legacy keys
+    are the bare agent_id from the single-user era.
+    """
+    parts = str(key).split("|")
+    if len(parts) >= 3:
+        return parts[0], parts[-1]
+    return "", str(key)
+
+
+def _caller_thread_id(threads: dict[str, Any], tenant_id: str, is_owner: bool, agent_id: str) -> str:
+    """The caller's own T3 thread id for an agent, never another tenant's."""
+    direct = threads.get(agent_id)
+    if direct:
+        key_tenant, _ = _thread_key_owner(agent_id)
+        if (key_tenant and (key_tenant == tenant_id or is_owner)) or (not key_tenant and is_owner):
+            return str(direct)
+    for key, tid in threads.items():
+        key_tenant, key_agent = _thread_key_owner(str(key))
+        if key_agent != agent_id:
+            continue
+        if key_tenant == tenant_id or (not key_tenant and is_owner):
+            return str(tid)
+    return ""
+
+
 @app.get("/api/playground/conversations")
 async def playground_conversations(request: Request, agent_id: str = ""):
     u = current_user(request)
@@ -3095,8 +3123,9 @@ async def playground_conversations(request: Request, agent_id: str = ""):
     if agent_id:
         msgs = _conversation_messages(row.get(agent_id))
         origin = "hivedeck"
-        if not msgs and threads.get(agent_id):
-            msgs = await asyncio.to_thread(_t3_thread_messages, str(threads[agent_id]))
+        tid = _caller_thread_id(threads, u["tenant_id"], bool(u["is_owner"]), agent_id)
+        if not msgs and tid:
+            msgs = await asyncio.to_thread(_t3_thread_messages, tid)
             origin = "t3"
         return {"agent_id": agent_id, "messages": msgs, "origin": origin}
     items = []
@@ -3110,11 +3139,20 @@ async def playground_conversations(request: Request, agent_id: str = ""):
             "updated_at": value.get("updated_at") if isinstance(value, dict) else "",
             "last_text": str(msgs[-1].get("text") or "")[:160] if msgs else "",
         })
-    # Agents that only have a T3 thread must still be visible in the list.
+    # Agents that only have a T3 thread must still be visible in the list —
+    # but ONLY the caller's own threads. Thread keys embed tenant|user, and
+    # listing them all leaked other accounts' keys into this list.
     for aid, tid in threads.items():
-        if aid in seen:
+        key_tenant, key_agent = _thread_key_owner(str(aid))
+        if key_agent in seen:
             continue
-        items.append({"agent_id": aid, "count": 0, "updated_at": "", "last_text": "T3 thread (not saved in Hivedeck yet)", "t3_thread": str(tid)})
+        if key_tenant:
+            if key_tenant != u["tenant_id"]:
+                continue
+        elif not u["is_owner"]:
+            continue  # legacy unscoped keys belong to the owner era only
+        items.append({"agent_id": key_agent, "count": 0, "updated_at": "", "last_text": "T3 thread (not saved in Hivedeck yet)", "t3_thread": str(tid)})
+        seen.add(key_agent)
     items.sort(key=lambda x: str(x.get("updated_at") or ""), reverse=True)
     return {"conversations": items}
 
@@ -3130,6 +3168,19 @@ async def playground_conversations_delete(request: Request, agent_id: str = ""):
         tenant.pop(agent_id, None)
         data[u["tenant_id"]] = tenant
         store.write_json("playground_conversations.json", data)
+    # Also drop the caller's own T3 thread mapping so T3-only rows don't
+    # reappear after deletion. Other tenants' mappings are never touched.
+    threads = store.read_json("t3_agent_threads.json", {}) or {}
+    if isinstance(threads, dict):
+        doomed = [
+            key for key in threads
+            if _thread_key_owner(str(key))[1] == agent_id
+            and (_thread_key_owner(str(key))[0] == u["tenant_id"] or (not _thread_key_owner(str(key))[0] and u["is_owner"]))
+        ]
+        for key in doomed:
+            threads.pop(key, None)
+        if doomed:
+            store.write_json("t3_agent_threads.json", threads)
     return {"ok": True, "agent_id": agent_id}
 
 
