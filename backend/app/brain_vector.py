@@ -243,16 +243,28 @@ def _kg_outcome_capture(prompt: str, result: str, agent: str, tenant: str | None
         from .memory_extract import extract_candidates
 
         knowledge_graph.use_tenant(tenant)
-        proposals = extract_candidates(str(prompt or ""), knowledge_graph.all_entity_names())
-        entities = [c for c in proposals if c.get("kind") == "entity"]
+        # Learn from both the request and what actually worked in the result.
+        proposals = extract_candidates(
+            f"{prompt or ''}. {str(result or '')[:1500]}",
+            knowledge_graph.all_entity_names(),
+        )
+        entities = [c for c in proposals if c.get("kind") == "entity" and len(str(c.get("name") or "").split()) >= 2]
         relations = [c for c in proposals if c.get("kind") == "relation"]
         if agent:
             entities.append({"name": agent, "type": "agent"})
-            topic = str(prompt or "").strip()[:80]
+            # Topic = first extracted entity, else a short slug of the prompt's
+            # key words — never the raw prompt sentence as an entity name.
+            topic = ""
+            for rel in relations:
+                topic = str(rel.get("to") or "")
+                break
+            if not topic:
+                words = [w for w in re.findall(r"[a-z0-9]+", str(prompt or "").lower()) if w not in _STOP and len(w) > 2]
+                topic = " ".join(words[:4])
             if topic:
                 relations.append({
                     "from": agent, "to": topic, "relation": "completed_task",
-                    "fact": f"{agent} completed: {topic} -> {str(result or '')[:200]}",
+                    "fact": f"{agent} completed: {str(prompt or '')[:120]} -> {str(result or '')[:300]}",
                 })
         knowledge_graph.remember_knowledge(None, entities, relations)
     except Exception:

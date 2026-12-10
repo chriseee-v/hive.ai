@@ -1168,14 +1168,9 @@ async def memory_remember(body: dict[str, Any]):
 async def orchestrate(body: TaskCreate, request: Request):
     u = current_user(request)
     requested_agent = body.agent_id
-    # Auto-capture: every request becomes a brain activity note automatically.
-    try:
-        asyncio.create_task(asyncio.to_thread(
-            second_brain.remember, f"Agent request ({requested_agent}): {body.prompt[:500]}",
-            "activity", "playground", ["auto", "task"], u["tenant_id"]
-        ))
-    except Exception:
-        pass
+    # Learning happens on completion (execute() records the outcome + graph
+    # edges). Raw requests are deliberately NOT auto-stored as brain facts —
+    # that filled the brain with activity logs instead of knowledge.
     if getattr(body, "workspace_context", None):
         try:
             ws = workspace_ctx.WorkspaceContext.model_validate(body.workspace_context)

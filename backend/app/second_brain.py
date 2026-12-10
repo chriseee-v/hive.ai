@@ -25,8 +25,10 @@ def _kg_capture(text: str, kind: str, source: str, tenant_id: str | None) -> Non
         from .memory_extract import extract_candidates
 
         proposals = extract_candidates(text, knowledge_graph.all_entity_names())
-        entities = [c for c in proposals if c.get("kind") == "entity"]
         relations = [c for c in proposals if c.get("kind") == "relation"]
+        # Trusted path stores relations only; standalone entity mentions from
+        # prose are mostly fragments ("Yeah", "Give") and pollute the graph.
+        entities = [c for c in proposals if c.get("kind") == "entity" and len(str(c.get("name") or "").split()) >= 2]
         if kind == "fact" or source in {"manual", "voice", "ingest"}:
             knowledge_graph.remember_knowledge(None, entities, relations)
         else:
@@ -172,9 +174,9 @@ def ingest(title: str, content: str, remember_fact: bool = True, tenant_id: str 
 def context_for(prompt: str, tenant_id: str | None = None, limit: int = 6) -> str:
     """Small context block for agent prompts."""
     q = (prompt or "").strip()
-    facts = list_facts(q=q, limit=limit, tenant_id=tenant_id)
+    facts = [f for f in list_facts(q=q, limit=limit, tenant_id=tenant_id) if f.get("kind") != "activity"]
     if not facts:
-        facts = list_facts(q="", limit=min(4, limit), tenant_id=tenant_id)
+        facts = [f for f in list_facts(q="", limit=min(4, limit), tenant_id=tenant_id) if f.get("kind") != "activity"]
     notes = list_notes("wiki", q=q, limit=2, tenant_id=tenant_id) + list_notes("sources", q=q, limit=2, tenant_id=tenant_id)
     lines: list[str] = []
     # Knowledge graph first: relations around entities mentioned in the prompt.
@@ -208,7 +210,13 @@ def _graph_stats(tenant_id: str | None) -> dict[str, Any]:
 
 def view(q: str = "", tenant_id: str | None = None) -> dict[str, Any]:
     root = _root(tenant_id)
+    try:
+        knowledge_graph.use_tenant(tenant_id)
+        graph = knowledge_graph.inspect(q=q, limit=60)
+    except Exception:
+        graph = {"entities": [], "relations": [], "stats": {}}
     return {
+        "graph": graph,
         "facts": list_facts(q=q, limit=50, tenant_id=tenant_id),
         "sources": list_notes("sources", q=q, limit=30, tenant_id=tenant_id),
         "wiki": list_notes("wiki", q=q, limit=30, tenant_id=tenant_id),

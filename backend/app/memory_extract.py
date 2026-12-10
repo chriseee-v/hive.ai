@@ -24,6 +24,8 @@ _STOP_WORDS = {
     "be", "been", "being", "also", "however", "while", "after", "before",
     "because", "so", "not", "no", "yes", "new", "task", "completed",
     "outcome", "voice", "command", "request", "activity", "source", "wiki",
+    "give", "focus", "change", "yeah", "wake", "turn", "make", "just", "bro",
+    "man", "doing", "thing", "things", "stuff", "way", "ways", "lot", "bit",
 }
 
 # (pattern, canonical relation label)

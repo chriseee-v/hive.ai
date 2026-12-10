@@ -59,13 +59,19 @@ export function BrainView() {
   const categoryOf = (label: string) => CATEGORIES.find((c) => c.key === label) || CATEGORIES[3]!;
 
   const graph = useMemo(() => {
-    const facts: Fact[] = (brain.facts || []).slice(0, 60);
+    // Real knowledge-graph entities when available; facts/notes only as a
+    // fallback for tenants whose graph is still empty.
+    const entities: any[] = brain.graph?.entities || [];
+    if (entities.length) {
+      return entities.map((e) => ({ id: e.entity_key || e.id, label: e.entity_type || "entity", text: e.name }));
+    }
+    const facts: Fact[] = (brain.facts || []).filter((f) => f.kind !== "activity").slice(0, 60);
     const notes: Note[] = [...(brain.sources || []), ...(brain.wiki || [])].slice(0, 30);
     return [
       ...facts.map((f) => ({ id: f.id, label: f.kind || "fact", text: f.text })),
       ...notes.map((n) => ({ id: n.id, label: n.area, text: n.title })),
     ];
-  }, [brain.facts, brain.sources, brain.wiki]);
+  }, [brain.facts, brain.sources, brain.wiki, brain.graph]);
 
   const countFor = (key: string) => {
     if (key === "source") return (brain.sources || []).length;
@@ -116,6 +122,13 @@ export function BrainView() {
   );
 
   const globeConnections = useMemo(() => {
+    // Real graph edges first; invented layout links only as fallback.
+    const relations: any[] = brain.graph?.relations || [];
+    const ids = new Set(sphereDots.map((d) => d.id));
+    const real = relations
+      .filter((r) => ids.has(r.from_key) && ids.has(r.to_key))
+      .map((r, i) => ({ id: `e${i}`, from: r.from_key, to: r.to_key, color: "#a3a3a3" }));
+    if (real.length) return real;
     if (sphereDots.length < 2) return [];
     const hash = (s: string) => {
       let h = 2166136261;
@@ -138,7 +151,7 @@ export function BrainView() {
       rows.push({ id: `r${rows.length}`, from: a.id, to: b.id, color: a.color });
     }
     return rows;
-  }, [sphereDots]);
+  }, [sphereDots, brain.graph]);
 
   const categoryItems = useMemo<{ id: string; title: string; text: string; meta: string; note?: Note }[]>(() => {
     if (!categoryOpen) return [];
