@@ -1710,6 +1710,36 @@ def _save_built_agents():
         logger.warning("could not persist built agents: %s", exc)
 
 
+def _agent_skill_path(spec: dict[str, Any]) -> Path:
+    """Where OpenCode natively loads this agent's skill from.
+
+    OpenCode discovers skills in <workspace>/.opencode/skills/<name>/SKILL.md
+    (plus the global ~/.config/opencode/skills/). The worker runs threads in
+    the per-profile workspace, so building an agent scaffolds its skill there
+    next to its instructions — the correct loading path, no prompt injection
+    of the instructions needed for discovery.
+    """
+    base = os.getenv("COMMAND_CENTRE_OPENCODE_WORKSPACE", "/home/ubuntu/hivedeck-agent-workspace").strip()
+    from .agents import _safe_segment
+
+    workspace = Path(base) / _safe_segment(str(spec.get("tenant_id") or "local")) / _safe_segment(str(spec.get("owner_email") or "shared"))
+    slug = re.sub(r"[^a-z0-9]+", "-", str(spec.get("name") or spec.get("id") or "agent").lower()).strip("-")[:48] or str(spec.get("id") or "agent")
+    return workspace / ".opencode" / "skills" / slug / "SKILL.md"
+
+
+def _write_agent_skill(spec: dict[str, Any]) -> None:
+    try:
+        path = _agent_skill_path(spec)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        slug = path.parent.name
+        description = str(spec.get("description") or spec.get("name") or slug)[:300]
+        body = str(spec.get("instructions") or "").strip()
+        content = f"---\nname: {slug}\ndescription: {description}\n---\n\n{body}\n"
+        path.write_text(content, encoding="utf-8")
+    except Exception as exc:
+        logger.warning("could not write agent skill for %s: %s", spec.get("id"), exc)
+
+
 def _load_built_agents():
     try:
         rows = json.loads(_built_agents_file().read_text(encoding="utf-8"))
@@ -1725,6 +1755,7 @@ def _load_built_agents():
             state=AgentState.idle if spec.get("enabled") else AgentState.stopped,
             enabled=bool(spec.get("enabled")), requires_approval=True,
         )
+        _write_agent_skill(spec)
 
 
 @app.post("/api/agents/build", status_code=202)
@@ -1764,6 +1795,7 @@ async def api_agents_build(request: Request, body: dict[str, Any] = Body(default
     }
     _AGENT_SPECS[agent_id] = record
     _save_built_agents()
+    _write_agent_skill(record)
     agents[agent_id] = Agent(
         id=agent_id, name=record["name"], kind=record["kind"],
         description=record["description"], state=AgentState.stopped,
@@ -2773,6 +2805,7 @@ async def agent_settings(agent_id: str, request: Request, body: dict[str, Any] =
             agents[agent_id].name = str(spec.get("name") or agent_id)
             agents[agent_id].description = str(spec.get("description") or "")
     _save_built_agents()
+    _write_agent_skill(spec)
     return {"ok": True, "agent": {"id": agent_id, **{k: spec.get(k) for k in ("name","description","instructions","model","provider","tools","enabled")}}}
 
 
@@ -2886,6 +2919,12 @@ async def delete_agent(agent_id: str, request: Request):
     agents.pop(agent_id, None)
     _AGENT_SPECS.pop(agent_id, None)
     _save_built_agents()
+    try:
+        skill_path = _agent_skill_path(spec)
+        if skill_path.exists():
+            skill_path.unlink()
+    except Exception:
+        pass
     # Clean up the deleted agent's playground conversations + T3 thread
     # mappings for the caller's tenant so orphan rows don't linger in the list.
     try:
