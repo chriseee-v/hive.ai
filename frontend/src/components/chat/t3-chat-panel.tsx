@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import { useWorkspace } from "@/components/deck/workspace-provider";
 import { workspaceSnapshot } from "@/lib/workspace";
 import { SECTION_META } from "@/components/deck/navigation-data";
-import { supabase } from "@/integrations/supabase/client";
+import { identityHeaders } from "@/lib/identity";
 import { Button } from "@/components/ui/button";
 import { commandCentreApi } from "@/lib/command-centre-api";
 
@@ -47,10 +47,9 @@ export function T3ChatPanel() {
     setLocalBusy(true);
     setLocalResult("Sending to the Windows desktop agent…");
     try {
-      const { data, error } = await supabase.auth.getSession();
-      if (error) throw error;
-      if (!data.session) throw new Error("Sign in to Command Centre before running an agent action.");
-      const headers = { "Content-Type": "application/json", Authorization: `Bearer ${data.session.access_token}` };
+      const auth = await identityHeaders();
+      if (!auth.Authorization) throw new Error("Sign in to Command Centre before running an agent action.");
+      const headers = { "Content-Type": "application/json", ...auth };
       const response = await fetch(`${API}/api/orchestrate`, {
         method: "POST",
         headers,
@@ -107,33 +106,51 @@ export function T3ChatPanel() {
 
   useEffect(() => {
     let alive = true;
-    fetch(`${API}/api/me`, { credentials: "include" })
-      .then((r) => r.ok ? r.json() : null)
-      .then((data) => { if (alive) setMe(data); })
-      .catch(() => { if (alive) setMe({ is_owner: false }); });
+    (async () => {
+      try {
+        const headers = await identityHeaders();
+        const r = await fetch(`${API}/api/me`, { credentials: "include", headers });
+        const data = r.ok ? await r.json() : null;
+        if (alive) setMe(data ?? { is_owner: false });
+      } catch {
+        if (alive) setMe({ is_owner: false });
+      }
+    })();
     return () => { alive = false; };
   }, []);
 
   useEffect(() => {
     let alive = true;
-    if (me && !me.is_owner) { setFrameUrl(null); return () => { alive = false; }; }
-    fetch(`${t3Origin}/__pairing-url`)
-      .then((r) => (r.ok ? r.json() : null))
-      .then((data) => {
+    // Wait for identity to load so we don't burn a pairing token before we
+    // know the user is owner / before the Clerk token is ready.
+    if (!me) return () => { alive = false; };
+    if (!me.is_owner) { setFrameUrl(null); return () => { alive = false; }; }
+    (async () => {
+      try {
+        const headers = await identityHeaders();
+        const r = await fetch(`${t3Origin}/__pairing-url`, { headers });
+        const data = r.ok ? await r.json() : null;
         if (alive && data?.pairing_url) setFrameUrl(data.pairing_url);
         else if (alive) setFrameUrl(`${t3Origin}/`);
-      })
-      .catch(() => { if (alive) setFrameUrl(`${t3Origin}/`); });
+      } catch {
+        if (alive) setFrameUrl(`${t3Origin}/`);
+      }
+    })();
     return () => { alive = false; };
   }, [t3Origin, me]);
 
   useEffect(() => {
     let alive = true;
-    const read = () =>
-      fetch(`${API}/api/t3/status`)
-        .then((response) => response.json())
-        .then((value) => { if (alive) setStatus(value as T3Status); })
-        .catch(() => { if (alive) setStatus(null); });
+    const read = async () => {
+      try {
+        const headers = await identityHeaders();
+        const response = await fetch(`${API}/api/t3/status`, { credentials: "include", headers });
+        const value = await response.json();
+        if (alive) setStatus(value as T3Status);
+      } catch {
+        if (alive) setStatus(null);
+      }
+    };
     void read();
     const timer = window.setInterval(read, 5000);
     return () => { alive = false; window.clearInterval(timer); };

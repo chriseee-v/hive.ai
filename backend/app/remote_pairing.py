@@ -60,12 +60,21 @@ def start(device_name: str = "iPad", ip: str = "", ua: str = "") -> dict[str, An
         return {"request_id": request_id, "code": code, "expires_at": data["pending"][request_id]["expires_at"], "state": "waiting_for_approval"}
 
 
-def approve(code: str) -> dict[str, Any]:
+def approve(code: str, *, user_id: str = "", user_email: str = "", tenant_id: str = "") -> dict[str, Any]:
+    """Approve one pending pairing. The approving identity is bound to the
+    resulting token, so a paired device can only ever act as that person."""
     with _lock:
         data = _load(); _prune(data)
         for request_id, item in data["pending"].items():
             if secrets.compare_digest(str(item.get("code", "")), str(code).strip()):
-                item["approved"] = True; _save(data)
+                item["approved"] = True
+                item["approved_by"] = {
+                    "user_id": str(user_id or "")[:200],
+                    "user_email": str(user_email or "")[:200],
+                    "tenant_id": str(tenant_id or "")[:200],
+                    "at": int(time.time()),
+                }
+                _save(data)
                 return {"state": "approved", "request_id": request_id, "device_name": item.get("device_name"), "expires_at": item.get("expires_at")}
         return {"state": "not_found"}
 
@@ -114,13 +123,22 @@ def poll(request_id: str, code: str) -> dict[str, Any]:
             _save(data); return {"state": "waiting_for_approval", "expires_at": item.get("expires_at")}
         token = str(item["token"])
         expires_at = int(time.time()) + 30 * 24 * 3600
-        data["tokens"].append({"hash": hashlib.sha256(token.encode()).hexdigest(), "device_name": item.get("device_name"), "created_at": int(time.time()), "expires_at": expires_at})
+        bound = item.get("approved_by") or {}
+        data["tokens"].append({
+            "hash": hashlib.sha256(token.encode()).hexdigest(),
+            "device_name": item.get("device_name"),
+            "created_at": int(time.time()),
+            "expires_at": expires_at,
+            "user_id": bound.get("user_id", ""),
+            "user_email": bound.get("user_email", ""),
+            "tenant_id": bound.get("tenant_id", ""),
+        })
         del data["pending"][request_id]
         _save(data)
         return {"state": "paired", "token": token, "device_name": item.get("device_name"), "expires_at": expires_at}
 
 
-def issue(device_name: str = "Browser device", ip: str = "", ua: str = "") -> dict[str, Any]:
+def issue(device_name: str = "Browser device", ip: str = "", ua: str = "", *, user_id: str = "", user_email: str = "", tenant_id: str = "") -> dict[str, Any]:
     """Create a paired token without a code (used when rotating every device out)."""
     token = secrets.token_urlsafe(32)
     expires_at = int(time.time()) + 30 * 24 * 3600
@@ -133,18 +151,29 @@ def issue(device_name: str = "Browser device", ip: str = "", ua: str = "") -> di
             "ua": str(ua or "")[:300],
             "created_at": int(time.time()),
             "expires_at": expires_at,
+            "user_id": str(user_id or "")[:200],
+            "user_email": str(user_email or "")[:200],
+            "tenant_id": str(tenant_id or "")[:200],
         })
         _save(data)
     return {"state": "paired", "token": token, "device_name": device_name, "expires_at": expires_at}
 
 
-def valid_token(value: str) -> bool:
+def token_record(value: str) -> dict[str, Any] | None:
+    """The stored record for a paired token, including its bound identity."""
     if not value:
-        return False
+        return None
     digest = hashlib.sha256(value.encode()).hexdigest()
     with _lock:
         data = _load(); _prune(data); _save(data)
-        return any(secrets.compare_digest(str(item.get("hash", "")), digest) for item in data.get("tokens", []))
+        for item in data.get("tokens", []):
+            if secrets.compare_digest(str(item.get("hash", "")), digest):
+                return dict(item)
+    return None
+
+
+def valid_token(value: str) -> bool:
+    return token_record(value) is not None
 
 
 def revoke_hash_prefix(prefix: str) -> int:

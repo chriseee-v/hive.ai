@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { z } from "zod";
 import { Download, Eye, EyeOff, LoaderCircle, Pencil, RefreshCw, ScrollText } from "lucide-react";
 import { Link } from "@tanstack/react-router";
-import { supabase } from "@/integrations/supabase/client";
+import { identityHeaders } from "@/lib/identity";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -15,15 +15,7 @@ import { commandCentreApi } from "@/lib/command-centre-api";
 const API = commandCentreApi();
 export type InspectableAgent = { id: string; name: string; kind: string; state: "running" | "idle" | "stopped" | "blocked"; description?: string; demo?: boolean };
 async function read(path: string, method = "GET") {
-  const headers: Record<string, string> = {};
-  try {
-    const { data } = await supabase.auth.getSession();
-    const token = data.session?.access_token
-      ?? window.localStorage.getItem("command-centre-remote-token");
-    if (token) headers["Authorization"] = `Bearer ${token}`;
-  } catch {
-    // A missing Supabase session is fine — the deck gate already gates /api.
-  }
+  const headers: Record<string, string> = await identityHeaders();
   const response = await fetch(`${API}${path}`, { method, headers });
   const value = await response.json().catch(() => ({}));
   if (!response.ok) throw new Error(typeof value.detail === "string" ? value.detail : "Your Command Centre does not support agent logs yet.");

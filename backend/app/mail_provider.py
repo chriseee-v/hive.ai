@@ -53,9 +53,19 @@ def _write(data: dict[str, Any]) -> None:
     os.replace(tmp, _accounts_path())
 
 
-def accounts() -> list[dict[str, Any]]:
+def accounts(owner_id: str | None = None) -> list[dict[str, Any]]:
+    """List only the caller's accounts.
+
+    owner_id=None is the owner/global view. A regular tenant passes its own
+    tenant id; accounts without an owner_id (legacy records) are never exposed
+    to a regular tenant. See security_best_practices_report.md F-02.
+    """
     rows = []
     for acc in _read().values():
+        if not str(acc.get("id") or ""):
+            continue
+        if owner_id is not None and str(acc.get("owner_id") or "") != str(owner_id):
+            continue
         rows.append({
             "id": acc["id"], "address": acc.get("address", ""), "name": acc.get("name"),
             "provider": acc.get("provider", "gmail"),
@@ -65,12 +75,14 @@ def accounts() -> list[dict[str, Any]]:
     return rows
 
 
-def authorize_url(provider: str, return_url: str) -> str:
+def authorize_url(provider: str, return_url: str, owner_id: str = "") -> str:
     if provider != "gmail" or not configured():
         raise RuntimeError("NOT_CONFIGURED")
     state = secrets.token_urlsafe(24)
     pending = _read().setdefault("__pending", {})
-    pending[state] = {"t": time.time(), "return_url": return_url}
+    # Bind the OAuth state to the initiating tenant so the callback cannot be
+    # used to attach another user's mailbox to an arbitrary account.
+    pending[state] = {"t": time.time(), "return_url": return_url, "owner_id": str(owner_id or "")}
     _write(_read())
     params = {
         "client_id": os.getenv("GOOGLE_CLIENT_ID").strip(),
@@ -121,14 +133,18 @@ def callback(code: str, state: str) -> str:
     aid = secrets.token_hex(6)
     db = _read()
     db[aid] = {"id": aid, "provider": "gmail", "address": address, "access_token": access,
-               "refresh_token": tok.get("refresh_token"), "expiry": time.time() + tok.get("expires_in", 3600)}
+               "refresh_token": tok.get("refresh_token"), "expiry": time.time() + tok.get("expires_in", 3600),
+               "owner_id": str(pending.get("owner_id") or "")}
     _write(db)
     return pending.get("return_url") or "https://hivedeck.perch-kingsnake.ts.net/?tab=Inbox"
 
 
-def _token(aid: str) -> str:
+def _token(aid: str, owner_id: str | None = None) -> str:
     acc = _read().get(aid)
-    if not acc:
+    if not acc or not str(acc.get("id") or ""):
+        raise KeyError("Unknown mail account")
+    # Object-level authorization: a tenant can only use its own account.
+    if owner_id is not None and str(acc.get("owner_id") or "") != str(owner_id):
         raise KeyError("Unknown mail account")
     return acc.get("access_token", "")
 
@@ -154,8 +170,9 @@ def _msg(row: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def messages(aid: str, folder: str = "inbox", cursor: str | None = None, limit: int = 30) -> dict[str, Any]:
-    token = _token(aid)
+def messages(aid: str, folder: str = "inbox", cursor: str | None = None, limit: int = 30,
+             owner_id: str | None = None) -> dict[str, Any]:
+    token = _token(aid, owner_id)
     q = ""
     if folder in {"inbox", "starred", "sent", "drafts", "archive", "trash"}:
         q = "label:" + folder.upper()
@@ -170,8 +187,8 @@ def messages(aid: str, folder: str = "inbox", cursor: str | None = None, limit: 
     return {"messages": rows, "counts": {"inbox": len(rows)}, "next_cursor": data.get("nextPageToken")}
 
 
-def action(aid: str, mid: str, op: str) -> dict[str, Any]:
-    token = _token(aid)
+def action(aid: str, mid: str, op: str, owner_id: str | None = None) -> dict[str, Any]:
+    token = _token(aid, owner_id)
     add = []
     remove = []
     mapping = {"read": (["UNREAD"], []), "unread": ([], ["UNREAD"]),
@@ -187,16 +204,17 @@ def action(aid: str, mid: str, op: str) -> dict[str, Any]:
     return {"ok": st == 200, "result": data}
 
 
-def attachment(aid: str, mid: str, attachment_id: str) -> tuple[bytes, str]:
-    token = _token(aid)
+def attachment(aid: str, mid: str, attachment_id: str, owner_id: str | None = None) -> tuple[bytes, str]:
+    token = _token(aid, owner_id)
     st, data = _http(f"{GMAIL_API}/messages/{mid}/attachments/{attachment_id}", token)
     if st != 200 or not data.get("data"):
         raise RuntimeError("Attachment not found")
     return base64.urlsafe_b64decode(data["data"] + "==="), data.get("name") or "attachment"
 
 
-def send(aid: str, to: list[str], subject: str, body: str, reply_to: str | None = None) -> dict[str, Any]:
-    token = _token(aid)
+def send(aid: str, to: list[str], subject: str, body: str, reply_to: str | None = None,
+         owner_id: str | None = None) -> dict[str, Any]:
+    token = _token(aid, owner_id)
     acc = _read().get(aid, {})
     sender = acc.get("address", "me")
     lines = [f"From: {sender}", "To: " + ", ".join(to), f"Subject: {subject}", "MIME-Version: 1.0", "Content-Type: text/plain; charset=UTF-8", "", body]

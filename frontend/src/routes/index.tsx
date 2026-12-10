@@ -350,14 +350,7 @@ function DeckPane({ paneTab }: { paneTab: Tab }) {
     let alive = true;
     const loadT3 = async () => {
       try {
-        const token =
-          typeof window === "undefined"
-            ? ""
-            : (window.localStorage.getItem("command-centre-remote-token") ?? "");
-        const telemetryInit: RequestInit = {
-          credentials: "include",
-          ...(token ? { headers: { Authorization: `Bearer ${token}` } } : {}),
-        };
+        const telemetryInit: RequestInit = { credentials: "include" };
         const [statusResponse, telemetryResponse] = await Promise.all([
           fetch(`${API}/api/t3/status`),
           fetch(`${API}/api/t3/telemetry`, telemetryInit),
@@ -1521,6 +1514,20 @@ function Logs({ s, ask }: { s: State; ask: (id: string) => void }) {
     completed_at?: string | null;
   };
   type T3Subagent = { subagent_id: string; provider: string; status: string; updated_at: string };
+  type UserAction = {
+    id: string;
+    category: string;
+    action: string;
+    user_email?: string;
+    role?: string;
+    target?: string;
+    detail?: Record<string, unknown>;
+    outcome?: string;
+    ip?: string;
+    user_agent?: string;
+    source?: string;
+    created_at: string;
+  };
   const [remoteTasks, setRemoteTasks] = useState<RemoteTask[]>([]);
   const [remoteTaskEvents, setRemoteTaskEvents] = useState<RemoteTaskEvent[]>([]);
   const taskEventCursors = useRef(new Map<string, number>());
@@ -1531,18 +1538,14 @@ function Logs({ s, ask }: { s: State; ask: (id: string) => void }) {
   const [t3Runs, setT3Runs] = useState<T3Run[]>([]);
   const [t3Subagents, setT3Subagents] = useState<T3Subagent[]>([]);
   const [auditMessage, setAuditMessage] = useState<string | null>(null);
+  const [userActions, setUserActions] = useState<UserAction[]>([]);
+  const [actionCategory, setActionCategory] = useState("all");
+  const [actionMessage, setActionMessage] = useState<string | null>(null);
   useEffect(() => {
     let alive = true;
     const load = async () => {
       try {
-        const remoteToken =
-          typeof window === "undefined"
-            ? ""
-            : (window.localStorage.getItem("command-centre-remote-token") ?? "");
-        const telemetryInit: RequestInit = {
-          credentials: "include",
-          ...(remoteToken ? { headers: { Authorization: `Bearer ${remoteToken}` } } : {}),
-        };
+        const telemetryInit: RequestInit = { credentials: "include" };
         const [tasksResponse, agentsResponse, t3Response] = await Promise.all([
           fetch(`${API}/api/tasks`),
           fetch(`${API}/api/agents`),
@@ -1587,13 +1590,8 @@ function Logs({ s, ask }: { s: State; ask: (id: string) => void }) {
           setT3Runs(Array.isArray(t3?.runs) ? t3.runs : []);
           setT3Subagents(Array.isArray(t3?.subagents) ? t3.subagents : []);
         }
-        const token =
-          typeof window === "undefined"
-            ? ""
-            : (window.localStorage.getItem("command-centre-remote-token") ?? "");
         const auditResponse = await fetch(`${API}/api/audit?limit=500`, {
           credentials: "include",
-          ...(token ? { headers: { Authorization: `Bearer ${token}` } } : {}),
         });
         const auditData = await auditResponse.json().catch(() => ({}));
         if (!auditResponse.ok)
@@ -1613,6 +1611,34 @@ function Logs({ s, ask }: { s: State; ask: (id: string) => void }) {
     };
     void load();
     const timer = setInterval(() => void load(), 2000);
+    return () => {
+      alive = false;
+      clearInterval(timer);
+    };
+  }, []);
+  useEffect(() => {
+    let alive = true;
+    const load = async () => {
+      try {
+        const response = await fetch(`${API}/api/activity/actions?limit=300`, {
+          credentials: "include",
+        });
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok)
+          throw new Error(data?.detail || "The user / device log is unavailable");
+        if (alive) {
+          setUserActions(Array.isArray(data?.actions) ? data.actions : []);
+          setActionMessage(null);
+        }
+      } catch (e) {
+        if (alive)
+          setActionMessage(
+            e instanceof Error ? e.message : "The user / device log is unavailable",
+          );
+      }
+    };
+    void load();
+    const timer = setInterval(() => void load(), 5000);
     return () => {
       alive = false;
       clearInterval(timer);
@@ -1669,7 +1695,16 @@ function Logs({ s, ask }: { s: State; ask: (id: string) => void }) {
       t: new Date(agent.updated_at).getTime(),
     })),
   ].sort((a, b) => a.t - b.t);
-  const [mode, setMode] = useState<"Output" | "Events">("Output");
+  const [mode, setMode] = useState<"Output" | "Events" | "UserDevice">("Output");
+  const MODE_LABELS: Record<typeof mode, string> = {
+    Output: "Output",
+    Events: "Events",
+    UserDevice: "User / Device",
+  };
+  const ACTION_CATEGORIES = ["all", "access", "auth", "agents", "tasks", "tools", "invites", "devices", "settings", "data"];
+  const shownActions = userActions.filter(
+    (item) => actionCategory === "all" || item.category === actionCategory,
+  );
   const selectedTaskIds = new Set(selectedTasks.map((task) => task.id));
   const activityEvents = remoteTaskEvents
     .filter((event) => event.task_id && selectedTaskIds.has(event.task_id))
@@ -1718,7 +1753,7 @@ function Logs({ s, ask }: { s: State; ask: (id: string) => void }) {
     <section className="flex min-h-0 flex-1 flex-col border border-border p-4">
       <div className="mb-3 flex flex-wrap items-center gap-2">
         <div className="flex gap-1 rounded-full bg-card p-1">
-          {(["Output", "Events"] as const).map((m) => (
+          {(["Output", "Events", "UserDevice"] as const).map((m) => (
             <DeckButton
               key={m}
               onClick={() => setMode(m)}
@@ -1729,7 +1764,7 @@ function Logs({ s, ask }: { s: State; ask: (id: string) => void }) {
                   : "text-muted-foreground",
               )}
             >
-              {m}
+              {MODE_LABELS[m]}
             </DeckButton>
           ))}
         </div>
@@ -1738,28 +1773,92 @@ function Logs({ s, ask }: { s: State; ask: (id: string) => void }) {
             TASK LIFECYCLE · LIVE BACKEND STATE
           </span>
         )}
+        {mode === "UserDevice" && (
+          <span className="font-mono text-[11px] text-muted-foreground">
+            SIGN-INS · AGENT BUILDS · SWARM · TASKS · TOOLS · INVITES · NO CLICKS
+          </span>
+        )}
       </div>
       <div className="flex flex-wrap gap-2">
-        {["all", ...remoteAgents.map((g) => g.id)].map((id) => (
-          <DeckButton
-            key={id}
-            onClick={() => setF(id)}
-            className={cn(
-              pill,
-              "capitalize",
-              f === id ? "bg-foreground text-background" : "bg-card-2",
-            )}
-          >
-            {id}
-          </DeckButton>
-        ))}
+        {mode === "UserDevice"
+          ? ACTION_CATEGORIES.map((category) => (
+              <DeckButton
+                key={category}
+                onClick={() => setActionCategory(category)}
+                className={cn(
+                  pill,
+                  "capitalize",
+                  actionCategory === category ? "bg-foreground text-background" : "bg-card-2",
+                )}
+              >
+                {category}
+              </DeckButton>
+            ))
+          : ["all", ...remoteAgents.map((g) => g.id)].map((id) => (
+              <DeckButton
+                key={id}
+                onClick={() => setF(id)}
+                className={cn(
+                  pill,
+                  "capitalize",
+                  f === id ? "bg-foreground text-background" : "bg-card-2",
+                )}
+              >
+                {id}
+              </DeckButton>
+            ))}
         <span className="ml-auto self-center font-mono text-[11px] text-muted-foreground">
-          {remoteTasks.length} tasks · {t3Runs.length} T3 runs · {auditEvents.length} persisted
-          events
+          {mode === "UserDevice"
+            ? `${shownActions.length} actions · tenant-scoped`
+            : `${remoteTasks.length} tasks · ${t3Runs.length} T3 runs · ${auditEvents.length} persisted events`}
         </span>
       </div>
       {mode === "Output" ? (
         <Terminal logs={lines} live={!s.paused} className="mt-4 min-h-96 flex-1" />
+      ) : mode === "UserDevice" ? (
+        <div className="mt-4 min-h-96 flex-1 overflow-y-auto">
+          <div className="mb-2 font-mono text-[11px] text-muted-foreground">
+            USER / DEVICE LOGS · meaningful actions only · newest first
+          </div>
+          {actionMessage && (
+            <div className="mb-3 border border-border bg-background p-3 text-sm text-muted-foreground">
+              {actionMessage}
+            </div>
+          )}
+          {!shownActions.length ? (
+            <div className="grid h-60 place-items-center text-sm text-muted-foreground">
+              No user or device actions recorded yet.
+            </div>
+          ) : (
+            <div className="space-y-1">
+              {shownActions.map((item) => (
+                <details key={item.id} className="border-b border-border/70 py-1">
+                  <summary className="flex cursor-pointer list-none flex-wrap items-center gap-x-3 gap-y-1 py-2 text-xs">
+                    <span className="shrink-0 font-mono text-[10px] uppercase text-muted-foreground">
+                      {item.category}
+                    </span>
+                    <span className="font-sans font-semibold">{item.action}</span>
+                    {item.target && <span className="max-w-[35%] truncate text-muted-foreground">{item.target}</span>}
+                    {item.outcome && item.outcome !== "ok" && (
+                      <span className="shrink-0 uppercase text-destructive">{item.outcome}</span>
+                    )}
+                    <span className="ml-auto shrink-0 text-[10px] text-muted-foreground">
+                      {new Date(item.created_at).toLocaleString([], { month: "short", day: "2-digit", hour: "2-digit", minute: "2-digit" })}
+                    </span>
+                    <span className="basis-full truncate text-muted-foreground">
+                      {item.user_email || "local owner"} · {item.user_agent ? item.user_agent.slice(0, 60) : "unknown device"}
+                    </span>
+                  </summary>
+                  <div className="space-y-1 pb-3 pl-2 font-mono text-[11px] text-muted-foreground">
+                    <p>tenant: {item.detail?.["tenant"] ? String(item.detail["tenant"]) : "current"}</p>
+                    <p>ip: {item.ip || "hidden"} · source: {item.source || "api"} · role: {item.role || "user"}</p>
+                    <pre className="whitespace-pre-wrap break-words text-foreground">{JSON.stringify(item.detail ?? {}, null, 2)}</pre>
+                  </div>
+                </details>
+              ))}
+            </div>
+          )}
+        </div>
       ) : (
         <div className="mt-4 min-h-96 flex-1 overflow-y-auto">
           {activeTask && <div className="mb-3 flex flex-wrap items-center gap-x-3 gap-y-1 border border-primary/30 bg-primary/5 px-3 py-2 font-mono text-xs" role="status" aria-live="polite">

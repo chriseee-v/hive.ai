@@ -111,9 +111,18 @@ export function ChatPanel({ threadId, setThread }: { threadId: string | undefine
   useEffect(() => { persistedThread.current = threadId; }, [threadId]);
   useEffect(() => {
     if (!task || ["completed", "failed", "rejected", "cancelled"].includes(task.status)) return;
-    const socket = new WebSocket(API.replace(/^http/, "ws") + `/ws/tasks/${task.id}`);
     let disposed = false;
-    socket.onmessage = (message) => {
+    let socket: WebSocket | null = null;
+    void (async () => {
+    let ticket = "";
+    try {
+      const grant = await fetch(`${API}/api/tasks/${task.id}/stream-ticket`, { method: "POST", credentials: "include" });
+      if (grant.ok) ticket = String((await grant.json())?.ticket ?? "");
+    } catch { /* fall back to cookie/local authentication */ }
+    if (disposed) return;
+    const ws = new WebSocket(API.replace(/^http/, "ws") + `/ws/tasks/${task.id}${ticket ? `?ticket=${encodeURIComponent(ticket)}` : ""}`);
+    socket = ws;
+    ws.onmessage = (message) => {
       const event = JSON.parse(message.data) as { type: string; payload?: Record<string, unknown> };
       const p = event.payload ?? {};
       if (event.type === "task.snapshot") { setTask((t) => t?.id === task.id ? { ...t, ...(p as Partial<Task>) } : t); return; }
@@ -136,12 +145,13 @@ export function ChatPanel({ threadId, setThread }: { threadId: string | undefine
             .then((saved) => { setHistory((rows) => [...rows, saved]); return touchThread(persistedThread.current!, task.prompt.slice(0, 60)); })
             .catch((reason) => setError(`Task completed, but history could not be saved: ${String(reason?.message ?? reason)}`));
         }
-        window.setTimeout(() => socket.close(1000, "task finished"), 0);
+        window.setTimeout(() => ws.close(1000, "task finished"), 0);
       }
     };
-    socket.onerror = () => { /* onclose provides the useful diagnostic; transient errors are not shown as task failures */ };
-    socket.onclose = (event) => { if (!disposed && ![1000, 1001].includes(event.code)) setError("Live updates disconnected. The backend may still finish the task; retrying is safe."); };
-    return () => { disposed = true; if (socket.readyState === WebSocket.OPEN || socket.readyState === WebSocket.CONNECTING) socket.close(1000, "task state changed"); };
+    ws.onerror = () => { /* onclose provides the useful diagnostic; transient errors are not shown as task failures */ };
+    ws.onclose = (event) => { if (!disposed && ![1000, 1001].includes(event.code)) setError("Live updates disconnected. The backend may still finish the task; retrying is safe."); };
+    })();
+    return () => { disposed = true; if (socket && (socket.readyState === WebSocket.OPEN || socket.readyState === WebSocket.CONNECTING)) socket.close(1000, "task state changed"); };
   }, [task?.id]);
   useEffect(() => { transcript.current?.scrollTo({ top: transcript.current.scrollHeight, behavior: "smooth" }); }, [task, events, error]);
 

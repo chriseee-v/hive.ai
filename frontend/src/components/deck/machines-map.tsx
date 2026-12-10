@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { networkKind } from "@/components/deck/network-kind";
 import { MACHINE_ICONS, MachineIconEditor, isMachineIcon, type MachineIconKey } from "@/components/deck/machine-icon-editor";
 import { commandCentreApi } from "@/lib/command-centre-api";
+import { identityHeaders } from "@/lib/identity";
 
 const NODE_ICONS = { machine: Monitor, server: Server, mcp: Plug };
 
@@ -154,14 +155,7 @@ export function MachinesMap() {
     let alive = true;
     const loadT3 = async () => {
       try {
-        const token =
-          typeof window === "undefined"
-            ? ""
-            : (window.localStorage.getItem("command-centre-remote-token") ?? "");
-        const telemetryInit: RequestInit = {
-          credentials: "include",
-          ...(token ? { headers: { Authorization: `Bearer ${token}` } } : {}),
-        };
+        const telemetryInit: RequestInit = { credentials: "include" };
         const stamp = Date.now();
         const [statusResponse, telemetryResponse] = await Promise.all([
           fetch(`${API}/api/t3/status?_=${stamp}`, { cache: "no-store" }),
@@ -1141,22 +1135,9 @@ function ScreenView({ machineId }: { machineId: string }) {
   } | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
   const [running, setRunning] = useState(true);
-  const [remoteToken, setRemoteToken] = useState(() => {
-    if (typeof window === "undefined") return "";
-    const saved =
-      window.localStorage.getItem("command-centre-remote-token") ??
-      window.sessionStorage.getItem("command-centre-remote-token") ??
-      "";
-    if (saved) window.localStorage.setItem("command-centre-remote-token", saved);
-    return saved;
-  });
-  const [paired, setPaired] = useState(() => {
-    if (typeof window === "undefined") return false;
-    return Boolean(
-      window.localStorage.getItem("command-centre-remote-token") ??
-      window.sessionStorage.getItem("command-centre-remote-token"),
-    );
-  });
+  // The pairing token lives only in the HttpOnly cookie; JavaScript never
+  // reads or stores it. `paired` is confirmed by /api/remote/access/status.
+  const [paired, setPaired] = useState(false);
   const [inputMessage, setInputMessage] = useState<string | null>(null);
   const [pairing, setPairing] = useState<{
     request_id: string;
@@ -1167,9 +1148,10 @@ function ScreenView({ machineId }: { machineId: string }) {
 
   const startPairing = async () => {
     try {
+      const auth = await identityHeaders();
       const response = await fetch(`${API}/api/remote/pair/start`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", ...auth },
         credentials: "include",
         body: JSON.stringify({
           device_name: /iPad/i.test(navigator.userAgent) ? "iPad" : "Browser device",
@@ -1189,17 +1171,16 @@ function ScreenView({ machineId }: { machineId: string }) {
     let cancelled = false;
     const poll = async () => {
       try {
+        const auth = await identityHeaders();
         const response = await fetch(`${API}/api/remote/pair/poll`, {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: { "Content-Type": "application/json", ...auth },
           credentials: "include",
           body: JSON.stringify({ request_id: pairing.request_id, code: pairing.code }),
         });
         const data = await response.json().catch(() => ({}));
         if (cancelled) return;
-        if (data.state === "paired" && data.token) {
-          setRemoteToken(data.token);
-          window.localStorage.setItem("command-centre-remote-token", data.token);
+        if (data.state === "paired") {
           setPaired(true);
           setPairing(null);
           setInputMessage("This device is paired. Virtual input is enabled.");
@@ -1221,14 +1202,16 @@ function ScreenView({ machineId }: { machineId: string }) {
 
   useEffect(() => {
     let alive = true;
-    fetch(`${API}/api/remote/access/status`, { credentials: "include" })
-      .then((response) => response.json())
-      .then((data) => {
+    (async () => {
+      try {
+        const headers = await identityHeaders();
+        const response = await fetch(`${API}/api/remote/access/status`, { credentials: "include", headers });
+        const data = await response.json();
         if (alive && data?.paired) setPaired(true);
-      })
-      .catch(() => {
+      } catch {
         /* Pairing controls remain available if the status check is offline. */
-      });
+      }
+    })();
     return () => {
       alive = false;
     };
@@ -1236,11 +1219,9 @@ function ScreenView({ machineId }: { machineId: string }) {
 
   const sendInput = async (payload: Record<string, unknown>) => {
     try {
-      const headers: Record<string, string> = { "Content-Type": "application/json" };
-      if (remoteToken.trim()) headers["Authorization"] = `Bearer ${remoteToken.trim()}`;
       const response = await fetch(`${API}/api/machines/${machineId}/input`, {
         method: "POST",
-        headers,
+        headers: { "Content-Type": "application/json" },
         credentials: "include",
         body: JSON.stringify(payload),
       });
@@ -1248,8 +1229,6 @@ function ScreenView({ machineId }: { machineId: string }) {
       if (!response.ok) {
         if (response.status === 401) {
           setPaired(false);
-          setRemoteToken("");
-          window.localStorage.removeItem("command-centre-remote-token");
         }
         throw new Error(
           response.status === 401
@@ -1310,11 +1289,25 @@ function ScreenView({ machineId }: { machineId: string }) {
     }
     let disposed = false;
     let retryTimer: number | undefined;
-    const connect = () => {
+    const connect = async () => {
       if (disposed) return;
       setStatus("connecting");
       setErr(null);
-      const ws = new WebSocket(`${WS}/ws/machines/${machineId}/screen?quality=78&width=1920&fps=4`);
+      // The handshake cannot carry the Clerk header, so fetch a one-use
+      // ticket first. If that fails, keep the cookie/local fallback.
+      let ticket = "";
+      try {
+        const grant = await fetch(`${API}/api/machines/${machineId}/screen-ticket`, {
+          method: "POST",
+          credentials: "include",
+        });
+        if (grant.ok) ticket = String((await grant.json())?.ticket ?? "");
+      } catch {
+        /* fall back to cookie/local authentication */
+      }
+      if (disposed) return;
+      const query = `quality=78&width=1920&fps=4${ticket ? `&ticket=${encodeURIComponent(ticket)}` : ""}`;
+      const ws = new WebSocket(`${WS}/ws/machines/${machineId}/screen?${query}`);
       wsRef.current = ws;
       ws.onopen = () => setStatus("live");
       ws.onmessage = (ev) => {
@@ -1384,18 +1377,7 @@ function ScreenView({ machineId }: { machineId: string }) {
           <span className="flex h-9 items-center border border-success/40 bg-success/10 px-3 font-mono text-xs text-success">
             ● This device is paired
           </span>
-        ) : (
-          <input
-            type="password"
-            value={remoteToken}
-            onChange={(event) => {
-              setRemoteToken(event.target.value);
-              window.localStorage.setItem("command-centre-remote-token", event.target.value);
-            }}
-            placeholder="Remote access token (optional)"
-            className="h-9 min-w-48 flex-1 border border-border bg-background px-3 font-mono text-xs outline-none focus:border-primary"
-          />
-        )}
+        ) : null}
         {!paired && (
           <DeckButton
             onClick={() => void startPairing()}

@@ -2,7 +2,7 @@
 
 The browser supplies a transcript (Web Speech API). This module classifies it
 into a safe intent, calls the SAME ``call_tool()`` implementation that the MCP
-server exposes to OpenCode/Alexa+, and falls back to keyword-retrieved knowledge
+server exposes to OpenCode/T3, and falls back to keyword-retrieved knowledge
 from ``docs/DECK-TABS.md``. No embeddings, vector DB or paid LLM key required.
 
 Destructive operations (shell, kill, delete) are intentionally not exposed.
@@ -181,7 +181,7 @@ def route_music(target: str) -> str | None:
 def classify(text: str) -> tuple[str | None, dict[str, Any], str | None]:
     """Return (intent, params, tab_to_open)."""
     value = text.strip().lower()
-    value = re.sub(r"^(alexa[, ]+)?(ask|tell|open|hey) hivedeck (to )?", "", value)
+    value = re.sub(r"^(ask|tell|open|hey) hivedeck (to )?", "", value)
 
     nav = re.match(r"^(open|go to|show|switch to|take me to)\s+(.+)$", value)
     if nav:

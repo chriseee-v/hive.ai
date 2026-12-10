@@ -76,17 +76,27 @@ def _tokenize(text: str) -> list[str]:
 
 
 def _rows(tenant: str | None = None) -> list[dict[str, Any]]:
+    """Rows for exactly one tenant.
+
+    Fail closed: without a tenant this returns nothing. There is deliberately
+    no 'all tenants' read, so a forgotten argument can never expose another
+    profile's memory.
+    """
+    if not tenant:
+        return []
     data = store.read_json(_FILE, []) or []
     if not isinstance(data, list):
         return []
-    rows = [r for r in data if isinstance(r, dict)]
-    if tenant:
-        rows = [r for r in rows if (r.get("tenant_id") or "") == tenant]
-    return rows
+    return [
+        r for r in data
+        if isinstance(r, dict) and (r.get("tenant_id") or "") == tenant
+    ]
 
 
 def _save(rows: list[dict[str, Any]], tenant: str | None = None) -> None:
     """Save a tenant's rows while keeping other tenants untouched, with a cap."""
+    if not tenant:
+        return  # fail closed: never write a shared/global bucket
     everything = store.read_json(_FILE, []) or []
     if not isinstance(everything, list):
         everything = []

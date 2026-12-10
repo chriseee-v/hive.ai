@@ -61,9 +61,9 @@ from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect, Body
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 
-from .agents import CodexWorker, DemoWorker, HandySTT, HybridWorker, LangSearchWorker, OllamaWorker, OpenCodeWorker, ProxyWorker, WorkerError, handy_stt
+from .agents import CodexWorker, DemoWorker, HandySTT, HybridWorker, LangSearchWorker, OllamaWorker, OpenCodeWorker, ProxyWorker, SecurityWorker, WorkerError, handy_stt
 from .models import Agent, AgentState, ApprovalDecision, Event, Task, TaskCreate
-from .orchestrator import LocalOrchestrator, OllamaClient, is_docker_request, is_web_request, is_windows_request
+from .orchestrator import LocalOrchestrator, OllamaClient, is_docker_request, is_security_request, is_web_request, is_windows_request
 from .local_tools import ToolProposal, catalog as local_tool_catalog, execute as execute_local_tool, requires_approval, requires_major_deletion_approval
 from .memory import context_for, ensure_procedural_seed, learn_procedure_from_success, recall_procedural, remember_task_outcome, should_recall_context, should_recall_procedural, status as memory_status
 from .openclaw_agent import status as openclaw_status
@@ -109,6 +109,7 @@ from . import voice_commands
 from . import voice_brain
 from . import browser_control
 from . import voice_stt
+from . import auth
 
 
 agents = {
@@ -118,6 +119,7 @@ agents = {
     "proxy": Agent(id="proxy", name="CLIProxyAPI / Codex", kind="proxy", description="Approval-gated local proxy to Codex", state=AgentState.idle),
     "hybrid": Agent(id="hybrid", name="Hybrid Router", kind="hybrid", description="Local analysis plus approved cloud execution", state=AgentState.idle),
     "langsearch": Agent(id="langsearch", name="LangSearch", kind="langsearch", description="Current web research with source links", state=AgentState.idle),
+    "security": Agent(id="security", name="Sentinel (Security)", kind="security", description="Read-only static security audit with file:line evidence", state=AgentState.idle, requires_approval=False),
 }
 # These legacy adapters remain as private compatibility paths for already
 # running desktop tasks, but T3 is the public coding-agent control plane.
@@ -135,6 +137,11 @@ global_event_history: deque[tuple[int, str]] = deque(maxlen=1000)
 global_event_sequence = 0
 tool_proposals: dict[str, ToolProposal] = {}
 running_jobs: dict[str, asyncio.Task[Any]] = {}
+# Short-lived, one-use grants for browser WebSockets. A browser cannot set an
+# Authorization header on a WebSocket handshake, so the authenticated HTTP
+# layer issues these instead and the handshake consumes them.
+_ws_tickets: dict[str, dict[str, Any]] = {}
+_WS_TICKET_TTL = 60
 logger = logging.getLogger(__name__)
 logging.getLogger().addHandler(cloud_db.LogHandler())
 cloud_db.start_shipper()
@@ -148,56 +155,114 @@ def windows_auto_approve() -> bool:
     }
 
 
-OWNER_EMAIL = os.getenv("HIVEDECK_OWNER_EMAIL", os.getenv("PUBLIC_DECK_OWNER_EMAIL", "thechris241103@gmail.com")).strip().lower()
+OWNER_EMAIL = auth.OWNER_EMAIL
 
 
-def gate_identity(request: Request) -> tuple[str, str]:
-    email = (request.headers.get("x-hivedeck-user-email") or "").strip().lower()
-    role = (request.headers.get("x-hivedeck-user-role") or "").strip().lower()
-    return email, role
+def _paired_identity(cookies: Any, headers: Any) -> dict | None:
+    """Identity from a paired-device token, bound to the user who approved it.
 
-
-def current_user(request: Request) -> dict:
-    """Resolve authenticated/owner context. tenant_id is the user email for guests; owner is OWNER_EMAIL."""
-    email, role = gate_identity(request)
-    is_local = (request.client.host if request.client else "") in {"127.0.0.1", "::1", "localhost"}
-    is_owner = role == "owner" or (bool(email) and email == OWNER_EMAIL)
-    # Owner hitting locally with no gate headers: treat as owner tenant = OWNER_EMAIL
-    if not email and is_local and not role:
-        email = OWNER_EMAIL
-        role = "owner"
-        is_owner = True
-    tenant_id = email if email else (OWNER_EMAIL if is_owner else "")
+    The token is server-issued and revocable. It is never promoted to owner by
+    itself: the bound identity decides, and an unbound legacy token yields no
+    identity at all (report F-04).
+    """
+    cookie = ""
+    if hasattr(cookies, "get"):
+        cookie = cookies.get("command_centre_remote_token") or ""
+    bearer = str((headers.get("authorization") if hasattr(headers, "get") else "") or "")
+    supplied = bearer[7:].strip() if bearer.lower().startswith("bearer ") else ""
+    record = remote_pairing.token_record(supplied or cookie)
+    if not record:
+        return None
+    tenant = str(record.get("tenant_id") or "").strip()
+    email = str(record.get("user_email") or "").strip().lower()
+    if not tenant:
+        # Pre-binding token: still usable for paired access checks, but it
+        # grants no identity until the device pairs again.
+        return None
+    is_owner = bool(email) and email == OWNER_EMAIL
     return {
-        "email": email,
-        "role": role,
-        "is_owner": is_owner,
-        "tenant_id": tenant_id,
-        "is_local": is_local,
+        "email": email, "role": "owner" if is_owner else "user", "is_owner": is_owner,
+        "tenant_id": tenant, "is_local": False, "authenticated": True,
+        "source": "paired-device", "user_id": str(record.get("user_id") or tenant),
     }
 
 
+def current_user(request: Request) -> dict:
+    """Resolve an authenticated principal. Never trusts raw client identity headers.
+
+    Identity is verified from a Clerk JWT, a trusted gateway token, or (until
+    Clerk is configured) a validated Supabase session. Loopback callers without
+    any credentials keep the historical local-dev owner context; remote
+    callers with no verified identity are returned as unauthenticated.
+    """
+    is_local = (request.client.host if request.client else "") in auth.TRUSTED_PROXY_IPS
+    principal = auth.principal_from_request(request)
+    if principal:
+        result = principal.as_dict()
+        result["is_local"] = is_local
+        return result
+    paired = _paired_identity(request.cookies, request.headers)
+    if paired:
+        return paired
+    # Local-dev owner fallback: never in production, never once Clerk is on.
+    if is_local and not auth.clerk_enabled() and not _production:
+        return {
+            "email": OWNER_EMAIL,
+            "role": "owner",
+            "is_owner": True,
+            "tenant_id": OWNER_EMAIL,
+            "is_local": True,
+            "authenticated": True,
+            "source": "local-dev",
+        }
+    return {
+        "email": "",
+        "role": "",
+        "is_owner": False,
+        "tenant_id": "",
+        "is_local": is_local,
+        "authenticated": False,
+        "source": "anonymous",
+    }
+
+
+def _cookie_secure() -> bool:
+    """Mark cookies Secure whenever the browser-facing origin is HTTPS.
+
+    Leave it off for plain-HTTP LAN development or the browser silently drops
+    the cookie (FASTAPI-SESS-001).
+    """
+    value = os.getenv("HIVEDECK_COOKIE_SECURE", "").strip()
+    if value:
+        return value.lower() in {"1", "true", "yes", "on"}
+    public = os.getenv("HIVEDECK_PUBLIC_URL", "").strip()
+    if public:
+        return public.lower().startswith("https://")
+    # deck.hivedeck.online is HTTPS; local development is not.
+    return _production
+
+
 def require_owner(request: Request) -> None:
-    email, role = gate_identity(request)
-    if email or role:
-        if role == "owner" or email == OWNER_EMAIL:
+    principal = auth.principal_from_request(request)
+    if principal:
+        if principal.is_owner:
             return
         raise HTTPException(403, "Owner access required")
     client = request.client.host if request.client else ""
-    if client in {"127.0.0.1", "::1", "localhost"}:
+    if client in auth.TRUSTED_PROXY_IPS and not auth.clerk_enabled() and not _production:
         return
-    # Unknown remote caller without gate identity: deny sensitive endpoints.
     raise HTTPException(403, "Owner access required")
 
 
 def remote_access_authorized(authorization: str | None, access_token: str | None, cookie_token: str | None = None) -> bool:
+    """Paired-device access only. The old shared env token is no longer
+    accepted: every device must hold its own bound, revocable pairing token."""
     supplied = (access_token or "").strip()
     if authorization and authorization.lower().startswith("bearer "):
         supplied = authorization[7:].strip()
     if not supplied:
         supplied = (cookie_token or "").strip()
-    expected = os.getenv("COMMAND_CENTRE_REMOTE_ACCESS_TOKEN", "").strip()
-    return bool(supplied) and ((bool(expected) and supplied == expected) or remote_pairing.valid_token(supplied))
+    return bool(supplied) and remote_pairing.valid_token(supplied)
 
 
 async def publish(event: Event) -> None:
@@ -260,6 +325,19 @@ async def prepare_task(task_id: str, requested_agent: str, context: str = "") ->
         task.status = "queued"
         await publish(Event(type="task.route_selected", task_id=task_id, payload={
             "text": f"Selected {chosen.name}. Running directly.", "agent": chosen.name, "snapshot": snapshot(task),
+        }))
+        launch_job(task_id, execute(task_id))
+        return
+    # Security work always goes to the registered security agent, never to a
+    # chat model that could narrate a fake agent conversation.
+    if is_security_request(task.prompt) and "security" in agents:
+        task.agent_id = "security"
+        task.mode = "local"
+        task.reason = "Running the registered security agent (read-only audit)."
+        task.plan = ["Scan the workspace", "Collect evidence", "Report findings"]
+        task.status = "queued"
+        await publish(Event(type="task.route_selected", task_id=task_id, payload={
+            "text": "Selected Sentinel (Security). Running a real read-only audit.", "agent": "Sentinel (Security)", "snapshot": snapshot(task),
         }))
         launch_job(task_id, execute(task_id))
         return
@@ -384,10 +462,15 @@ async def execute(task_id: str) -> None:
     workers = {
         "demo": DemoWorker(), "codex": CodexWorker(), "ollama": OllamaWorker(), "proxy": ProxyWorker(),
         "hybrid": HybridWorker(), "langsearch": LangSearchWorker(),
+        "security": SecurityWorker(),
         "opencode": OpenCodeWorker(
             agent_id=task.agent_id,
             agent_name=agent.name,
             instructions=(_AGENT_SPECS.get(task.agent_id, {}) or {}).get("instructions", ""),
+            # Per-profile isolation: each tenant/user gets its own workspace
+            # and its own T3 thread, never a shared one.
+            tenant_id=task.tenant_id,
+            user_id=task.owner_email,
         ),
     }
     try:
@@ -424,7 +507,9 @@ async def execute(task_id: str) -> None:
                     f"[id={aid}] instructions={str(spec.get('instructions') or '')[:400]}"
                 )
         agent_roster = ("Second Brain agent registry (collaborators available in this environment):\n" + "\n".join(roster_lines[:25])) if roster_lines else ""
-        if agent_roster:
+        # Plain chat has no way to invoke a collaborator, so listing one only
+        # invites the model to narrate a fake multi-agent conversation.
+        if agent_roster and agent.kind != "ollama":
             execution_prompt += "\n\n" + agent_roster[:6000]
         if brain_ctx or agent_roster:
             await publish(Event(type="task.brain_context", task_id=task_id, payload={
@@ -538,24 +623,65 @@ async def lifespan(_: FastAPI):
             await asyncio.gather(*(job for _, job in active), return_exceptions=True)
 
 
-app = FastAPI(title="AI Command Centre API", version="0.1.0", lifespan=lifespan)
+_production = os.getenv("HIVEDECK_ENV", "development").strip().lower() in {"production", "prod"}
+
+# Interactive docs and the OpenAPI schema are an information-disclosure
+# amplifier; keep them off in production (FASTAPI-OPENAPI-001).
+app = FastAPI(
+    title="AI Command Centre API",
+    version="0.1.0",
+    lifespan=lifespan,
+    docs_url=None if _production else "/docs",
+    redoc_url=None if _production else "/redoc",
+    openapi_url=None if _production else "/openapi.json",
+)
+
+# Least-privilege CORS (FASTAPI-CORS-001): explicit origins only. Private-LAN
+# dev origins are opt-in via COMMAND_CENTRE_ALLOW_LAN_ORIGINS=1.
 _frontend_origins = {
-    "http://localhost:3000",
-    "http://127.0.0.1:3000",
+    # Production deck origin.
+    "https://deck.hivedeck.online",
+    # Local development.
+    "http://localhost:3000", "http://127.0.0.1:3000",
+    "http://localhost:3001", "http://127.0.0.1:3001",
+    "http://localhost:3002", "http://127.0.0.1:3002",
+    "http://localhost:8080", "http://127.0.0.1:8080",
     *filter(None, (origin.strip() for origin in os.getenv("COMMAND_CENTRE_FRONTEND_ORIGINS", "").split(","))),
 }
+_allow_lan = os.getenv("COMMAND_CENTRE_ALLOW_LAN_ORIGINS", "").strip().lower() in {"1", "true", "yes", "on"}
 app.add_middleware(
     CORSMiddleware,
     allow_origins=sorted(_frontend_origins),
-    # Permit the Vite dev ports from localhost and private LAN addresses.
     allow_origin_regex=(
-        r"^https?://(localhost|127\.0\.0\.1|10\.\d{1,3}\.\d{1,3}\.\d{1,3}|"
-        r"192\.168\.\d{1,3}\.\d{1,3}|172\.(1[6-9]|2\d|3[0-1])\.\d{1,3}\.\d{1,3}):30\d{2}$"
+        (r"^https?://(10\.\d{1,3}\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|"
+         r"172\.(1[6-9]|2\d|3[0-1])\.\d{1,3}\.\d{1,3}):30\d{2}$") if _allow_lan else None
     ),
-    allow_methods=["*"],
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
     allow_headers=["*"],
     allow_credentials=True,
 )
+
+# Host-header validation is enforced whenever an allowlist is configured
+# (FASTAPI-HOST-001). Example: HIVEDECK_ALLOWED_HOSTS=deck.example.com,127.0.0.1
+_allowed_hosts = [h.strip() for h in os.getenv("HIVEDECK_ALLOWED_HOSTS", "").split(",") if h.strip()]
+if not _allowed_hosts and _production:
+    # The product domain plus the loopback hop used by the reverse proxy.
+    _allowed_hosts = ["deck.hivedeck.online", "*.hivedeck.online", "127.0.0.1", "localhost"]
+if _allowed_hosts:
+    from starlette.middleware.trustedhost import TrustedHostMiddleware
+
+    app.add_middleware(TrustedHostMiddleware, allowed_hosts=_allowed_hosts)
+
+
+@app.middleware("http")
+async def security_headers(request: Request, call_next):
+    """Baseline response headers (FASTAPI-HEADERS-001). CSP belongs at the edge."""
+    response = await call_next(request)
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("Referrer-Policy", "same-origin")
+    response.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
+    response.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+    return response
 
 
 @app.middleware("http")
@@ -563,6 +689,14 @@ async def owner_guard(request: Request, call_next):
     path = request.url.path
     u = current_user(request)
     request.state.user = u
+
+    # Default deny: every /api route requires a verified identity. Only the
+    # account bootstrap and the state-bound OAuth callback / invite lookup are
+    # reachable anonymously. This closes F-02 (unauthenticated sensitive data).
+    public_paths = {"/api/account/signup", "/api/account/login", "/api/mail/callback"}
+    is_public = path in public_paths or (path.startswith("/api/invite/") and path != "/api/invite/create")
+    if path.startswith("/api/") and not is_public and not u["authenticated"]:
+        return JSONResponse({"detail": "Authentication required."}, status_code=401)
 
     # Endpoints that are tenant-scoped: any authenticated user may access, but handlers must filter by tenant.
     tenant_scoped_prefixes = (
@@ -573,6 +707,7 @@ async def owner_guard(request: Request, call_next):
     owner_only_prefixes = (
         "/api/lights", "/api/music",
         "/api/t3/pairing", "/api/t3/local-pairing", "/api/t3/telemetry",
+        "/api/repos", "/api/logs", "/api/audit",
     )
 
     if path.startswith(owner_only_prefixes):
@@ -581,11 +716,157 @@ async def owner_guard(request: Request, call_next):
         return await call_next(request)
 
     if path.startswith(tenant_scoped_prefixes):
-        if u["email"] or u["role"] or u["is_local"]:
+        # A verified principal only. Raw identity headers and loopback alone
+        # no longer satisfy this check.
+        if u["authenticated"]:
             return await call_next(request)
         return JSONResponse({"detail": "Authentication required."}, status_code=401)
 
     return await call_next(request)
+
+
+# -- user / device action trail --
+# One row per meaningful action (not clicks, not polling). The Logs tab's
+# "User / Device" sub-tab, the Audit tab and the tenant-scoped API all read this.
+
+_ACTION_LABELS: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"^/api/orchestrate$"), "tasks.submit"),
+    (re.compile(r"^/api/agents/build$"), "agents.build"),
+    (re.compile(r"^/api/agents/[^/]+/start$"), "agents.start"),
+    (re.compile(r"^/api/agents/[^/]+/stop$"), "agents.stop"),
+    (re.compile(r"^/api/agents/[^/]+/settings$"), "agents.settings"),
+    (re.compile(r"^/api/agents/[^/]+$"), "agents.delete"),
+    (re.compile(r"^/api/invite/create$"), "invites.create"),
+    (re.compile(r"^/api/tasks/[^/]+/approval$"), "tasks.approval"),
+    (re.compile(r"^/api/tasks/[^/]+/cancel$"), "tasks.cancel"),
+    (re.compile(r"^/api/audit/logout$"), "devices.logout"),
+    (re.compile(r"^/api/audit/logout-all$"), "devices.logout_all"),
+    (re.compile(r"^/api/pair/decide$"), "devices.pair_decide"),
+    (re.compile(r"^/api/remote/pair$"), "devices.pair"),
+    (re.compile(r"^/api/mail/[^/]+/send$"), "data.mail_send"),
+    (re.compile(r"^/api/repos/token$"), "settings.repo_token"),
+    (re.compile(r"^/api/review/[^/]+$"), "data.review"),
+    (re.compile(r"^/api/swarm/pause$"), "tasks.swarm_pause"),
+    (re.compile(r"^/api/swarm/resume$"), "tasks.swarm_resume"),
+    (re.compile(r"^/api/tasks$"), "tasks.dispatch"),
+    (re.compile(r"^/api/tools/proposals/[^/]+/approval$"), "tools.approval"),
+    (re.compile(r"^/api/browser/session/start$"), "tools.browser_session"),
+    (re.compile(r"^/api/compute/[^/]+/config$"), "settings.compute"),
+    (re.compile(r"^/api/remote/pair/approve$"), "devices.pair_approve"),
+    (re.compile(r"^/api/remote/pair/revoke-all$"), "devices.pair_revoke_all"),
+)
+# High-frequency endpoints that are polling, clicks or viewing only. They are
+# deliberately never written to the action trail.
+_ACTION_NOISE: tuple[re.Pattern[str], ...] = (
+    re.compile(r"^/api/audit/visits$"),
+    re.compile(r"^/api/tasks/[^/]+/stream-ticket$"),
+    re.compile(r"^/api/browser/session/[^/]+/(?:click|type|pick|inspect)$"),
+    re.compile(r"^/api/compute/colab/[^/]+/(?:heartbeat|result)$"),
+    re.compile(r"^/api/remote/pair/poll$"),
+)
+_SESSION_SEEN: dict[str, float] = {}
+_VISIT_SEEN: dict[str, float] = {}
+_TRAIL_DEDUPE_SECONDS = 12 * 3600
+_VIEW_DEDUPE_SECONDS = 30 * 60
+
+
+def _audit_user_action(
+    user: dict[str, Any], action: str, *, target: str = "", detail: dict[str, Any] | None = None,
+    outcome: str = "ok", request: Request | None = None, source: str = "api",
+) -> None:
+    try:
+        audit.record_action(
+            action,
+            tenant_id=str(user.get("tenant_id") or ""),
+            user_email=str(user.get("email") or ""),
+            user_id=str(user.get("user_id") or user.get("tenant_id") or ""),
+            role=str(user.get("role") or ""),
+            target=target,
+            detail=detail,
+            outcome=outcome,
+            ip=_client_ip(request) if request is not None else "",
+            user_agent=(request.headers.get("user-agent") if request is not None else "") or "",
+            source=source,
+        )
+    except Exception:  # never let an audit write break a user request
+        logger.exception("could not record user action %s", action)
+
+
+def _trail_target(path: str) -> str:
+    match = re.match(r"^/api/(?:agents|tasks|machines|devices|review|mail)/([^/]+)", path)
+    return match.group(1) if match else ""
+
+
+def _dedupe(bucket: dict[str, float], key: str, window: float) -> bool:
+    """True when this key was not seen within the window."""
+    now = time.monotonic()
+    if now - bucket.get(key, 0.0) < window:
+        return False
+    bucket[key] = now
+    if len(bucket) > 4000:
+        cutoff = now - window
+        for stale in [item for item, stamp in bucket.items() if stamp < cutoff][:2000]:
+            bucket.pop(stale, None)
+    return True
+
+
+@app.middleware("http")
+async def record_user_actions(request: Request, call_next):
+    response = await call_next(request)
+    try:
+        path = request.url.path
+        user = getattr(request.state, "user", None) or {}
+        if not user.get("authenticated") or not path.startswith("/api/"):
+            return response
+        if _dedupe(
+            _SESSION_SEEN,
+            f"{user.get('tenant_id')}|{user.get('user_id') or user.get('email')}|{(request.headers.get('user-agent') or '')[:80]}",
+            _TRAIL_DEDUPE_SECONDS,
+        ):
+            _audit_user_action(
+                user, "auth.session", target=sessions.ua_short(request.headers.get("user-agent")),
+                detail={"source": user.get("source", "")}, request=request,
+            )
+        if request.method in {"POST", "PATCH", "PUT", "DELETE"} and not any(p.match(path) for p in _ACTION_NOISE):
+            action = getattr(request.state, "audit_action", "") or next(
+                (label for pattern, label in _ACTION_LABELS if pattern.match(path)), ""
+            ) or f"api.{request.method.lower()}"
+            target = getattr(request.state, "audit_target", "") or _trail_target(path)
+            detail = {"path": path, **(getattr(request.state, "audit_detail", None) or {})}
+            _audit_user_action(
+                user, action, target=str(target), detail=detail,
+                outcome="ok" if response.status_code < 400 else f"http_{response.status_code}",
+                request=request,
+            )
+    except Exception:
+        logger.exception("user action trail failed")
+    return response
+
+
+def _record_visit_actions(user: dict[str, Any], routes: Any) -> None:
+    """Grouped page access: at most one row per page per tenant per half hour."""
+    if not user.get("authenticated") or not isinstance(routes, list):
+        return
+    for route in routes[-60:]:
+        if not (isinstance(route, list) and len(route) == 2 and isinstance(route[1], str)):
+            continue
+        page = route[1].lstrip("#").strip("/").split("/")[0].split("?")[0]
+        if not page or not re.fullmatch(r"[a-z0-9-]{1,40}", page):
+            continue
+        if _dedupe(_VISIT_SEEN, f"{user.get('tenant_id')}|{page}", _VIEW_DEDUPE_SECONDS):
+            _audit_user_action(user, f"access.{page}", target=page, source="visit")
+
+
+@app.get("/api/activity/actions")
+async def api_activity_actions(request: Request, limit: int = 300, category: str = ""):
+    """Tenant-scoped user/device action trail (owners see every tenant)."""
+    u = current_user(request)
+    if not u["authenticated"]:
+        raise HTTPException(401, "Authentication required")
+    items = await asyncio.to_thread(
+        audit.list_actions, tenant_id=u["tenant_id"], is_owner=u["is_owner"], limit=limit, category=category,
+    )
+    return {"actions": items, "count": len(items)}
 
 
 def _docker_probe() -> bool:
@@ -649,7 +930,8 @@ async def health():
             continue
         agent_states[agent_id] = {
             "name": agent.name,
-            "state": agent.state.value,
+            # state may be an AgentState enum or a plain string (tests/tools).
+            "state": getattr(agent.state, "value", agent.state),
             "kind": agent.kind,
         }
     return {"status": "ok", "mode": "in-memory",
@@ -834,6 +1116,7 @@ async def orchestrate(body: TaskCreate, request: Request):
         is_windows_request(body.prompt)
         or is_docker_request(body.prompt)
         or is_web_request(body.prompt)
+        or is_security_request(body.prompt)
     ):
         task = Task(
             id=str(uuid.uuid4()), prompt=body.prompt, context=body.context,
@@ -842,6 +1125,8 @@ async def orchestrate(body: TaskCreate, request: Request):
             tenant_id=u["tenant_id"], owner_email=u["email"],
         )
         tasks[task.id] = task
+        request.state.audit_target = task.agent_id
+        request.state.audit_detail = {"mode": task.mode, "task_id": task.id}
         launch_job(task.id, execute(task.id))
         return task
     task = Task(
@@ -851,6 +1136,8 @@ async def orchestrate(body: TaskCreate, request: Request):
         tenant_id=u["tenant_id"], owner_email=u["email"],
     )
     tasks[task.id] = task
+    request.state.audit_target = requested_agent or "auto"
+    request.state.audit_detail = {"mode": "routing", "task_id": task.id}
     launch_job(task.id, prepare_task(task.id, requested_agent, body.context))
     return task
 
@@ -1305,25 +1592,36 @@ async def api_agents_build(request: Request, body: dict[str, Any] = Body(default
         description=record["description"], state=AgentState.stopped,
         enabled=False, requires_approval=True,
     )
+    request.state.audit_target = name
+    request.state.audit_detail = {"provider": provider, "agent_id": agent_id}
     await publish(Event(type="agent.built", task_id="system", payload={"id": agent_id}))
     return {"id": agent_id, "status": "created" if not body.get("auto_start") else "queued"}
 
 
 # -- mail provider (Gmail OAuth; 501 when unconfigured) --
 
+def _mail_scope(request: Request) -> str | None:
+    """Owner sees every account; a regular tenant only sees its own."""
+    u = current_user(request)
+    return None if u["is_owner"] else (u["tenant_id"] or "")
+
+
 @app.get("/api/mail/accounts")
-async def api_mail_accounts():
+async def api_mail_accounts(request: Request):
     if not mail_provider.configured():
         return JSONResponse(status_code=501, content={"error": "Mail provider is not configured"})
-    return {"accounts": mail_provider.accounts()}
+    return {"accounts": mail_provider.accounts(_mail_scope(request))}
 
 
 @app.post("/api/mail/connect")
-async def api_mail_connect(body: dict[str, Any] = Body(default={})):
+async def api_mail_connect(request: Request, body: dict[str, Any] = Body(default={})):
     if not mail_provider.configured():
         return JSONResponse(status_code=501, content={"error": "Mail provider is not configured"})
     try:
-        url = mail_provider.authorize_url(str(body.get("provider") or "gmail"), str(body.get("return_url") or ""))
+        url = mail_provider.authorize_url(
+            str(body.get("provider") or "gmail"), str(body.get("return_url") or ""),
+            owner_id=current_user(request)["tenant_id"],
+        )
     except RuntimeError as exc:
         return JSONResponse(status_code=422, content={"error": str(exc)})
     return {"authorize_url": url}
@@ -1340,9 +1638,9 @@ async def api_mail_callback(code: str = "", state: str = ""):
 
 
 @app.get("/api/mail/messages")
-async def api_mail_messages(account_id: str = "", folder: str = "inbox", cursor: str | None = None, limit: int = 30):
+async def api_mail_messages(request: Request, account_id: str = "", folder: str = "inbox", cursor: str | None = None, limit: int = 30):
     try:
-        return await asyncio.to_thread(mail_provider.messages, account_id, folder, cursor, limit)
+        return await asyncio.to_thread(mail_provider.messages, account_id, folder, cursor, limit, _mail_scope(request))
     except KeyError:
         raise HTTPException(404, "Mail account not found")
     except RuntimeError as exc:
@@ -1350,9 +1648,12 @@ async def api_mail_messages(account_id: str = "", folder: str = "inbox", cursor:
 
 
 @app.post("/api/mail/messages/action")
-async def api_mail_action(body: dict[str, Any] = Body(default={})):
+async def api_mail_action(request: Request, body: dict[str, Any] = Body(default={})):
     try:
-        return await asyncio.to_thread(mail_provider.action, str(body.get("account_id") or ""), str(body.get("message_id") or ""), str(body.get("op") or ""))
+        return await asyncio.to_thread(
+            mail_provider.action, str(body.get("account_id") or ""), str(body.get("message_id") or ""),
+            str(body.get("op") or ""), _mail_scope(request),
+        )
     except (KeyError, ValueError) as exc:
         raise HTTPException(400, str(exc))
     except RuntimeError as exc:
@@ -1360,24 +1661,29 @@ async def api_mail_action(body: dict[str, Any] = Body(default={})):
 
 
 @app.get("/api/mail/messages/{message_id}/attachments/{attachment_id}")
-async def api_mail_attachment(message_id: str, attachment_id: str, account_id: str = ""):
+async def api_mail_attachment(request: Request, message_id: str, attachment_id: str, account_id: str = ""):
     try:
-        data, name = await asyncio.to_thread(mail_provider.attachment, account_id, message_id, attachment_id)
+        data, name = await asyncio.to_thread(
+            mail_provider.attachment, account_id, message_id, attachment_id, _mail_scope(request),
+        )
     except (KeyError, RuntimeError) as exc:
         raise HTTPException(404, str(exc))
     import mimetypes
-    return Response(content=data, media_type=mimetypes.guess_type(name)[0] or "application/octet-stream",
-                    headers={"Content-Disposition": f'attachment; filename="{name.replace(chr(34), "")}"'})
+    # User-derived filenames can contain CR/LF: strip anything that could
+    # inject extra response headers (header injection).
+    safe_name = "".join(ch for ch in name if ch.isprintable() and ch not in {'"', "\\"}).strip() or "attachment"
+    return Response(content=data, media_type=mimetypes.guess_type(safe_name)[0] or "application/octet-stream",
+                    headers={"Content-Disposition": f'attachment; filename="{safe_name}"'})
 
 
 @app.post("/api/mail/send")
-async def api_mail_send(body: dict[str, Any] = Body(default={})):
+async def api_mail_send(request: Request, body: dict[str, Any] = Body(default={})):
     try:
         return await asyncio.to_thread(
             mail_provider.send, str(body.get("account_id") or ""),
             [str(x) for x in (body.get("to") or [])],
             str(body.get("subject") or ""), str(body.get("body") or ""),
-            body.get("reply_to_id"),
+            body.get("reply_to_id"), _mail_scope(request),
         )
     except KeyError:
         raise HTTPException(404, "Mail account not found")
@@ -1432,14 +1738,36 @@ async def api_invite_create(body: dict[str, Any] = Body(default={})):
         raise HTTPException(502, f"Hub unavailable: {exc}")
 
 
-# -- account auth via Supabase --
+# -- account auth via Supabase (legacy; Clerk is the target IdP) --
+
+_AUTH_HITS: dict[str, tuple[float, int]] = {}
+
+
+def _auth_rate_limit(request: Request, bucket: str, limit: int = 10, window: float = 60.0) -> None:
+    """Throttle credential endpoints per client IP (in-process).
+
+    Multi-instance deployments should back this with Redis; this still stops
+    brute force against a single-process intranet deployment.
+    """
+    client = request.client.host if request.client else "unknown"
+    key = f"{bucket}:{client}"
+    now = time.monotonic()
+    start, count = _AUTH_HITS.get(key, (now, 0))
+    if now - start >= window:
+        start, count = now, 0
+    count += 1
+    _AUTH_HITS[key] = (start, count)
+    if count > limit:
+        raise HTTPException(429, "Too many attempts. Try again shortly.")
+
 
 @app.post("/api/account/signup")
-async def api_account_signup(body: dict[str, Any] = Body(default={})):
+async def api_account_signup(request: Request, body: dict[str, Any] = Body(default={})):
+    _auth_rate_limit(request, "signup")
     email = str(body.get("email") or "").strip()
     password = str(body.get("password") or "")
-    if "@" not in email or len(password) < 6:
-        raise HTTPException(422, "A valid email and a password of at least 6 characters are required")
+    if "@" not in email or len(password) < 8:
+        raise HTTPException(422, "A valid email and a password of at least 8 characters are required")
     try:
         status, data = await asyncio.to_thread(cloud_db.signup, email, password, str(body.get("display_name") or ""))
     except Exception as exc:
@@ -1450,7 +1778,8 @@ async def api_account_signup(body: dict[str, Any] = Body(default={})):
 
 
 @app.post("/api/account/login")
-async def api_account_login(body: dict[str, Any] = Body(default={})):
+async def api_account_login(request: Request, body: dict[str, Any] = Body(default={})):
+    _auth_rate_limit(request, "login")
     email = str(body.get("email") or "").strip()
     password = str(body.get("password") or "")
     try:
@@ -2441,15 +2770,19 @@ async def stream_ticket(task_id: str, request: Request):
     task = tasks[task_id]
     if not u["is_owner"] and task.tenant_id != u["tenant_id"]:
         raise HTTPException(404, "Unknown task")
-    # Generate a unique ticket for this task's WebSocket stream
-    import uuid
-    ticket = str(uuid.uuid4())
-    # Store the ticket associated with the task
-    try:
-        task.stream_ticket = ticket
-    except Exception:
-        pass
-    return {"ticket": ticket}
+    # One-use, short-lived grant bound to this task and caller. The browser
+    # WebSocket handshake cannot carry the Clerk header, so it presents this.
+    now = time.time()
+    for stale in [key for key, value in _ws_tickets.items() if value["expires_at"] < now]:
+        _ws_tickets.pop(stale, None)
+    ticket = uuid.uuid4().hex
+    _ws_tickets[ticket] = {
+        "task_id": task_id,
+        "tenant_id": u["tenant_id"],
+        "is_owner": u["is_owner"],
+        "expires_at": now + _WS_TICKET_TTL,
+    }
+    return {"ticket": ticket, "expires_in": _WS_TICKET_TTL}
 
 
 async def execute_approved_tool(task_id: str) -> None:
@@ -2518,6 +2851,8 @@ async def decide(task_id: str, body: ApprovalDecision, request: Request):
     task = tasks[task_id]
     if not u["is_owner"] and task.tenant_id != u["tenant_id"]:
         raise HTTPException(404, "Unknown task")
+    request.state.audit_target = task.agent_id
+    request.state.audit_detail = {"task_id": task_id, "approved": bool(body.approved), "tool": (task.tool_proposal or {}).get("tool") if isinstance(task.tool_proposal, dict) else None}
     if task.status != "awaiting_approval":
         raise HTTPException(409, "Task is not awaiting approval")
     if not body.approved:
@@ -3193,7 +3528,7 @@ async def api_remote_pair_poll(request: Request, response: Response, body: dict[
             max_age=30 * 24 * 60 * 60,
             httponly=True,
             samesite="lax",
-            secure=False,
+            secure=_cookie_secure(),
             path="/",
         )
         ip = request.client.host if request.client else ""
@@ -3210,13 +3545,19 @@ async def api_remote_access_status(request: Request, authorization: str | None =
 
 @app.post("/api/remote/pair/approve")
 async def api_remote_pair_approve(request: Request, body: dict[str, Any] = Body(default={})):
-    client_host = request.client.host if request.client else ""
-    if client_host not in {"127.0.0.1", "::1", "localhost"}:
-        raise HTTPException(403, "Pair approval must be performed from the Windows host")
+    # Any signed-in person may approve a device, but the device is bound to the
+    # approver's identity, so approval can never exceed the approver's access.
+    u = current_user(request)
+    if not u["authenticated"]:
+        raise HTTPException(401, "Sign in before approving a device")
     code = str(body.get("code") or "").strip()
     if not code:
         raise HTTPException(400, "code is required")
-    result = await asyncio.to_thread(remote_pairing.approve, code)
+    result = await asyncio.to_thread(
+        remote_pairing.approve, code,
+        user_id=str(u.get("user_id") or u["tenant_id"] or ""),
+        user_email=u["email"], tenant_id=u["tenant_id"],
+    )
     if result.get("state") == "not_found":
         raise HTTPException(404, "Pairing code was not found or has expired")
     return result
@@ -3268,6 +3609,10 @@ async def api_audit_export(request: Request, authorization: str | None = Header(
         ua=sessions.ua_short(request.headers.get("user-agent")), method="GET", path="/api/audit/export", do={"do": "export"}, code=200,
     )
     document = await asyncio.to_thread(sessions.export)
+    u = current_user(request)
+    document["user_actions"] = await asyncio.to_thread(
+        audit.list_actions, tenant_id=u["tenant_id"], is_owner=u["is_owner"], limit=2000,
+    )
     name = time.strftime("board-audit-%Y-%m-%d.json")
     return JSONResponse(content=document, headers={"Content-Disposition": f'attachment; filename="{name}"'})
 
@@ -3285,9 +3630,11 @@ async def api_audit_visits(request: Request, body: dict[str, Any] = Body(default
         raise HTTPException(401, "Authenticated access is required to record visits")
     token = _request_token(request, authorization)
     me = await asyncio.to_thread(sessions.touch, token, _client_ip(request), request.headers.get("user-agent"))
+    routes = body.get("routes") if isinstance(body, dict) else None
     kept = await asyncio.to_thread(
-        sessions.visits, _client_ip(request), me or None, request.headers.get("user-agent"), body.get("routes") if isinstance(body, dict) else None
+        sessions.visits, _client_ip(request), me or None, request.headers.get("user-agent"), routes
     )
+    _record_visit_actions(current_user(request), routes)
     return {"kept": kept}
 
 
@@ -3313,11 +3660,16 @@ async def api_audit_logout_all(request: Request, response: Response, authorizati
     me = await asyncio.to_thread(sessions.touch, token, ip, request.headers.get("user-agent"))
     result = await asyncio.to_thread(sessions.revoke_all, ip, me)
     # This device stays in: issue a fresh pass and hand it back once.
-    fresh = await asyncio.to_thread(remote_pairing.issue, "Browser device", ip, request.headers.get("user-agent", ""))
+    u = current_user(request)
+    fresh = await asyncio.to_thread(
+        remote_pairing.issue, "Browser device", ip, request.headers.get("user-agent", ""),
+        user_id=str(u.get("user_id") or u["tenant_id"] or ""),
+        user_email=u["email"], tenant_id=u["tenant_id"],
+    )
     await asyncio.to_thread(sessions.register, str(fresh["token"]), ip, request.headers.get("user-agent", ""), "after log-out-all")
     response.set_cookie(
         "command_centre_remote_token", str(fresh["token"]), max_age=30 * 24 * 60 * 60,
-        httponly=True, samesite="lax", secure=False, path="/",
+        httponly=True, samesite="lax", secure=_cookie_secure(), path="/",
     )
     return {"ok": True, "token": fresh["token"], **result}
 
@@ -3339,7 +3691,15 @@ async def api_pair_decide(request: Request, body: dict[str, Any] = Body(default=
     if not re.fullmatch(r"[0-9]{6}", code):
         raise HTTPException(400, "send a 6-digit code")
     ip = _client_ip(request)
-    result = await asyncio.to_thread(remote_pairing.approve if ok else remote_pairing.deny, code)
+    u = current_user(request)
+    if ok:
+        result = await asyncio.to_thread(
+            remote_pairing.approve, code,
+            user_id=str(u.get("user_id") or u["tenant_id"] or ""),
+            user_email=u["email"], tenant_id=u["tenant_id"],
+        )
+    else:
+        result = await asyncio.to_thread(remote_pairing.deny, code)
     if result.get("state") == "not_found":
         raise HTTPException(404, "That code ran out or was already used")
     await asyncio.to_thread(sessions.audit, "pair-approve" if ok else "pair-deny", ip, code=code, by="audit-page", device_name=result.get("device_name"))
@@ -3435,8 +3795,62 @@ async def api_machine_virtual_input(
         raise HTTPException(400, str(exc))
 
 
+def _ws_user(websocket: WebSocket) -> dict:
+    """Identity for a WebSocket handshake (headers/cookies; no query secrets).
+
+    Mirrors current_user() without a Request object, so the same verification
+    rules apply before any data is sent. See F-03 in the security report.
+    """
+    client = websocket.client.host if websocket.client else ""
+    is_local = client in auth.TRUSTED_PROXY_IPS
+    principal = auth.principal_from_websocket(websocket)
+    if principal:
+        result = principal.as_dict()
+        result["is_local"] = is_local
+        return result
+    paired = _paired_identity(websocket.cookies, websocket.headers)
+    if paired:
+        return paired
+    if is_local and not auth.clerk_enabled() and not _production:
+        return {"email": OWNER_EMAIL, "role": "owner", "is_owner": True,
+                "tenant_id": OWNER_EMAIL, "is_local": True, "authenticated": True,
+                "source": "local-dev"}
+    return {"email": "", "role": "", "is_owner": False, "tenant_id": "",
+            "is_local": is_local, "authenticated": False, "source": "anonymous"}
+
+
+@app.post("/api/machines/{machine_id}/screen-ticket")
+async def machine_screen_ticket(machine_id: str, request: Request):
+    """One-use grant for the browser screen WebSocket (owner only)."""
+    u = current_user(request)
+    if not (u["authenticated"] and u["is_owner"]):
+        raise HTTPException(403, "Owner access required")
+    if machine_id != "local":
+        raise HTTPException(404, "Only the local machine is available right now")
+    ticket = uuid.uuid4().hex
+    _ws_tickets[ticket] = {
+        "machine_id": machine_id,
+        "tenant_id": u["tenant_id"],
+        "is_owner": True,
+        "expires_at": time.time() + _WS_TICKET_TTL,
+    }
+    return {"ticket": ticket, "expires_in": _WS_TICKET_TTL}
+
+
 @app.websocket("/ws/machines/{machine_id}/screen")
 async def machine_screen_stream(websocket: WebSocket, machine_id: str):
+    # Authenticate BEFORE accept: the screen of the physical host is owner-only.
+    ticket = str(websocket.query_params.get("ticket") or "")
+    grant = _ws_tickets.pop(ticket, None) if ticket else None
+    if grant is not None:
+        if grant.get("machine_id") != machine_id or grant["expires_at"] < time.time():
+            await websocket.close(code=1008)
+            return
+    else:
+        u = _ws_user(websocket)
+        if not (u["authenticated"] and u["is_owner"]):
+            await websocket.close(code=1008)
+            return
     await websocket.accept()
     if machine_id != "local":
         await websocket.send_text(json.dumps({"type": "error", "error": "Only the local machine is available right now"}))
@@ -3484,14 +3898,27 @@ async def machine_screen_stream(websocket: WebSocket, machine_id: str):
 
 @app.websocket("/ws/tasks/{task_id}")
 async def task_events(websocket: WebSocket, task_id: str):
+    # Authenticate and authorize the task's tenant before accepting. A
+    # one-use ticket (issued over authenticated HTTP) is the browser path; the
+    # header/cookie principal remains the fallback for local and paired devices.
+    ticket = str(websocket.query_params.get("ticket") or "")
+    grant = _ws_tickets.pop(ticket, None) if ticket else None
+    task = tasks.get(task_id)
+    if grant is not None:
+        if grant.get("task_id") != task_id or grant["expires_at"] < time.time() or task is None:
+            await websocket.close(code=1008)
+            return
+        u = {"authenticated": True, "tenant_id": grant["tenant_id"], "is_owner": grant["is_owner"]}
+    else:
+        u = _ws_user(websocket)
+        if not u["authenticated"] or task is None or (not u["is_owner"] and task.tenant_id != u["tenant_id"]):
+            await websocket.close(code=1008)
+            return
     await websocket.accept()
-    if task_id not in tasks:
-        await websocket.close(code=1008)
-        return
     queue: asyncio.Queue[str] = asyncio.Queue()
     subscribers[task_id].add(queue)
     try:
-        await websocket.send_text(json.dumps({"type": "task.snapshot", "task_id": task_id, "payload": tasks[task_id].model_dump(mode="json")}))
+        await websocket.send_text(json.dumps({"type": "task.snapshot", "task_id": task_id, "payload": task.model_dump(mode="json")}))
         while True:
             await websocket.send_text(await queue.get())
     except WebSocketDisconnect:

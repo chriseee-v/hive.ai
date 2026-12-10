@@ -42,7 +42,6 @@ HUB_HOST = "127.0.0.1"
 HUB_PORT = 8787
 N8N = os.getenv("PUBLIC_N8N_BACKEND", "http://127.0.0.1:5678").rstrip("/")
 MCP_BACKEND = os.getenv("HIVEDECK_MCP_BACKEND", "http://127.0.0.1:3555").rstrip("/")
-SKILL_BACKEND = os.getenv("HIVEDECK_SKILL_BACKEND", "http://127.0.0.1:3556").rstrip("/")
 UPSTREAM = os.getenv("PUBLIC_UPSTREAM", "deck").strip().lower()
 TUNNEL_HOST = "127.0.0.1" if UPSTREAM == "deck" else "127.0.0.1"
 TUNNEL_PORT = 8787 if UPSTREAM == "deck" else 5678
@@ -51,12 +50,11 @@ PASSWORD_FILE = os.getenv("PUBLIC_DECK_PASSWORD_FILE", "/home/ubuntu/hivedeck-pu
 SECRET_FILE = os.getenv("PUBLIC_DECK_SECRET_FILE", "/home/ubuntu/hivedeck-public-secret")
 COOKIE = "hivedeck_session"
 SESSION_DAYS = 30
-ALEXA_ASSETS_DIR = os.getenv("ALEXA_ASSETS_DIR", "/home/ubuntu/alexa-assets")
 # Pages required to sign in / register must be reachable before a gate cookie exists.
 PUBLIC_PATHS = (
     "/auth", "/demo", "/invite", "/assets/", "/favicon.ico",
     "/manifest.webmanifest", "/sw.js", "/api/account/", "/api/share/info", "/api/invite/",
-    "/mcp", "/oauth/", "/.well-known/", "/alexa",
+    "/mcp", "/oauth/", "/.well-known/",
 )
 SUPABASE_URL = os.getenv("SUPABASE_URL", "https://rduholsvsyvmwlnsqkrj.supabase.co").rstrip("/")
 SUPABASE_KEY = os.getenv("SUPABASE_PUBLISHABLE_KEY", "sb_publishable_cAxhG-KPAnmTpcfU0VzCkA_9sQv1TH9").strip()
@@ -124,7 +122,7 @@ button:after{content:'';position:absolute;top:0;left:-40%;width:35%;height:100%;
   <div class="kicker"><span class="dot"></span>HIVEDECK · CONTROL CENTRE</div>
   <h1>Welcome back</h1>
   <p class="sub">Sign in to open your command centre.</p>
-  <a class="google" href="{google_url}">Continue with Google</a>
+  <!-- Social sign-in now happens inside the deck via Clerk (one identity provider). -->
   <div class="divider"><span>or with password</span></div>
   <div class="field"><label for="email">Email or username</label>
     <input id="email" name="email" type="text" autocomplete="username" value="{email}" required autofocus></div>
@@ -146,19 +144,19 @@ PRIVACY_PAGE = """<!doctype html><html lang="en"><head><meta charset="utf-8">
 h1{font-size:28px}h2{font-size:18px;margin-top:32px;color:#ff9f1c}a{color:#ff9f1c}
 code{font-family:monospace;background:#15171c;padding:2px 6px}footer{margin-top:40px;color:#8a8f98;font-size:12px}</style>
 </head><body><h1>Hivedeck Privacy Policy</h1>
-<p>Last updated: 30 November 2026. This policy describes how Hivedeck handles data when you use the deck, the Hivedeck Alexa+ add-on, or the Hivedeck MCP tools.</p>
+<p>Last updated: 30 November 2026. This policy describes how Hivedeck handles data when you use the deck or the Hivedeck MCP tools.</p>
 <h2>What we collect</h2>
 <ul><li>Your Google email address and basic profile, when you sign in through Google.</li>
 <li>Device names, online status, and capability lists reported by machines connected to your Hivedeck hub.</li>
-<li>Commands you issue through the deck, Alexa+, or MCP tools (for example: play music, toggle lights, start a PS5 session, run a shell command).</li>
-<li>Short-lived OAuth authorization codes and access/refresh tokens used to link Alexa+ to your Hivedeck account.</li>
+<li>Commands you issue through the deck or MCP tools (for example: play music, toggle lights, start a PS5 session, run a shell command).</li>
+<li>Short-lived OAuth authorization codes and access/refresh tokens used to link MCP clients to your Hivedeck account.</li>
 <li>Operational logs (timestamps, tool names, results) stored in our Supabase project.</li></ul>
 <h2>How we use it</h2>
 <p>Data is used only to provide and secure the Hivedeck service: authenticating you, routing commands to the correct machine, showing status in the deck, and maintaining an audit trail. We do not sell your data and we do not use it for advertising.</p>
 <h2>Who receives it</h2>
-<p>Commands are relayed only to machines you have paired with your own Hivedeck hub. Authentication is provided by Supabase (Google sign-in). Alexa+ receives tool results needed to speak or display a response. We do not share your data with other third parties.</p>
+<p>Commands are relayed only to machines you have paired with your own Hivedeck hub. Authentication is provided by Supabase (Google sign-in). MCP clients receive only the tool results needed to fulfil the request. We do not share your data with other third parties.</p>
 <h2>Retention and control</h2>
-<p>Access tokens expire after one hour; refresh tokens remain valid until you unlink the add-on or sign out. You can revoke access at any time by signing out of Hivedeck in the deck's account menu, unlinking the Alexa+ add-on in your Alexa app, or contacting us.</p>
+<p>Access tokens expire after one hour; refresh tokens remain valid until you unlink the client or sign out. You can revoke access at any time by signing out of Hivedeck in the deck's account menu, unlinking the MCP client, or contacting us.</p>
 <h2>Security</h2>
 <p>All public traffic is served over HTTPS. The deck uses signed session cookies; MCP access uses OAuth 2.1 with PKCE (S256). Hardware actions are handled by your own Windows agent over a private Tailscale connection.</p>
 <h2>Contact</h2>
@@ -171,9 +169,9 @@ TERMS_PAGE = """<!doctype html><html lang="en"><head><meta charset="utf-8">
 <style>body{background:#08090b;color:#f3f1eb;font:15px/1.7 system-ui,sans-serif;max-width:760px;margin:0 auto;padding:40px 24px}
 h1{font-size:28px}h2{font-size:18px;margin-top:32px;color:#ff9f1c}footer{margin-top:40px;color:#8a8f98;font-size:12px}</style>
 </head><body><h1>Hivedeck Terms of Use</h1>
-<p>Last updated: 30 November 2026. By signing in to Hivedeck or using the Hivedeck Alexa+ add-on you agree to these terms.</p>
+<p>Last updated: 30 November 2026. By signing in to Hivedeck you agree to these terms.</p>
 <h2>The service</h2>
-<p>Hivedeck lets you monitor and control your own paired devices — including music, lighting, PlayStation 5, windows and processes, shell commands, and automation workflows — through a web deck, MCP tools, and voice commands via Alexa+.</p>
+<p>Hivedeck lets you monitor and control your own paired devices — including music, lighting, PlayStation 5, windows and processes, shell commands, and automation workflows — through a web deck, MCP tools, and voice commands.</p>
 <h2>Your responsibilities</h2>
 <p>You are responsible for the commands you issue and for securing your account and paired machines. Shell, PS5, and other hardware actions execute on your own equipment; review their effects before approving them. Do not use the service to violate any law or to access systems you do not own or are not authorised to control.</p>
 <h2>Availability</h2>
@@ -469,15 +467,9 @@ class Proxy(BaseHTTPRequestHandler):
             return {}
 
     def _login(self, error="", email="", next_path="/"):
-        origin = "https://" + (self.headers.get("Host") or "hivedeck.perch-kingsnake.ts.net")
-        redirect_to = origin + "/auth/callback"
-        google_url = (SUPABASE_URL + "/auth/v1/authorize?provider=google&redirect_to="
-                      + urllib.parse.quote(redirect_to, safe="")
-                      )
         body = (LOGIN_PAGE
                 .replace("{email}", html.escape(email))
                 .replace("{next}", html.escape(safe_next(next_path)))
-                .replace("{google_url}", html.escape(google_url, quote=True))
                 .replace("{error}", f'<div class="err">{html.escape(error)}</div>' if error else ""))
         self._send(200, body, "text/html; charset=utf-8", {"Cache-Control": "no-store"})
 
@@ -507,29 +499,54 @@ class Proxy(BaseHTTPRequestHandler):
             return
 
         length = int(self.headers.get("Content-Length") or 0)
-        data = self.rfile.read(length) if length else None
+        te = (self.headers.get("Transfer-Encoding") or "").lower()
+        if length:
+            data = self.rfile.read(length)
+        elif "chunked" in te:
+            # Streamed request bodies (SSE/MCP clients) arrive chunked.
+            chunks = []
+            while True:
+                line = self.rfile.readline()
+                if not line:
+                    break
+                size = int(line.split(b";", 1)[0].strip(), 16)
+                if size == 0:
+                    while True:
+                        tail = self.rfile.readline()
+                        if not tail or tail in (b"\r\n", b"\n"):
+                            break
+                    break
+                chunks.append(self.rfile.read(size))
+                self.rfile.readline()
+            data = b"".join(chunks)
+        else:
+            data = None
         headers = {}
         # OAuth/MCP requests authenticate with a Bearer token instead of a gate
         # cookie, so the Authorization header must reach the upstream server.
         header_names = ("Content-Type", "Accept", "Cookie")
-        if UPSTREAM == "n8n":
-            # n8n validates the SSE/WebSocket origin against these headers.
-            header_names += ("Origin", "X-Forwarded-Host", "X-Forwarded-Proto", "Forwarded", "Referer")
-        if self.path.startswith(("/mcp", "/oauth/", "/.well-known/")):
+        # Forward origin/forwarding headers so SSR (Clerk/Nitro) and n8n see the
+        # real public origin instead of 127.0.0.1.
+        header_names += ("Origin", "X-Forwarded-Host", "X-Forwarded-Proto", "X-Forwarded-For", "Forwarded", "Referer")
+        # /api requests carry the signed-in user's Clerk session token; the hub
+        # gateway forwards it to the backend, which verifies it. Never forward
+        # it to the n8n upstream.
+        if UPSTREAM != "n8n" and self.path.startswith(("/mcp", "/oauth/", "/.well-known/", "/api/")):
             header_names += ("Authorization",)
-        if self.path.startswith("/alexa"):
-            header_names += ("SignatureCertChainUrl", "Signature")
         for key in header_names:
             value = self.headers.get(key)
             if value:
                 headers[key] = value
+        # If nginx didn't set forwarding headers, fill them so the SSR app knows
+        # the public origin (otherwise Clerk builds redirect URLs for localhost).
+        if self.headers.get("Host"):
+            headers.setdefault("X-Forwarded-Host", self.headers.get("Host"))
+        headers.setdefault("X-Forwarded-Proto", "https")
         if gate_email:
             headers["X-Hivedeck-User-Email"] = gate_email
             headers["X-Hivedeck-User-Role"] = gate_role
         if UPSTREAM == "n8n":
             url = N8N + self.path
-        elif self.path.startswith("/alexa"):
-            url = SKILL_BACKEND + self.path
         elif self.path.startswith(("/mcp", "/oauth/", "/.well-known/")):
             url = MCP_BACKEND + self.path
         else:
@@ -631,20 +648,11 @@ class Proxy(BaseHTTPRequestHandler):
             self.send_header("Content-Length", "0")
             self.end_headers()
             return
-        # Public compliance pages and Alexa+ add-on media (no gate cookie needed).
+        # Public compliance pages (no gate cookie needed).
         if path == "/privacy":
             return self._send(200, PRIVACY_PAGE, "text/html; charset=utf-8", {"Cache-Control": "public, max-age=3600"})
         if path == "/terms":
             return self._send(200, TERMS_PAGE, "text/html; charset=utf-8", {"Cache-Control": "public, max-age=3600"})
-        if path.startswith("/alexa-assets/"):
-            name = os.path.basename(path)
-            if name and name.endswith(".png") and os.path.sep not in name:
-                try:
-                    payload = open(os.path.join(ALEXA_ASSETS_DIR, name), "rb").read()
-                    return self._send(200, payload, "image/png", {"Cache-Control": "public, max-age=86400"})
-                except OSError:
-                    return self._send(404, "not found")
-            return self._send(404, "not found")
         if path == "/login":
             err = query.get("error", [""])[0]
             return self._login(error="Google sign-in failed." if err else "", next_path=query.get("next", ["/"])[0])
@@ -660,7 +668,10 @@ class Proxy(BaseHTTPRequestHandler):
             self.send_header("Content-Length", "0")
             self.end_headers()
             return
-        if path.startswith(PUBLIC_PATHS):
+        if UPSTREAM != "n8n":
+            # Deck auth is enforced by Clerk (frontend) and verified Bearer/JWT
+            # tokens (backend). The legacy gate cookie would block Clerk-signed-in
+            # users who never minted a proxy cookie.
             return self._forward()
         if path.startswith(PUBLIC_PATHS):
             return self._forward()
@@ -726,7 +737,9 @@ class Proxy(BaseHTTPRequestHandler):
             self.end_headers()
             return
         # MCP/OAuth/well-known endpoints handle their own authentication and
-        # must be reachable without a gate cookie (Alexa+ account linking).
+        # must be reachable without a gate cookie (MCP account linking).
+        if UPSTREAM != "n8n":
+            return self._forward()
         if path.startswith(PUBLIC_PATHS):
             return self._forward()
         if not valid_cookie(self.headers.get("Cookie", "")):

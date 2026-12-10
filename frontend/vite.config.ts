@@ -10,6 +10,11 @@
 import { defineConfig } from "@lovable.dev/vite-tanstack-config";
 
 export default defineConfig({
+  // The Lovable config defaults Nitro to a Cloudflare worker target, which has
+  // no HTTP listener. This deck is served by a Node process on EC2.
+  nitro: {
+    preset: process.env["NITRO_PRESET"] ?? "node-server",
+  },
   vite: {
     // Load the project-level .env and expose only the public Supabase key to browser code.
     // Never expose SUPABASE_SECRET_KEY here.

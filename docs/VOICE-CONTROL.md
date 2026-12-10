@@ -3,7 +3,7 @@
 The deck has a global voice control button (bottom-right). It uses the **browser's
 built-in Web Speech API** for speech-to-text, so transcription costs nothing and
 needs no API key. The transcript is sent to `POST /api/voice/command`, which
-classifies it and calls the **same MCP tool registry** that OpenCode and Alexa+
+classifies it and calls the **same MCP tool registry** that OpenCode and T3
 use. Knowledge questions are answered from a local keyword index of
 [DECK-TABS.md](DECK-TABS.md) — no embeddings, vector DB or LLM required.
 

@@ -1,6 +1,7 @@
 import asyncio
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -163,7 +164,14 @@ class OllamaWorker:
         if not self.enabled:
             raise WorkerError("Ollama is disabled")
         yield await OllamaClient().chat([
-            {"role": "system", "content": "You are the user's direct local chat assistant. Reply naturally in clear plain text. Do not return JSON unless the user explicitly asks for JSON."},
+            {"role": "system", "content": (
+                "You are the user's direct local chat assistant. Reply naturally in clear plain text. "
+                "Do not return JSON unless the user explicitly asks for JSON. "
+                "Never claim you performed an action, ran a tool, or spawned or contacted an agent "
+                "unless a verified result from the system is present in the conversation. "
+                "If a capability is unavailable, say so plainly instead of simulating it. "
+                "Never invent collaborators, tool output, or agent conversations."
+            )},
             {"role": "user", "content": prompt},
         ], num_predict=320, json_mode=False)
 
@@ -298,6 +306,12 @@ def _read_t3_items(thread_id: str, limit: int = 120) -> list[dict[str, Any]]:
     return items
 
 
+def _safe_segment(value: str) -> str:
+    """A filesystem-safe path segment for a tenant/user id."""
+    cleaned = re.sub(r"[^A-Za-z0-9._@-]+", "_", str(value or "")).strip("._")
+    return (cleaned or "profile")[:120]
+
+
 class OpenCodeWorker:
     """Runs a task as a real T3 Code / OpenCode agent on this host.
 
@@ -305,15 +319,26 @@ class OpenCodeWorker:
     into the Hivedeck task log.
     """
 
-    def __init__(self, agent_id: str = "", agent_name: str = "", instructions: str = ""):
+    def __init__(self, agent_id: str = "", agent_name: str = "", instructions: str = "", tenant_id: str = "", user_id: str = ""):
         self.enabled = os.getenv("COMMAND_CENTRE_OPENCODE_ENABLED", "true").lower() == "true"
         self.binary = os.getenv("COMMAND_CENTRE_T3_BIN", "/home/ubuntu/.local/bin/t3").strip()
-        self.workspace = os.getenv("COMMAND_CENTRE_OPENCODE_WORKSPACE", "/home/ubuntu/hivedeck-agent-workspace").strip()
+        base = os.getenv("COMMAND_CENTRE_OPENCODE_WORKSPACE", "/home/ubuntu/hivedeck-agent-workspace").strip()
         self.model = os.getenv("COMMAND_CENTRE_OPENCODE_MODEL", "opencode/iceman-free").strip()
         self.timeout = int(os.getenv("COMMAND_CENTRE_OPENCODE_TIMEOUT", "600"))
         self.agent_id = agent_id
         self.agent_name = agent_name or "Hivedeck agent"
         self.instructions = (instructions or "").strip()
+        self.tenant_id = str(tenant_id or "").strip()
+        self.user_id = str(user_id or "").strip()
+        # One directory per profile: a user can never read another profile's
+        # files, and a shared default keeps single-user installs working.
+        self.workspace = str(
+            Path(base)
+            / _safe_segment(self.tenant_id or "local")
+            / _safe_segment(self.user_id or "shared")
+        )
+        # T3 threads are per profile too, never one global thread per agent.
+        self.thread_key = f"{self.tenant_id or 'local'}|{self.user_id or 'shared'}|{self.agent_id or 'agent'}"
 
     async def run(self, prompt: str):
         if not self.enabled:
@@ -333,7 +358,7 @@ class OpenCodeWorker:
             pass
 
         threads = store.read_json("t3_agent_threads.json", {}) or {}
-        thread_id = str(threads.get(self.agent_id, "") or "") if self.agent_id else ""
+        thread_id = str(threads.get(self.thread_key, "") or "")
 
         def _start_cmd() -> list[str]:
             seed = prompt
@@ -370,8 +395,8 @@ class OpenCodeWorker:
             new_thread = str(data.get("thread_id") or data.get("id") or data.get("threadId") or "")
         except ValueError:
             reply, new_thread = text, ""
-        if new_thread and self.agent_id:
-            threads[self.agent_id] = new_thread
+        if new_thread:
+            threads[self.thread_key] = new_thread
             store.write_json("t3_agent_threads.json", threads)
         # Systematic tracing: read the real T3 turn items (reasoning, commands,
         # tool calls with inputs and outputs) so the UI shows what happened.
@@ -385,3 +410,197 @@ class OpenCodeWorker:
         if reply:
             yield "[thinking] T3 Code finished; summarizing outcome."
             yield str(reply)[:12000]
+
+
+# ── Deterministic security auditor (a real, spawned worker) ──
+# This worker never narrates a fictional multi-agent conversation. It reads the
+# repository on this host and reports only patterns it actually found, with
+# file:line evidence. Findings are read-only; fixes require a separate approval.
+
+_SECURITY_SKIP_DIRS = {
+    ".git", ".agents", ".t3", "node_modules", "dist", "build", "out",
+    "__pycache__", ".venv", "venv", ".next", ".turbo", "coverage",
+}
+_SECURITY_EXTS = {".py", ".ts", ".tsx", ".js", ".jsx", ".json", ".env", ".html", ".toml", ".yml", ".yaml"}
+
+_SECURITY_CHECKS: list[dict[str, Any]] = [
+    {
+        "id": "SEC-001", "severity": "CRITICAL", "title": "Identity trusted from a client-supplied header",
+        "pattern": r"x-hivedeck-user-email", "scope": "backend", "ignore_files": ["auth.py"],
+        "ignore_paths": ["/tests/", "test_"],
+        "impact": "Any caller can claim another user's email and role, crossing the tenant boundary.",
+        "fix": "Verify a signed Clerk session token server-side and derive tenant/role from verified claims, never from raw headers.",
+    },
+    {
+        "id": "SEC-002", "severity": "CRITICAL", "title": "Local loopback requests are promoted to owner",
+        "pattern": r"if not email and is_local and not role", "scope": "backend",
+        "impact": "Local tooling or an SSRF from localhost receives owner tenant access.",
+        "fix": "Remove the implicit owner fallback; require an authenticated token even for loopback calls, gated by an explicit dev-only flag.",
+    },
+    {
+        "id": "SEC-003", "severity": "HIGH", "title": "Task WebSocket has no identity or ownership check",
+        "pattern": r'@app\.websocket\("/ws/tasks/', "scope": "backend",
+        "verify_ahead": r"_ws_user|authenticated|1008",
+        "impact": "Anyone who learns a task id can subscribe to another user's task events and results.",
+        "fix": "Accept the Clerk token in the handshake, verify it, and confirm the task's tenant_id/owner_email before subscribing.",
+    },
+    {
+        "id": "SEC-004", "severity": "HIGH", "title": "Agent spawn tool is a no-op receipt",
+        "pattern": r'return\s*\{\s*"agent_id"\s*:\s*agent_id,\s*"started"\s*:\s*True\s*\}', "scope": "backend",
+        "impact": "A claimed spawn creates nothing, which is how fake agent activity appears in chat.",
+        "fix": "Route spawn_agent through a registered launcher that validates the agent id and starts a real worker.",
+    },
+    {
+        "id": "SEC-005", "severity": "HIGH", "title": "Plain-text chat system prompt lacks an honesty constraint",
+        "pattern": r"Reply naturally in clear plain text", "scope": "backend",
+        "verify_ahead": r"(?i)never claim|verified result",
+        "impact": "The local model may claim it performed actions or spawned agents that never ran.",
+        "fix": "Add an explicit instruction: never claim an action, tool run, or agent spawn unless a verified result is present; state plainly when a capability is unavailable.",
+    },
+    {
+        "id": "SEC-006", "severity": "HIGH", "title": "Possible hardcoded secret in source",
+        "pattern": r'(?im)^\s*[A-Z][A-Z0-9_]*(?:API_KEY|SECRET|TOKEN|PASSWORD|PASSPHRASE)\s*=\s*["\'][^"\'\r\n]{8,}["\']',
+        "scope": "all",
+        "impact": "Committed credentials can be read by anyone with repository access or a built artifact.",
+        "fix": "Move the value to a server-side secret store/.env that is gitignored and rotate the exposed credential.",
+    },
+    {
+        "id": "SEC-007", "severity": "HIGH", "title": "Shell execution with shell=True",
+        "pattern": r"shell\s*=\s*True", "scope": "backend",
+        "impact": "Untrusted input reaching a shell invites command injection and host compromise.",
+        "fix": "Pass argument lists with shell=False and validate every argument against an allowlist.",
+    },
+    {
+        "id": "SEC-008", "severity": "MEDIUM", "title": "Browser-exposed environment variable for a credential",
+        "pattern": r"VITE_[A-Z0-9_]*(?:KEY|TOKEN|SECRET|PASSWORD)", "scope": "frontend",
+        "impact": "VITE_ variables are compiled into the client bundle and are readable by every visitor.",
+        "fix": "Keep credentials on the server; expose only a non-secret public id if the browser truly needs one.",
+    },
+    {
+        "id": "SEC-009", "severity": "MEDIUM", "title": "Wildcard CORS with credentials",
+        "pattern": r'allow_origins\s*=\s*\[\s*["\']\*', "scope": "backend",
+        "impact": "Any origin can send credentialed requests to the API.",
+        "fix": "Use an explicit allowlist of trusted origins.",
+    },
+    {
+        "id": "SEC-010", "severity": "MEDIUM", "title": "Project file tools default to a path outside this workspace",
+        "pattern": r"C:\\\\projects\\\\", "scope": "backend",
+        "impact": "File reads/writes and allowlisted commands may operate on an unintended host directory.",
+        "fix": "Require COMMAND_CENTRE_PROJECT_ROOT to be set explicitly, and fail closed when it is missing.",
+    },
+    {
+        "id": "SEC-011", "severity": "HIGH", "title": "No Clerk session verification found",
+        "pattern": None, "scope": "all",
+        "impact": "There is no verified identity provider backing login, so tenant boundaries rest on unauthenticated client headers.",
+        "fix": "Add server-side Clerk token verification (JWKS) to current_user and gate_identity, and map verified claims to tenant_id and role.",
+    },
+]
+
+
+class SecurityWorker:
+    """Read-only static security auditor.
+
+    Spawning this agent runs a deterministic scan of the local repository. It
+    reports only evidence it can point at (file and line) and never claims to
+    have fixed anything. This is deliberately not an LLM roleplay: the old
+    behaviour invented 'Octo/Scout/Quill' conversations with no agent running.
+    """
+
+    def __init__(self) -> None:
+        self.enabled = os.getenv("COMMAND_CENTRE_SECURITY_ENABLED", "true").lower() == "true"
+        override = os.getenv("COMMAND_CENTRE_PROJECT_ROOT", "").strip()
+        self.root = (Path(override) if override else Path(__file__).resolve().parents[2]).resolve()
+
+    def _sources(self) -> list[tuple[Path, str, list[str]]]:
+        result: list[tuple[Path, str, list[str]]] = []
+        for dirpath, dirnames, filenames in os.walk(self.root):
+            dirnames[:] = [
+                d for d in dirnames
+                if d not in _SECURITY_SKIP_DIRS and not d.startswith(".")
+            ]
+            for name in filenames:
+                path = Path(dirpath) / name
+                if path.suffix.lower() not in _SECURITY_EXTS:
+                    continue
+                try:
+                    text = path.read_text(encoding="utf-8")
+                except (OSError, UnicodeDecodeError):
+                    continue
+                result.append((path, text, text.splitlines()))
+        return result
+
+    async def run(self, prompt: str) -> AsyncIterator[str]:
+        if not self.enabled:
+            raise WorkerError("Security worker is disabled")
+        sources = await asyncio.to_thread(self._sources)
+        rel = lambda p: p.relative_to(self.root).as_posix()
+        yield f"[thinking] Security agent started — scanning {len(sources)} source files under {self.root}."
+        yield "READ-ONLY STATIC SCAN · NO CHANGES MADE · NO AGENT ACTION CLAIMED."
+        yield ""
+
+        findings: list[str] = []
+        for check in _SECURITY_CHECKS:
+            pattern = check.get("pattern")
+            hits: list[str] = []
+            if pattern:
+                rx = re.compile(pattern)
+                ignored = check.get("ignore_files") or []
+                ignored_paths = check.get("ignore_paths") or []
+                for path, _text, lines in sources:
+                    scope = check.get("scope", "all")
+                    if path.name in ignored:
+                        continue
+                    if any(token in rel(path) for token in ignored_paths):
+                        continue
+                    if scope == "backend" and "backend" not in rel(path):
+                        continue
+                    if scope == "frontend" and "frontend" not in rel(path):
+                        continue
+                    for number, line in enumerate(lines, 1):
+                        if not rx.search(line):
+                            continue
+                        # The scanner's own check definitions are data, not findings.
+                        if '"pattern":' in line or '"id": "SEC-' in line:
+                            continue
+                        # Publishable keys are designed to ship in the browser.
+                        if check["id"] == "SEC-008" and "PUBLISHABLE" in line.upper():
+                            continue
+                        # A URL or a documented placeholder is not a secret.
+                        if check["id"] == "SEC-006" and (
+                            "://" in line
+                            or re.search(r"(?i)(changeme|placeholder|your[-_]|example|<[a-z_]+>)", line)
+                        ):
+                            continue
+                        # A guard right after the hit means the pattern is handled.
+                        verify = check.get("verify_ahead")
+                        if verify and re.search(verify, "\n".join(lines[number - 1:number + 15])):
+                            continue
+                        hits.append(f"  - `{rel(path)}:{number}` — {line.strip()[:160]}")
+                        if len(hits) >= 3:
+                            break
+                    if len(hits) >= 3:
+                        break
+            elif check["id"] == "SEC-011":
+                # Clerk gap: verified absence, reported with the files searched.
+                mentions = [rel(p) for p, t, _ in sources if re.search(r"(?i)clerk", t)]
+                if not mentions:
+                    hits.append("  - no Clerk SDK, import, or session verification found in scanned source")
+            if not hits:
+                continue
+            findings.append(
+                f"[{check['severity']}] {check['id']} — {check['title']}\n"
+                f"  Impact: {check['impact']}\n"
+                + "\n".join(hits)
+                + f"\n  Fix: {check['fix']}"
+            )
+
+        if findings:
+            yield f"{len(findings)} finding(s):"
+            yield ""
+            for item in findings:
+                yield item
+                yield ""
+        else:
+            yield "No configured static checks matched this workspace. This is not proof of security — run a manual review."
+        yield "Scope: pattern-based checks only. Secrets in .env, runtime behaviour, and infrastructure are not verified here."
+        yield "Ask for a fix explicitly before changing any code."

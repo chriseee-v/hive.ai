@@ -4,7 +4,7 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { agentBuildRequest, type AgentBuildInput } from "@/lib/agent-build";
-import { supabase } from "@/integrations/supabase/client";
+import { identityHeaders } from "@/lib/identity";
 
 export function AgentBuilder({ api, open, onOpenChange }: { api: string; open: boolean; onOpenChange: (open: boolean) => void }) {
   const [form, setForm] = useState<AgentBuildInput>({ name: "", description: "", instructions: "", provider: "opencode", model: "", machine_id: "local", tools: [] });
@@ -14,16 +14,10 @@ export function AgentBuilder({ api, open, onOpenChange }: { api: string; open: b
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [result, setResult] = useState<{ id: string; status: string } | null>(null);
-  const apiInit = async (): Promise<RequestInit> => {
-    const { data } = await supabase.auth.getSession();
-    const token = data.session?.access_token
-      ?? window.localStorage.getItem("command-centre-remote-token")
-      ?? window.sessionStorage.getItem("command-centre-remote-token");
-    return {
-      credentials: "include",
-      ...(token ? { headers: { Authorization: `Bearer ${token}` } } : {}),
-    };
-  };
+  const apiInit = async (): Promise<RequestInit> => ({
+    credentials: "include",
+    headers: await identityHeaders(),
+  });
   useEffect(() => {
     if (!open) return;
     let alive = true;

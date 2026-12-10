@@ -61,6 +61,19 @@ def is_docker_request(prompt: str) -> bool:
     return any(term in lowered for term in DOCKER_INTENT_TERMS)
 
 
+SECURITY_INTENT_TERMS = (
+    "security audit", "security review", "security scan", "security issues",
+    "security agent", "vulnerability", "vulnerabilities", "penetration test",
+    "harden the", "harden this", "secure this system", "check security",
+)
+
+
+def is_security_request(prompt: str) -> bool:
+    """Route security work to the registered security agent, never to narration."""
+    lowered = " ".join(prompt.lower().split())
+    return any(term in lowered for term in SECURITY_INTENT_TERMS)
+
+
 def _looks_like_local_action(prompt: str) -> bool:
     """Conservative parser fallback when a local model emits broken JSON."""
     lowered = " ".join(prompt.lower().split())

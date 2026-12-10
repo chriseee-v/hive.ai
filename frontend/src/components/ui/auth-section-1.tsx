@@ -1,313 +1,62 @@
 "use client";
 
 import { GrainGradient } from "@paper-design/shaders-react";
-import { useState } from "react";
-import type { FormEvent, ReactNode } from "react";
-import { supabase } from "@/integrations/supabase/client";
+import { SignIn } from "@clerk/tanstack-react-start";
 
 type AuthSectionOneProps = {
-  /** Which form to show first. Defaults to sign-up. */
+  /** Which form to show first. Kept for caller compatibility; Clerk handles both. */
   mode?: "signin" | "signup";
-  /** Where to go after a successful sign-in. Defaults to /?tab=Chat */
+  /** Where to go after a successful sign-in. */
   redirectTo?: string;
   /** Optional callback instead of navigating. */
   onSignedIn?: () => void;
-  /** Optional email-bound access invite carried through OAuth and email confirmation. */
+  /** Optional email-bound access invite carried through the flow. */
   inviteToken?: string;
 };
 
-const termsText = (
-  <>
-    By creating an account, you agree to our{" "}
-    <a href="#" className="font-medium text-black/45 underline underline-offset-2 dark:text-white/45">
-      Terms and Services
-    </a>{" "}
-    and{" "}
-    <a href="#" className="font-medium text-black/45 underline underline-offset-2 dark:text-white/45">
-      Privacy Policy
-    </a>
-  </>
-);
-
-export default function AuthSectionOne({
-  mode: initialMode = "signup",
-  redirectTo = "/?tab=Chat",
-  onSignedIn,
-  inviteToken,
-}: AuthSectionOneProps) {
-  const [mode, setMode] = useState<"signin" | "signup">(initialMode);
-  const [firstName, setFirstName] = useState("");
-  const [lastName, setLastName] = useState("");
-  const [email, setEmail] = useState("");
-  const [password, setPassword] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-  const [notice, setNotice] = useState("");
-
-  const finish = async (accessToken?: string) => {
-    if (accessToken) {
-      // Give the public gate a valid session so the deck opens without a second login.
-      try {
-        const response = await fetch("/auth/session", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ access_token: accessToken, invite_token: inviteToken }),
-        });
-        if (!response.ok) {
-          const result = await response.json().catch(() => ({}));
-          throw new Error(result.error || "Could not create your Hivedeck session");
-        }
-      } catch {
-        throw new Error("This Google account could not be added. Check the invitation link and try again.");
-      }
-    }
-    if (onSignedIn) onSignedIn();
-    else window.location.assign(redirectTo);
-  };
-
-  const google = async () => {
-    setBusy(true);
-    setError("");
-    const callback = new URL("/auth/callback", window.location.origin);
-    if (inviteToken) callback.searchParams.set("invite", inviteToken);
-    callback.searchParams.set("next", redirectTo);
-    try {
-      const { error: oauthError } = await supabase.auth.signInWithOAuth({
-        provider: "google",
-        options: {
-          redirectTo: callback.toString(),
-          queryParams: { access_type: "online" },
-        },
-      });
-      if (oauthError) setError(oauthError.message);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "Google sign-in failed");
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const submit = async (event: FormEvent) => {
-    event.preventDefault();
-    setBusy(true);
-    setError("");
-    setNotice("");
-    try {
-      if (mode === "signup") {
-        const { data, error: authError } = await supabase.auth.signUp({
-          email,
-          password,
-          options: {
-            data: { display_name: `${firstName} ${lastName}`.trim() || email.split("@")[0] },
-            emailRedirectTo: (() => {
-              const callback = new URL("/auth/callback", window.location.origin);
-              if (inviteToken) callback.searchParams.set("invite", inviteToken);
-              callback.searchParams.set("next", redirectTo);
-              return callback.toString();
-            })(),
-          },
-        });
-        if (authError) throw authError;
-        if (data.session?.access_token) await finish(data.session.access_token);
-        else setNotice("Account created. Check your email to confirm, then sign in.");
-      } else {
-        const { data, error: authError } = await supabase.auth.signInWithPassword({ email, password });
-        if (authError) throw authError;
-        if (data.session?.access_token) await finish(data.session.access_token);
-      }
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "Could not continue");
-    } finally {
-      setBusy(false);
-    }
-  };
-
+/**
+ * Account entry surface for /auth and /demo, with the original animated
+ * background. Clerk is the single identity provider, so the form itself is
+ * Clerk's prebuilt component.
+ */
+export default function AuthSectionOne(_props: AuthSectionOneProps) {
   return (
-    <section className="min-h-screen bg-white p-3 text-black antialiased [font-synthesis:none] dark:bg-[#050505] dark:text-white">
-      <div className="grid min-h-[calc(100vh-1.5rem)] gap-6 lg:grid-cols-[0.94fr_1.06fr]">
-        <div className="flex min-h-[760px] items-start rounded-md border border-black/20 bg-white px-6 py-12 sm:px-10 dark:border-white/10 dark:bg-[#0a0a0a] lg:min-h-0 lg:px-14 lg:py-28 xl:px-20">
-          <div className="mx-auto w-full max-w-[590px]">
-            <div>
-              <h1 className="whitespace-nowrap text-3xl font-medium tracking-[-0.04em] sm:text-4xl lg:text-[42px] lg:leading-[1.05] xl:text-[50px]">
-                {mode === "signup" ? "Create an account" : "Welcome back"}
-              </h1>
-              <p className="mt-3 whitespace-nowrap text-lg leading-snug text-black/60 dark:text-white/55 sm:text-xl lg:text-2xl xl:text-3xl">
-                Brainstrom in chat, build in cowork
-              </p>
-            </div>
+    <div className="relative flex min-h-screen overflow-hidden bg-black p-6 text-white sm:p-10">
+      <GrainGradient
+        speed={1}
+        scale={1}
+        rotation={0}
+        offsetX={0}
+        offsetY={0}
+        softness={0.5}
+        intensity={0.5}
+        noise={0.25}
+        shape="corners"
+        frame={2854.5}
+        colors={["#FFFFFF", "#FC7819", "#FC7819", "#FFFFFF"]}
+        colorBack="#00000000"
+        className="absolute inset-0 bg-black"
+      />
+      {/* Scrim: the shader's bright orange/white areas would otherwise wash out
+          the white copy. */}
+      <div className="pointer-events-none absolute inset-0 bg-gradient-to-r from-black/70 via-black/30 to-black/50" />
 
-            <div className="mt-12 grid gap-5 sm:grid-cols-2">
-              <SocialButton icon={<GoogleIcon />} label={mode === "signup" ? "Sign up with Google" : "Sign in with Google"} onClick={() => void google()} disabled={busy} />
-              <SocialButton icon={<AppleIcon />} label="Sign up with Apple" disabled />
-            </div>
-
-            <div className="my-10 text-center text-xl font-medium text-black/60 dark:text-white/50">
-              or
-            </div>
-
-            <form className="space-y-5" onSubmit={submit}>
-              {mode === "signup" && (
-                <div className="grid gap-5 sm:grid-cols-2">
-                  <FieldBox label="First Name" value={firstName} onChange={setFirstName} />
-                  <FieldBox label="Last Name" value={lastName} onChange={setLastName} />
-                </div>
-              )}
-
-              <FieldBox label="Email" value={email} onChange={setEmail} type="email" />
-              <FieldBox label="Password" value={password} onChange={setPassword} type="password" />
-
-              {error && <p role="alert" className="border border-destructive/40 bg-destructive/10 p-3 text-sm text-destructive">{error}</p>}
-              {notice && <p role="status" className="border border-border bg-muted p-3 text-sm">{notice}</p>}
-
-              <div className="space-y-4 pt-2 text-sm leading-5 text-black/30 dark:text-white/35 sm:text-[15px]">
-                <CheckboxLine>
-                  I don't want to receive emails about solaceui feature updates
-                </CheckboxLine>
-                <CheckboxLine>{termsText}</CheckboxLine>
-              </div>
-
-              <button
-                type="submit"
-                disabled={busy}
-                className="mt-9 flex h-12 w-full items-center justify-center rounded-[10px] border border-black/40 bg-black text-xl font-medium text-white transition-colors hover:bg-black/85 disabled:opacity-50 dark:border-white/40 dark:bg-white dark:text-black dark:hover:bg-white/85"
-              >
-                {busy ? "Please wait…" : mode === "signup" ? "Create account" : "Sign in"}
-              </button>
-              <button
-                type="button"
-                onClick={() => { setMode(mode === "signup" ? "signin" : "signup"); setError(""); setNotice(""); }}
-                className="w-full text-center text-sm text-black/50 underline underline-offset-2 dark:text-white/50"
-              >
-                {mode === "signup" ? "Already have an account? Sign in" : "Need an account? Sign up"}
-              </button>
-            </form>
-          </div>
+      <div className="relative z-10 mx-auto flex w-full max-w-6xl flex-col gap-10 py-4 lg:flex-row lg:items-center lg:justify-between lg:gap-16">
+        <div className="flex flex-col gap-6 lg:flex-1">
+          <h2 className="max-w-[620px] text-5xl font-medium tracking-[-0.05em] text-white sm:text-6xl lg:text-[64px] lg:leading-[0.98] xl:text-[70px]">
+            Think fast,
+            <br />
+            Build faster
+          </h2>
+          <p className="max-w-sm text-sm text-white/90 drop-shadow-[0_1px_3px_rgba(0,0,0,0.9)]">
+            Your command centre for machines, agents and automations.
+          </p>
         </div>
 
-        <div className="relative flex min-h-[720px] overflow-hidden rounded-md bg-black p-8 text-white sm:p-12 lg:min-h-0">
-          <GrainGradient
-            speed={1}
-            scale={1}
-            rotation={0}
-            offsetX={0}
-            offsetY={0}
-            softness={0.5}
-            intensity={0.5}
-            noise={0.25}
-            shape="corners"
-            frame={2854.5}
-            colors={["#FFFFFF", "#FC7819", "#FC7819", "#FFFFFF"]}
-            colorBack="#00000000"
-            className="absolute inset-0 bg-black"
-          />
-
-          <div className="relative z-10 flex h-full w-full flex-col justify-between">
-            <h2 className="max-w-[620px] pt-0 text-5xl font-medium tracking-[-0.05em] text-white sm:text-6xl lg:pt-16 lg:text-[64px] lg:leading-[0.98] xl:text-[70px]">
-              Think fast,
-              <br />
-              Build faster
-            </h2>
-
-            <a
-              href="#"
-              className="mb-0 inline-flex h-12 max-w-full items-center gap-3 rounded-[10px] border border-white/25 px-5 text-base font-medium text-white/85 backdrop-blur-sm transition-colors hover:border-white/45 hover:text-white xl:mb-32 xl:px-6 xl:text-2xl"
-            >
-              <WindowsIcon className="size-5 shrink-0 xl:size-7" />
-              <span className="truncate whitespace-nowrap">
-                Download the windows app
-              </span>
-            </a>
-          </div>
+        <div className="flex w-full items-center justify-center lg:w-[440px] lg:shrink-0">
+          <SignIn />
         </div>
       </div>
-    </section>
-  );
-}
-
-function SocialButton({ icon, label, onClick, disabled }: { icon: ReactNode; label: string; onClick?: () => void; disabled?: boolean }) {
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      disabled={disabled}
-      className="flex h-10 items-center justify-center gap-2 rounded-[10px] border border-black/25 bg-white px-3 text-sm leading-none text-black transition-colors hover:bg-black/[0.03] disabled:opacity-40 dark:border-white/20 dark:bg-white/5 dark:text-white dark:hover:bg-white/10 xl:text-[19px]"
-    >
-      <span className="shrink-0">{icon}</span>
-      <span className="whitespace-nowrap">{label}</span>
-    </button>
-  );
-}
-
-function FieldBox({
-  label,
-  value,
-  onChange,
-  type = "text",
-}: {
-  label: string;
-  value: string;
-  onChange: (value: string) => void;
-  type?: string;
-}) {
-  return (
-    <label className="flex h-14 items-center justify-between gap-4 rounded-[10px] border border-black/25 bg-white px-5 text-lg leading-none dark:border-white/15 dark:bg-white/5 xl:text-xl">
-      <input
-        type={type}
-        value={value}
-        aria-label={label}
-        onChange={(event) => onChange(event.target.value)}
-        className="min-w-0 flex-1 truncate bg-transparent text-black outline-none placeholder:text-black/30 dark:text-white"
-      />
-      {!value && <span className="shrink-0 text-black/40 dark:text-white/40">{label}</span>}
-    </label>
-  );
-}
-
-function CheckboxLine({ children }: { children: ReactNode }) {
-  return (
-    <label className="flex items-start gap-3">
-      <span className="relative mt-1 size-3.5 shrink-0">
-        <input
-          type="checkbox"
-          className="peer size-full appearance-none rounded-[2px] border border-black/25 bg-white checked:border-black checked:bg-black dark:border-white/30 dark:bg-white/5 dark:checked:border-white dark:checked:bg-white"
-        />
-        <svg
-          viewBox="0 0 12 12"
-          className="pointer-events-none absolute inset-0 hidden size-full p-0.5 text-white peer-checked:block dark:text-black"
-          fill="none"
-          aria-hidden="true"
-        >
-          <path d="M3 6.2 5 8.1 9 3.9" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
-        </svg>
-      </span>
-      <span>{children}</span>
-    </label>
-  );
-}
-
-function GoogleIcon() {
-  return (
-    <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true">
-      <path d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09Z" fill="#4285F4" />
-      <path d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23Z" fill="#34A853" />
-      <path d="M5.84 14.1c-.22-.66-.35-1.36-.35-2.1s.13-1.44.35-2.1V7.06H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.94l3.66-2.84Z" fill="#FBBC05" />
-      <path d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.06l3.66 2.84C6.71 7.3 9.14 5.38 12 5.38Z" fill="#EB4335" />
-    </svg>
-  );
-}
-
-function AppleIcon() {
-  return (
-    <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-      <path d="M17.05 12.54c-.03-3.02 2.47-4.47 2.58-4.54-1.41-2.06-3.6-2.34-4.38-2.37-1.86-.19-3.64 1.1-4.58 1.1-.95 0-2.42-1.07-3.98-1.04-2.05.03-3.94 1.19-4.99 3.02-2.13 3.69-.54 9.16 1.53 12.15 1.01 1.46 2.22 3.1 3.81 3.04 1.53-.06 2.11-.99 3.96-.99s2.37.99 3.99.96c1.65-.03 2.69-1.49 3.69-2.96 1.16-1.69 1.64-3.33 1.66-3.41-.04-.02-3.2-1.23-3.24-4.87ZM14.03 3.66c.84-1.02 1.41-2.43 1.25-3.84-1.21.05-2.68.81-3.55 1.83-.78.9-1.46 2.34-1.28 3.72 1.35.1 2.73-.69 3.58-1.71Z" />
-    </svg>
-  );
-}
-
-function WindowsIcon({ className }: { className?: string }) {
-  return (
-    <svg viewBox="0 0 24 24" fill="currentColor" className={className} aria-hidden="true">
-      <path d="M3 4.7 10.7 3.6v7.7H3V4.7Zm8.8-1.25L21 2.1v9.2h-9.2V3.45ZM3 12.7h7.7v7.7L3 19.3v-6.6Zm8.8 0H21v9.2l-9.2-1.3v-7.9Z" />
-    </svg>
+    </div>
   );
 }

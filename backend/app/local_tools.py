@@ -71,7 +71,6 @@ def catalog() -> list[dict[str, Any]]:
         {"name": "run_allowlisted_command", "approval": False, "description": "Run git_status, python_version, or node_version."},
         {"name": "docker_compose_action", "approval": False, "description": "Run compose ps, up, or down for this project."},
         {"name": "docker_action", "approval": False, "description": "Run a docker command: list, inspect, pause, unpause, or stats for container management."},
-        {"name": "spawn_agent", "approval": False, "description": "Start a registered in-process agent."},
         {"name": "move_to_recycle_bin", "approval": True, "description": "Move a file under the project root to the Windows Recycle Bin."},
     ]
     from .windows_mcp import enabled as windows_mcp_enabled
@@ -128,10 +127,9 @@ async def execute(proposal: ToolProposal) -> dict[str, Any]:
         command = _DOCKER_ACTIONS[action]
         return await _run(command, 120)
     if tool == "spawn_agent":
-        agent_id = str(args.get("agent_id", ""))
-        if agent_id not in {"ollama", "proxy", "hybrid", "demo"}:
-            raise WorkerError("Unknown registered agent")
-        return {"agent_id": agent_id, "started": True}
+        # No fake receipt: a claimed spawn must start a real worker. That lives
+        # in the Swarm start endpoint and chat intent routing, not here.
+        raise WorkerError("spawn_agent is not an executable tool; use the Swarm tab or ask in chat")
     if tool == "move_to_recycle_bin":
         path = _safe_path(str(args.get("path", "")))
         if not path.exists() or path == ROOT:

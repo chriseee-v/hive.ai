@@ -158,6 +158,19 @@ type PairRequest = {
   device: string;
 };
 
+type UserAction = {
+  id: string;
+  category: string;
+  action: string;
+  user_email?: string;
+  target?: string;
+  outcome?: string;
+  user_agent?: string;
+  source?: string;
+  created_at: string;
+  detail?: Record<string, unknown>;
+};
+
 const AU_LOOK = new Set([
   "sign-in",
   "wrong-key",
@@ -262,6 +275,7 @@ export function AuditView() {
   const [showAllLog, setShowAllLog] = useState(false);
   const [busy, setBusy] = useState(false);
   const [newToken, setNewToken] = useState<string | null>(null);
+  const [userActions, setUserActions] = useState<UserAction[]>([]);
 
   const load = useCallback(async () => {
     try {
@@ -269,6 +283,15 @@ export function AuditView() {
       setError(null);
     } catch (e) {
       setError(e instanceof Error ? e.message : "The audit page is unavailable");
+    }
+  }, []);
+
+  const loadActions = useCallback(async () => {
+    try {
+      const data = await call<{ actions: UserAction[] }>("/api/activity/actions?limit=50");
+      setUserActions(data.actions ?? []);
+    } catch {
+      // The action trail is optional while the page loads.
     }
   }, []);
 
@@ -284,13 +307,16 @@ export function AuditView() {
   useEffect(() => {
     void load();
     void loadPairs();
+    void loadActions();
     const audit = window.setInterval(() => void load(), 15000);
     const pair = window.setInterval(() => void loadPairs(), 8000);
+    const actions = window.setInterval(() => void loadActions(), 10000);
     return () => {
       window.clearInterval(audit);
       window.clearInterval(pair);
+      window.clearInterval(actions);
     };
-  }, [load, loadPairs]);
+  }, [load, loadPairs, loadActions]);
 
   const devices = payload?.devices ?? [];
   const you = payload?.you ?? "";
@@ -571,6 +597,53 @@ export function AuditView() {
               <div className="text-sm text-muted-foreground">No visits recorded yet.</div>
             )}
           </div>
+        </div>
+      </div>
+
+      <div className={card}>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <div className={kicker}>USER / DEVICE ACTIONS</div>
+            <div className="mt-1 text-sm text-muted-foreground">
+              Sign-ins, agent builds, swarm control, tasks, tools and invites · no clicks · newest first
+            </div>
+          </div>
+          <span className="font-mono text-xs text-muted-foreground">{userActions.length}</span>
+        </div>
+        <div className="mt-3 space-y-1">
+          {userActions.slice(0, 10).map((item) => (
+            <div
+              key={item.id}
+              className="flex flex-wrap items-center gap-3 border border-border bg-background p-2.5"
+            >
+              <span className="shrink-0 font-mono text-[10px] uppercase text-muted-foreground">
+                {item.category}
+              </span>
+              <div className="min-w-0 flex-1">
+                <div className="truncate text-sm font-semibold">
+                  {item.action}
+                  {item.target ? (
+                    <span className="ml-2 font-mono text-[10px] font-normal text-muted-foreground">
+                      {item.target}
+                    </span>
+                  ) : null}
+                </div>
+                <div className="mt-0.5 truncate font-mono text-[10px] text-muted-foreground">
+                  {item.user_email || "local owner"} ·{" "}
+                  {item.user_agent ? item.user_agent.slice(0, 50) : "unknown device"} ·{" "}
+                  {item.outcome || "ok"}
+                </div>
+              </div>
+              <time className="font-mono text-[10px] text-muted-foreground">
+                {new Date(item.created_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
+              </time>
+            </div>
+          ))}
+          {!userActions.length && (
+            <div className="border border-dashed border-border p-6 text-center text-sm text-muted-foreground">
+              No user or device actions recorded yet.
+            </div>
+          )}
         </div>
       </div>
 

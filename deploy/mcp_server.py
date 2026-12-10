@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Alexa+ compatible MCP server for Hivedeck.
+"""MCP server for Hivedeck.
 
 - MCP spec 2025-11-25, Streamable HTTP (POST JSON-RPC 2.0, GET for notifications)
 - OAuth 2.1 two-tier auth: client_credentials (M2M, discovery) and
@@ -24,7 +24,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 PORT = int(os.getenv("HIVEDECK_MCP_PORT", "3555"))
 ISSUER = os.getenv("HIVEDECK_MCP_ISSUER", "https://deck.hivedeck.online").rstrip("/")
 RESOURCE = ISSUER + "/mcp"
-CLIENT_ID = os.getenv("HIVEDECK_MCP_CLIENT_ID", "alexa-hivedeck-addon")
+CLIENT_ID = os.getenv("HIVEDECK_MCP_CLIENT_ID", "hivedeck-mcp")
 USER = os.getenv("HIVEDECK_MCP_USER", "hivedeck")
 PASSWORD_FILE = os.getenv("PUBLIC_DECK_PASSWORD_FILE", "/home/ubuntu/hivedeck-public-password")
 SECRET_FILE = os.getenv("HIVEDECK_MCP_SECRET_FILE", "/home/ubuntu/hivedeck-mcp-secret")
@@ -109,7 +109,7 @@ def gate_cookie_valid(header: str) -> bool:
 
 
 def redirect_allowed(uri: str) -> bool:
-    """Accept Alexa's regional skill-link callbacks, our own gate, and test loops."""
+    """Accept our own gate, loopback test clients, and explicitly allowlisted redirects."""
     if not uri:
         return False
     if uri in EXTRA_REDIRECTS:
@@ -120,9 +120,6 @@ def redirect_allowed(uri: str) -> bool:
         if p.scheme == "http" and host in ("127.0.0.1", "localhost"):
             return True
         if p.scheme == "https" and host == urllib.parse.urlparse(ISSUER).hostname:
-            return True
-        # https://alexa.amazon.<tld>/api/skill/link/<id> and regional variants
-        if p.scheme == "https" and host.startswith("alexa.amazon.") and p.path.startswith("/api/skill/link/"):
             return True
     except Exception:
         pass
@@ -374,7 +371,7 @@ class Handler(BaseHTTPRequestHandler):
             token = auth[7:].strip() if auth.lower().startswith("bearer ") else ""
             claims = token_claims(token)
             if not claims:
-                # Alexa+ requires 401 WITHOUT WWW-Authenticate header.
+                # MCP clients expect 401 WITHOUT a WWW-Authenticate header.
                 return self.send_json(401, {"error": "unauthorized",
                                             "message": "Access token required to use this tool."})
             return self.mcp(claims)
@@ -394,7 +391,7 @@ class Handler(BaseHTTPRequestHandler):
         if method == "initialize":
             result = {"protocolVersion": "2025-11-25",
                       "capabilities": {"tools": {"listChanged": False}},
-                      "serverInfo": {"name": "hivedeck-alexa", "version": "1.0.0"}}
+                      "serverInfo": {"name": "hivedeck", "version": "1.0.0"}}
         elif method == "tools/list":
             result = {"tools": PUBLIC_TOOLS}
         elif method == "tools/call":
@@ -411,10 +408,10 @@ class Handler(BaseHTTPRequestHandler):
         self.send_json(200, {"jsonrpc": "2.0", "id": mid, "result": result})
 
 
-LOGIN_PAGE = """<!doctype html><html><head><title>Connect Hivedeck to Alexa</title>
+LOGIN_PAGE = """<!doctype html><html><head><title>Connect Hivedeck</title>
 <meta name="viewport" content="width=device-width,initial-scale=1"></head>
 <body style="background:#08090b;color:#f3f1eb;font-family:system-ui;max-width:420px;margin:60px auto;padding:24px">
-<h1>Connect Hivedeck</h1><p>Sign in to link Hivedeck with Alexa+.</p>
+<h1>Connect Hivedeck</h1><p>Sign in to link an MCP client with Hivedeck.</p>
 <form method="post" action="/oauth/authorize">
 <input name="username" placeholder="Username" value="hivedeck" style="width:100%;padding:12px;margin:8px 0;background:#111;color:#fff;border:1px solid #333">
 <input name="password" type="password" placeholder="Password" style="width:100%;padding:12px;margin:8px 0;background:#111;color:#fff;border:1px solid #333">
@@ -431,7 +428,7 @@ LOGIN_PAGE = """<!doctype html><html><head><title>Connect Hivedeck to Alexa</tit
 
 if __name__ == "__main__":
     secret()
-    print(f"Alexa client secret: {client_secret()}", flush=True)
+    print(f"Hivedeck MCP client secret: {client_secret()}", flush=True)
     server = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
-    print(f"Hivedeck Alexa MCP server on 127.0.0.1:{PORT} ({RESOURCE})", flush=True)
+    print(f"Hivedeck MCP server on 127.0.0.1:{PORT} ({RESOURCE})", flush=True)
     server.serve_forever()

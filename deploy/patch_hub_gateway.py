@@ -62,24 +62,25 @@ async def _local_backend_call(method: str, api_path: str, request: Request, body
 
 
 OWNER_EMAIL = os.getenv("HIVEDECK_OWNER_EMAIL", os.getenv("PUBLIC_DECK_OWNER_EMAIL", "thechris241103@gmail.com")).strip().lower()
-_TENANT_SCOPED_PREFIXES = (
-    "/api/machines/", "/api/windows/", "/api/hardware/status", "/api/devices/action", "/api/remote/pair",
-)
 _OWNER_ONLY_PREFIXES = (
     "/api/ps5", "/api/lights", "/api/music",
     "/api/t3/pairing", "/api/t3/local-pairing", "/api/t3/telemetry",
+    "/api/repos", "/api/logs", "/api/audit",
 )
+# Anonymous bootstrap only. Everything else under /api requires identity
+# (default deny) -- see security_best_practices_report.md F-01/F-02.
+_PUBLIC_API_PATHS = ("/api/account/login", "/api/account/signup", "/api/mail/callback")
 
 def _owner_allowed(request: Request, api_path: str) -> bool:
     email = (request.headers.get("x-hivedeck-user-email") or "").strip().lower()
     role = (request.headers.get("x-hivedeck-user-role") or "").strip().lower()
     is_owner = role == "owner" or (email and email == OWNER_EMAIL)
     is_local = (request.client.host if request.client else "") in {"127.0.0.1", "::1", "localhost"}
+    if api_path in _PUBLIC_API_PATHS or (api_path.startswith("/api/invite/") and api_path != "/api/invite/create"):
+        return True
     if any(api_path.startswith(p) or api_path == p.rstrip("/") for p in _OWNER_ONLY_PREFIXES):
-        return is_owner or is_local
-    if any(api_path.startswith(p) or api_path == p.rstrip("/") for p in _TENANT_SCOPED_PREFIXES):
-        return bool(email or role or is_local)
-    return True
+        return bool(is_owner or is_local)
+    return bool(email or role or is_local)
 
 
 @app.api_route("/api/{path:path}", methods=["GET", "POST", "PUT", "PATCH", "DELETE"])
@@ -152,7 +153,7 @@ def main():
         raise SystemExit("gateway end marker not found")
 
     block = src[start:end]
-    if "_local_backend_call" in block and "hive-" in block and "/api/network/scan" in block:
+    if "_local_backend_call" in block and "hive-" in block and "/api/network/scan" in block and "_PUBLIC_API_PATHS" in block:
         print("already patched")
         return
 
