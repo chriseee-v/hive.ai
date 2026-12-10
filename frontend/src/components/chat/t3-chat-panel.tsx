@@ -53,7 +53,7 @@ export function T3ChatPanel() {
       const response = await fetch(`${API}/api/orchestrate`, {
         method: "POST",
         headers,
-        body: JSON.stringify({ prompt, agent_id: "ollama", workspace_context: workspaceContext }),
+        body: JSON.stringify({ prompt, agent_id: "opencode", workspace_context: workspaceContext }),
       });
       const task = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(task?.detail || "Could not start the Windows action");

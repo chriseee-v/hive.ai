@@ -166,14 +166,16 @@ export function PlaygroundView({ onBuild }: { onBuild?: () => void }) {
   // Default selection: OpenCode system agent (OpenCode-only roster for now).
   useEffect(() => {
     if (!agents.length || selected) return;
-    const pool = agents.filter((x) => x.id === "opencode" || x.kind === "opencode" || configs[x.id]?.provider === "opencode" || configs[x.id]?.kind === "opencode");
+    const pool = agents.filter((x) => x.id === "opencode" || x.kind === "opencode" || x.id === "security" || x.kind === "security" || configs[x.id]?.provider === "opencode" || configs[x.id]?.kind === "opencode");
     const list = pool.length ? pool : agents;
-    setSelected(list.find((x) => x.id === "opencode")?.id || list[0]?.id || "");
+    setSelected(list.find((x) => x.id === "built-orchestrator-001")?.id || list.find((x) => x.id === "opencode")?.id || list[0]?.id || "");
   }, [agents, configs, selected]);
 
   // OpenCode-only roster for the playground (system + built opencode agents).
   const visibleAgents = useMemo(() => {
-    const filtered = agents.filter((a) => a.id === "opencode" || a.kind === "opencode" || configs[a.id]?.provider === "opencode" || configs[a.id]?.kind === "opencode");
+    // Registry now only contains OpenCode (provider), Sentinel (security) and
+    // built OpenCode agents — show all of them.
+    const filtered = agents.filter((a) => a.id === "opencode" || a.kind === "opencode" || a.id === "security" || a.kind === "security" || configs[a.id]?.provider === "opencode" || configs[a.id]?.kind === "opencode");
     return filtered.length ? filtered : agents;
   }, [agents, configs]);
   const agent = useMemo(() => visibleAgents.find((a) => a.id === selected) || agents.find((a) => a.id === selected) || null, [visibleAgents, agents, selected]);

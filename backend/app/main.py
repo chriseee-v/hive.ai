@@ -114,24 +114,20 @@ from . import voice_stt
 from . import auth
 
 
+# Agent registry: OpenCode (T3 Code) is the sole execution provider; the
+# agents are Sentinel (security, system) plus built agents such as the
+# Orchestrator. The legacy codex/ollama/proxy/hybrid/langsearch/demo system
+# agents were removed — they must not exist as selectable agents.
 agents = {
-    "opencode": Agent(id="opencode", name="OpenCode (T3 Code)", kind="opencode", description="Real T3 Code / OpenCode agent on this host", state=AgentState.idle),
-    "demo": Agent(id="demo", name="Local Demo", kind="demo", description="Deterministic local worker", state=AgentState.idle, requires_approval=False),
-    "codex": Agent(id="codex", name="Codex CLI", kind="codex", description="Opt-in local Codex CLI adapter"),
-    "ollama": Agent(id="ollama", name="Ollama", kind="ollama", description="Optional local inference adapter", state=AgentState.idle),
-    "proxy": Agent(id="proxy", name="CLIProxyAPI / Codex", kind="proxy", description="Approval-gated local proxy to Codex", state=AgentState.idle),
-    "hybrid": Agent(id="hybrid", name="Hybrid Router", kind="hybrid", description="Local analysis plus approved cloud execution", state=AgentState.idle),
-    "langsearch": Agent(id="langsearch", name="LangSearch", kind="langsearch", description="Current web research with source links", state=AgentState.idle),
+    "opencode": Agent(id="opencode", name="OpenCode (T3 Code)", kind="opencode", description="Real T3 Code / OpenCode provider on this host", state=AgentState.idle),
     "security": Agent(id="security", name="Sentinel (Security)", kind="security", description="Read-only static security audit with file:line evidence", state=AgentState.idle, requires_approval=False),
 }
-# These legacy adapters remain as private compatibility paths for already
-# running desktop tasks, but T3 is the public coding-agent control plane.
 DECK_TABS = [
     "Swarm", "Hardware", "Containers", "Logs", "Map", "Work", "Hours", "Money",
     "Devices", "PlayStation", "Inbox", "Servers", "Audit", "Changes", "Review",
     "Blueprints", "Music", "Chat", "Lights", "Repos", "Connect", "Automations", "Compute", "TestTabs",
 ]
-PUBLIC_AGENT_IDS = {"opencode", "ollama", "proxy", "langsearch"}
+PUBLIC_AGENT_IDS = {"opencode", "security"}
 tasks: dict[str, Task] = {}
 swarm_paused = False
 subscribers: dict[str, set[asyncio.Queue[str]]] = defaultdict(set)
@@ -355,7 +351,7 @@ async def prepare_task(task_id: str, requested_agent: str, context: str = "") ->
             spec = next((item for item in local_tool_catalog() if item["name"] == proposal.tool), None)
             if spec is None:
                 raise WorkerError("The selected tool is no longer registered")
-            task.agent_id = "hybrid"
+            task.agent_id = "opencode"
             task.mode = "windows_desktop" if proposal.tool == "openclaw_task" else "local_tool"
             task.reason = route.reason
             task.plan = route.plan or [f"Prepare {proposal.tool}", "Run the local action", "Verify the result"]
@@ -413,10 +409,10 @@ async def prepare_task(task_id: str, requested_agent: str, context: str = "") ->
                 asyncio.create_task(learn_procedure_from_success(task.prompt, task.result, tool=proposal.tool))
             return
 
-        if requested_agent in {"ollama", "proxy"}:
-            route.agent_id = requested_agent
-            route.mode = "local" if requested_agent == "ollama" else "cloud"
-            route.reason = f"Using the model selected in the command composer ({requested_agent})."
+        if requested_agent == "opencode":
+            route.agent_id = "opencode"
+            route.mode = "local"
+            route.reason = "Using OpenCode (T3 Code) from the command composer."
         elif requested_agent and requested_agent not in {"auto", "router"} and requested_agent in agents:
             # Explicit agent chosen in the Agent Playground: run it directly.
             route.agent_id = requested_agent
@@ -1190,8 +1186,8 @@ async def orchestrate(body: TaskCreate, request: Request):
     ):
         task = Task(
             id=str(uuid.uuid4()), prompt=body.prompt, context=body.context,
-            agent_id="ollama", status="queued", mode="local",
-            reason="Ollama is answering directly.", plan=[],
+            agent_id="opencode", status="queued", mode="local",
+            reason="OpenCode is answering directly.", plan=[],
             tenant_id=u["tenant_id"], owner_email=u["email"],
             model=(str(body.model).strip()[:120] if getattr(body, "model", None) else None),
             parent_task_id=str(body.parent_task_id or "")[:80] if getattr(body, "parent_task_id", None) else "",
@@ -2675,7 +2671,6 @@ async def agents_config(request: Request):
         "agents": rows,
         "providers": {
             "opencode": {"models": oc_models, "default_model": oc_default},
-            "ollama": {"models": [os.getenv("COMMAND_CENTRE_OLLAMA_MODEL", "qwen3.5:4b").strip()], "default_model": os.getenv("COMMAND_CENTRE_OLLAMA_MODEL", "qwen3.5:4b").strip()},
         },
         "default_opencode_model": oc_default,
     }

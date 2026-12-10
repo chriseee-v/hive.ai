@@ -457,7 +457,7 @@ function DeckPane({ paneTab }: { paneTab: Tab }) {
         onOpenChange={setDispatchOpen}
         agents={backendAgents}
         def={
-          sel && backendAgents.some((g) => g.id === sel) ? sel : (backendAgents[0]?.id ?? "ollama")
+          sel && backendAgents.some((g) => g.id === sel) ? sel : (backendAgents[0]?.id ?? "opencode")
         }
         go={async (id, task) => {
           try {

@@ -1,7 +1,7 @@
 import { ClerkProvider, useAuth } from "@clerk/tanstack-react-start";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClient, QueryClientProvider, dehydrate, hydrate } from "@tanstack/react-query";
 import { Outlet, Link, createRootRouteWithContext, HeadContent, Scripts, type ErrorComponentProps } from "@tanstack/react-router";
-import { useEffect, type ReactNode } from "react";
+import { useEffect, useRef, type ReactNode } from "react";
 import { Toaster } from "@/components/ui/sonner";
 import { HiveProvider } from "@/components/deck/hive-provider";
 import { ThemeProvider, useTheme } from "@/components/deck/theme-provider";
@@ -81,6 +81,44 @@ function AuthenticatedFetch() {
   return null;
 }
 
+// Persist allowlisted queries in sessionStorage so a full page reload paints
+// the last known data instantly, then revalidates in the background. Live
+// updates stay instant via query invalidation on mutations + polling above.
+const PERSIST_KEY = "hivedeck-query-cache-v1";
+const PERSIST_PREFIXES = new Set(["agents", "playground-agents", "playground-agent-configs", "playground-conversations", "brain", "t3-status", "t3-telemetry"]);
+
+function PersistentQueryCache({ queryClient }: { queryClient: QueryClient }) {
+  const restored = useRef(false);
+  useEffect(() => {
+    if (restored.current || typeof window === "undefined") return;
+    restored.current = true;
+    try {
+      const raw = window.sessionStorage.getItem(PERSIST_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed?.timestamp && Date.now() - parsed.timestamp < 24 * 3600_000) {
+          hydrate(queryClient, parsed.state);
+        }
+      }
+    } catch { /* corrupted cache: start fresh */ }
+    let timer: number | undefined;
+    const save = () => {
+      try {
+        const state = dehydrate(queryClient, {
+          shouldDehydrateQuery: (q) => q.state.status === "success" && PERSIST_PREFIXES.has(String(q.queryKey[0] ?? "")),
+        });
+        window.sessionStorage.setItem(PERSIST_KEY, JSON.stringify({ timestamp: Date.now(), state }));
+      } catch { /* quota / serialization: skip this round */ }
+    };
+    const unsubscribe = queryClient.getQueryCache().subscribe(() => {
+      window.clearTimeout(timer);
+      timer = window.setTimeout(save, 400);
+    });
+    return () => { unsubscribe(); window.clearTimeout(timer); };
+  }, [queryClient]);
+  return null;
+}
+
 function RootComponent() {
   const queryClient = new QueryClient({
     defaultOptions: {
@@ -93,7 +131,7 @@ function RootComponent() {
       },
     },
   });
-  return <QueryClientProvider client={queryClient}><IdentityBridge /><AuthenticatedFetch /><ThemeProvider><HiveProvider><WorkspaceProvider><AgentAvatarProvider><Outlet /></AgentAvatarProvider></WorkspaceProvider></HiveProvider><ThemeToaster /></ThemeProvider></QueryClientProvider>;
+  return <QueryClientProvider client={queryClient}><PersistentQueryCache queryClient={queryClient} /><IdentityBridge /><AuthenticatedFetch /><ThemeProvider><HiveProvider><WorkspaceProvider><AgentAvatarProvider><Outlet /></AgentAvatarProvider></WorkspaceProvider></HiveProvider><ThemeToaster /></ThemeProvider></QueryClientProvider>;
 }
 
 function ThemeToaster() {

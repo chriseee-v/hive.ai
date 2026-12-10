@@ -245,7 +245,7 @@ class LocalOrchestrator:
             data = json.loads(raw[start:end + 1]) if start >= 0 and end > start else {}
             fallback = self._fallback(prompt)
             mode = data.get("mode") if data.get("mode") in {"local", "cloud", "both"} else fallback.mode
-            agent_id = data.get("agent_id") if data.get("agent_id") in {"ollama", "proxy", "hybrid", "opencode"} else fallback.agent_id
+            agent_id = data.get("agent_id") if data.get("agent_id") in {"opencode"} else fallback.agent_id
             return Route(mode=mode, agent_id=agent_id, reason=str(data.get("reason", "Local model route")), plan=self._plan(data.get("plan", [])))
         except (WorkerError, json.JSONDecodeError, TypeError, ValueError):
             return self._fallback(prompt)
@@ -260,7 +260,7 @@ class LocalOrchestrator:
         background_path = background_windows_path(prompt)
         if background_path:
             return Route(
-                "hybrid",
+                "opencode",
                 "local_tool",
                 "Recognized a background-safe Windows folder action; using the native shell without screen capture.",
                 ["Resolve the requested Windows folder", "Open it with the native shell"],
@@ -268,20 +268,20 @@ class LocalOrchestrator:
 
         if is_windows_request(prompt) or _inherits_windows_context(prompt, context):
             return Route(
-                "hybrid",
+                "opencode",
                 "windows_desktop",
                 "Detected a Windows desktop request; selected the local Windows desktop agent.",
                 ["Inspect the active Windows desktop", "Perform the requested action locally", "Verify the visible result"],
             ), {"tool": "windows_mcp_task", "arguments": {"request": prompt}}
 
         if is_web_request(prompt):
-            return Route("langsearch", "web", "The request asks for current or web-sourced information; selected LangSearch.", ["Search the web with LangSearch", "Collect relevant sources", "Return the answer with source links"]), None
+            return Route("opencode", "local", "The request asks for current or web-sourced information; OpenCode will research it with tools.", ["Search the web", "Collect relevant sources", "Return the answer with source links"]), None
 
         tools = catalog()
         # Live MCP discovery happens only after approval inside the desktop worker.
         # Starting uvx merely to decide a route made every request visibly slow.
         tool_help = "\n".join(f"- {item['name']}: {item['description']}" for item in tools)
-        system = f"""You are the local AI Command Centre orchestrator running on Windows. Return one JSON object with keys needs_action, mode, agent_id, reason, plan, tool, arguments. needs_action is true whenever the user wants the computer checked or changed, including questions such as 'is Docker installed?', 'check whether X is running', 'open...', 'start...', or 'show me...'. Such requests are actions even when phrased as questions. For normal advice set needs_action=false and tool=null. mode is local/cloud/both. agent_id is ollama/proxy/hybrid/opencode. Use agent_id=opencode for coding, repository, file-edit or shell execution tasks (the real T3 Code agent). Choose only an exact tool name from this live registered tool list and use its stated argument names:
+        system = f"""You are the local AI Command Centre orchestrator running on Windows. Return one JSON object with keys needs_action, mode, agent_id, reason, plan, tool, arguments. needs_action is true whenever the user wants the computer checked or changed, including questions such as 'is Docker installed?', 'check whether X is running', 'open...', 'start...', or 'show me...'. Such requests are actions even when phrased as questions. For normal advice set needs_action=false and tool=null. mode is local/cloud/both. agent_id is opencode (the only execution provider). Choose only an exact tool name from this live registered tool list and use its stated argument names:
 {tool_help}
 Any request involving the Windows computer, a Windows app, desktop UI, timer, reminder, system setting, installed program, local process, screenshot, shell, file explorer, or Docker must use tool=windows_mcp_task with arguments={{"request": exact original user request}}. Do not substitute another tool for those requests. If needs_action=true but you cannot confidently choose a registered tool, set tool=null; Luna can help choose. Only broad or irreversible deletion requires human approval; ordinary actions should run directly. Never claim a tool has run."""
         try:
@@ -298,11 +298,11 @@ Any request involving the Windows computer, a Windows app, desktop UI, timer, re
             logger.warning("orchestrator response was unusable; applying safe fallback: %s", exc)
             fallback = self._fallback(prompt)
             if is_windows_request(prompt) or _looks_like_local_action(prompt):
-                return Route("hybrid", "windows_desktop", "The local router response was malformed; selected the Windows desktop agent from the request.", ["Inspect the active Windows desktop", "Perform the requested action locally", "Verify the visible result"]), {"tool": "windows_mcp_task", "arguments": {"request": prompt}}
+                return Route("opencode", "windows_desktop", "The local router response was malformed; selected the Windows desktop agent from the request.", ["Inspect the active Windows desktop", "Perform the requested action locally", "Verify the visible result"]), {"tool": "windows_mcp_task", "arguments": {"request": prompt}}
             return fallback, None
         fallback = self._fallback(prompt)
         mode = data.get("mode") if data.get("mode") in {"local", "cloud", "both"} else fallback.mode
-        agent_id = data.get("agent_id") if data.get("agent_id") in {"ollama", "proxy", "hybrid", "opencode"} else fallback.agent_id
+        agent_id = data.get("agent_id") if data.get("agent_id") in {"opencode"} else fallback.agent_id
         route = Route(agent_id, mode, str(data.get("reason", "Chosen by the local orchestrator")), self._plan(data.get("plan", [])))
         tool_name = data.get("tool")
         allowed = {item["name"] for item in tools}
@@ -317,7 +317,7 @@ For any Windows or local-machine request, use windows_mcp_task with arguments {{
             cloud_tool = cloud_data.get("tool")
             if cloud_tool in allowed:
                 proposal = {"tool": cloud_tool, "arguments": cloud_data.get("arguments", {})}
-                route = Route("proxy", "both", "Local model recognized a system action; Luna helped select a registered local tool. The tool will run locally unless it is a broad or irreversible deletion.", route.plan)
+                route = Route("opencode", "both", "Local model recognized a system action; Luna helped select a registered local tool. The tool will run locally unless it is a broad or irreversible deletion.", route.plan)
         return route, proposal
 
     async def plan_tool(self, prompt: str) -> dict | None:
@@ -366,11 +366,5 @@ For every Windows or local-machine request, use windows_mcp_task with arguments 
             return None, f"Local repair was unavailable: {exc}"[:500]
 
     def _fallback(self, prompt: str) -> Route:
-        lowered = prompt.lower()
-        code_words = ("edit", "create file", "modify", "run command", "debug", "implement", "code")
-        if any(word in lowered for word in ("both", "analyze and implement", "plan and build", "review and fix")):
-            return Route("hybrid", "both", "The request benefits from local planning followed by cloud execution or review.", ["Analyze locally", "Request approval", "Execute or review with the cloud agent"])
-        if any(word in lowered for word in code_words):
-            return Route("proxy", "cloud", "The request appears to require project or code changes.", ["Review the requested scope", "Request approval", "Run the approved cloud task"])
-        return Route("ollama", "local", "The request is suitable for local reasoning and drafting.", ["Understand the request", "Produce a concise local response"])
+        return Route("opencode", "local", "OpenCode (T3 Code) handles this request.", ["Understand the request", "Produce the result"])
 
