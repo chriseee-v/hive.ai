@@ -108,6 +108,7 @@ from . import lights
 from . import voice_commands
 from . import voice_brain
 from . import voice_tts
+from . import github_stars
 from . import browser_control
 from . import voice_stt
 from . import auth
@@ -1526,6 +1527,35 @@ async def api_music_search(q: str = ""):
     return out
 
 
+# -- GitHub stars watchlist (tenant-scoped; older EC2 thread build) --
+
+@app.get("/api/github-stars")
+async def api_github_stars(request: Request, refresh: bool = False):
+    u = current_user(request)
+    return await asyncio.to_thread(github_stars.list_repos, refresh, u["tenant_id"], bool(u["is_owner"]))
+
+
+@app.post("/api/github-stars")
+async def api_github_stars_add(request: Request, body: dict[str, Any] = Body(default={})):
+    u = current_user(request)
+    url = str(body.get("url") or body.get("repo") or "").strip()
+    if not url:
+        raise HTTPException(400, "url is required")
+    try:
+        return await asyncio.to_thread(github_stars.add_repo, url, u["tenant_id"])
+    except Exception as exc:
+        raise HTTPException(400, str(exc)[:300])
+
+
+@app.delete("/api/github-stars/{repo_id}")
+async def api_github_stars_delete(request: Request, repo_id: str):
+    u = current_user(request)
+    try:
+        return await asyncio.to_thread(github_stars.remove_repo, repo_id, u["tenant_id"], bool(u["is_owner"]))
+    except KeyError:
+        raise HTTPException(404, "Repo not found")
+
+
 # -- GitHub repository analyzer (T3 Code reads the full source on EC2) --
 
 @app.get("/api/repos/token")
@@ -2544,6 +2574,19 @@ def _discover_opencode_models() -> list[str]:
     cached_at, cached = _OPENCODE_MODELS_CACHE
     if cached and now - cached_at < 600:
         return list(cached)
+    # Primary source: T3 Code's own provider cache (older EC2 thread build).
+    try:
+        from . import provider_models
+
+        cached_models = [
+            m for m in (provider_models.models("opencode").get("models") or [])
+            if isinstance(m, str) and m.startswith("opencode/")
+        ]
+        if cached_models:
+            _OPENCODE_MODELS_CACHE = (now, list(cached_models))
+            return list(cached_models)
+    except Exception as exc:
+        logger.info("provider model cache unavailable: %s", exc)
     models: list[str] = []
     binary = os.getenv("COMMAND_CENTRE_OPENCODE_BIN", "").strip()
     if not binary:

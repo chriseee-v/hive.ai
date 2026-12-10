@@ -22,6 +22,8 @@ import { BrainView } from "@/components/deck/brain-view";
 import { JobsView } from "@/components/deck/jobs-view";
 import { PlaygroundView } from "@/components/deck/playground-view";
 import { SwarmTerminal } from "@/components/deck/swarm-terminal";
+import { LogsView } from "@/components/deck/logs-view";
+import { GitHubStarsView } from "@/components/deck/github-stars-view";
 import { WorkTasks } from "@/components/deck/work-tasks";
 import { useHive, TABS, type Tab } from "@/components/deck/hive-provider";
 import { toast } from "sonner";
@@ -490,7 +492,12 @@ function DeckPane({ paneTab }: { paneTab: Tab }) {
       {tab === "Blueprints" && <BlueprintsView />}
       {tab === "Music" && <MusicView />}
       {tab === "Lights" && <LightsView />}
-      {tab === "Repos" && <ReposView />}
+      {tab === "Repos" && (
+        <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto">
+          <ReposView />
+          <GitHubStarsView />
+        </div>
+      )}
       {tab === "Connect" && <ConnectView />}
       {tab === "Automations" && <AutomationsView />}
       {tab === "Compute" && <ComputeView />}
@@ -1716,8 +1723,9 @@ function Logs({ s, ask }: { s: State; ask: (id: string) => void }) {
       t: new Date(agent.updated_at).getTime(),
     })),
   ].sort((a, b) => a.t - b.t);
-  const [mode, setMode] = useState<"Output" | "Events" | "UserDevice">("Output");
+  const [mode, setMode] = useState<"Gantt" | "Output" | "Events" | "UserDevice">("Gantt");
   const MODE_LABELS: Record<typeof mode, string> = {
+    Gantt: "Gantt",
     Output: "Output",
     Events: "Events",
     UserDevice: "User / Device",
@@ -1774,7 +1782,7 @@ function Logs({ s, ask }: { s: State; ask: (id: string) => void }) {
     <section className="flex min-h-0 flex-1 flex-col border border-border p-4">
       <div className="mb-3 flex flex-wrap items-center gap-2">
         <div className="flex gap-1 rounded-full bg-card p-1">
-          {(["Output", "Events", "UserDevice"] as const).map((m) => (
+          {(["Gantt", "Output", "Events", "UserDevice"] as const).map((m) => (
             <DeckButton
               key={m}
               onClick={() => setMode(m)}
@@ -1800,6 +1808,7 @@ function Logs({ s, ask }: { s: State; ask: (id: string) => void }) {
           </span>
         )}
       </div>
+      {mode !== "Gantt" && (
       <div className="flex flex-wrap gap-2">
         {mode === "UserDevice"
           ? ACTION_CATEGORIES.map((category) => (
@@ -1834,7 +1843,12 @@ function Logs({ s, ask }: { s: State; ask: (id: string) => void }) {
             : `${remoteTasks.length} tasks · ${t3Runs.length} T3 runs · ${auditEvents.length} persisted events`}
         </span>
       </div>
-      {mode === "Output" ? (
+      )}
+      {mode === "Gantt" ? (
+        <div className="mt-4 min-h-0 flex-1 overflow-hidden">
+          <LogsView />
+        </div>
+      ) : mode === "Output" ? (
         <Terminal logs={lines} live={!s.paused} className="mt-4 min-h-96 flex-1" />
       ) : mode === "UserDevice" ? (
         <div className="mt-4 min-h-96 flex-1 overflow-y-auto">

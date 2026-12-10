@@ -7,6 +7,7 @@ import { OrbComposer } from "@/components/ui/orb-composer";
 import { commandCentreApi } from "@/lib/command-centre-api";
 import { captureVoice } from "@/lib/voice-capture";
 import { Mascot } from "@/components/ui/mascot";
+import { TraceGantt, type TimedTraceNode } from "@/components/deck/trace-gantt";
 import { AGENTS as CREW } from "@/lib/mascot-agents";
 import { deletePlaygroundChat, loadPlaygroundChat, savePlaygroundChat } from "@/lib/playground-persistence";
 
@@ -34,8 +35,8 @@ async function j(method: string, path: string, body?: any) {
   return data;
 }
 
-function mapEvents(events: any[], prompt: string, agentName: string): TraceNode[] {
-  const nodes: TraceNode[] = [
+function mapEvents(events: any[], prompt: string, agentName: string): TimedTraceNode[] {
+  const nodes: TimedTraceNode[] = [
     { id: "prompt", type: "step", title: "Request", detail: prompt, status: "completed" },
     { id: "agent", type: "step", title: `Agent: ${agentName}`, status: "completed" },
   ];
@@ -62,6 +63,26 @@ function mapEvents(events: any[], prompt: string, agentName: string): TraceNode[
     if (type === "task.started" || type === "task.routing") node.status = "running";
     nodes.push(node);
   }
+  // Attach real event timestamps (backend task_logs record created_at per
+  // event) so the Gantt view positions bars by actual elapsed time.
+  const times = events.map((e) => Date.parse(String(e?.created_at || "")));
+  for (let i = 0; i < events.length; i++) {
+    const node = nodes[i + 2];
+    if (!node) continue;
+    const start = times[i];
+    if (Number.isFinite(start)) {
+      node.start = start;
+      const next = times[i + 1];
+      node.end = Number.isFinite(next) && next > start ? next : start + 1000;
+    }
+  }
+  const firstStart = times.find((t) => Number.isFinite(t));
+  if (Number.isFinite(firstStart)) {
+    for (const node of nodes.slice(0, 2)) {
+      node.start = firstStart;
+      node.end = firstStart + 1000;
+    }
+  }
   return nodes;
 }
 
@@ -84,6 +105,7 @@ export function PlaygroundView({ onBuild }: { onBuild?: () => void }) {
   const traceRef = useRef<TraceNode[]>([]);
   const updateTrace = (rows: TraceNode[]) => { traceRef.current = rows; setTrace(rows); };
   const [traceLabel, setTraceLabel] = useState("");
+  const [traceView, setTraceView] = useState<"list" | "gantt">("list");
   const [micBusy, setMicBusy] = useState(false);
   const [deletedIds, setDeletedIds] = useState<Set<string>>(new Set());
   const [micNote, setMicNote] = useState("");
@@ -349,6 +371,19 @@ export function PlaygroundView({ onBuild }: { onBuild?: () => void }) {
             </div>
             <div className="flex shrink-0 items-center gap-2">
               {isBuilt && <span className="rounded-full border border-border px-2 py-1 font-mono text-[10px] text-muted-foreground">{cfg?.enabled ? "Auto on" : "Auto off"}</span>}
+              <div className="flex overflow-hidden rounded-md border border-border" role="group" aria-label="Trace view">
+                {(["list", "gantt"] as const).map((v) => (
+                  <button
+                    key={v}
+                    type="button"
+                    onClick={() => setTraceView(v)}
+                    aria-pressed={traceView === v}
+                    className={`px-2 py-1.5 font-mono text-[10px] uppercase tracking-widest ${traceView === v ? "bg-primary/15 text-foreground" : "text-muted-foreground hover:bg-background/60"}`}
+                  >
+                    {v === "list" ? "Trace" : "Gantt"}
+                  </button>
+                ))}
+              </div>
               <Button variant="outline" size="sm" onClick={newConversation} disabled={!agent}>New conversation</Button>
             </div>
           </div>
@@ -376,12 +411,18 @@ export function PlaygroundView({ onBuild }: { onBuild?: () => void }) {
                 <div className="mb-1 font-mono text-[10px] uppercase tracking-widest text-muted-foreground">{m.role === "user" ? "You" : agent?.name || "Agent"}</div>
                 {m.role === "assistant" ? <Markdown text={m.text} /> : <div className="whitespace-pre-wrap">{m.text}</div>}
                 {m.role === "assistant" && Array.isArray(m.trace) && m.trace.length > 0 && (
-                  <div className="mt-2"><ThinkingState nodes={m.trace} workingLabel={agent?.name} defaultExpanded={false} /></div>
+                  <div className="mt-2">
+                    {traceView === "gantt"
+                      ? <TraceGantt nodes={m.trace as TimedTraceNode[]} />
+                      : <ThinkingState nodes={m.trace} workingLabel={agent?.name} defaultExpanded={false} />}
+                  </div>
                 )}
               </div>
             ))}
             {busy && trace.length > 0 && (
-              <ThinkingState nodes={trace} workingLabel={traceLabel || `${agent?.kind || "opencode"} • working...`} defaultExpanded />
+              traceView === "gantt"
+                ? <TraceGantt nodes={trace as TimedTraceNode[]} />
+                : <ThinkingState nodes={trace} workingLabel={traceLabel || `${agent?.kind || "opencode"} • working...`} defaultExpanded />
             )}
             {error && <div className="border border-destructive/30 bg-destructive/5 p-2 text-xs text-destructive">{error}</div>}
           </div>
