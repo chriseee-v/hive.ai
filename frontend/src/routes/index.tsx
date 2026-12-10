@@ -1527,6 +1527,7 @@ function Logs({ s, ask }: { s: State; ask: (id: string) => void }) {
   const [remoteAgents, setRemoteAgents] = useState<
     { id: string; name: string; state: string; kind: string }[]
   >([]);
+  const [agentNames, setAgentNames] = useState<Record<string, string>>({});
   const [auditEvents, setAuditEvents] = useState<AuditEvent[]>([]);
   const [t3Runs, setT3Runs] = useState<T3Run[]>([]);
   const [t3Subagents, setT3Subagents] = useState<T3Subagent[]>([]);
@@ -1543,10 +1544,11 @@ function Logs({ s, ask }: { s: State; ask: (id: string) => void }) {
           credentials: "include",
           ...(remoteToken ? { headers: { Authorization: `Bearer ${remoteToken}` } } : {}),
         };
-        const [tasksResponse, agentsResponse, t3Response] = await Promise.all([
+        const [tasksResponse, agentsResponse, t3Response, namesResponse] = await Promise.all([
           fetch(`${API}/api/tasks`),
           fetch(`${API}/api/agents`),
           fetch(`${API}/api/t3/telemetry`, telemetryInit),
+          fetch(`${API}/api/agents/names`),
         ]);
         const tasks = await tasksResponse.json();
         const agents = await agentsResponse.json();
@@ -1554,6 +1556,7 @@ function Logs({ s, ask }: { s: State; ask: (id: string) => void }) {
         const taskRows: RemoteTask[] = Array.isArray(tasks) ? tasks : [];
         setRemoteTasks(taskRows);
         setRemoteAgents(Array.isArray(agents) ? agents : []);
+        setAgentNames((namesResponse.ok ? await namesResponse.json().catch(() => ({})) : {})?.names || {});
         const recentTasks = [...taskRows]
           .sort((a, b) => new Date(b.updated_at).getTime() - new Date(a.updated_at).getTime())
           .slice(0, 12);
@@ -1621,7 +1624,7 @@ function Logs({ s, ask }: { s: State; ask: (id: string) => void }) {
   const selectedTasks = remoteTasks.filter((task) => f === "all" || task.agent_id === f);
   const taskLines = selectedTasks.flatMap((task, taskIndex) => {
     const agent = remoteAgents.find((item) => item.id === task.agent_id);
-    const prefix = `[${agent?.name ?? task.agent_id}]`;
+    const prefix = `[${agent?.name ?? agentNames[task.agent_id] ?? task.agent_id}]`;
     const entries: { id: number; kind: "info" | "ok" | "err" | "step"; text: string; t: number }[] =
       [
         {
@@ -1687,7 +1690,7 @@ function Logs({ s, ask }: { s: State; ask: (id: string) => void }) {
         kind,
         text: detail,
         t: event.created_at ? new Date(event.created_at).getTime() : new Date(task?.updated_at ?? Date.now()).getTime(),
-        agent: typeof payload["agent"] === "string" ? payload["agent"] : agent?.name ?? task?.agent_id ?? "Agent",
+        agent: typeof payload["agent"] === "string" ? payload["agent"] : agent?.name ?? agentNames[task?.agent_id || ""] ?? task?.agent_id ?? "Agent",
         status,
         taskId: event.task_id ?? "",
       };
@@ -1703,7 +1706,7 @@ function Logs({ s, ask }: { s: State; ask: (id: string) => void }) {
         ? "The task is running, but no model progress event has arrived yet."
         : `Current task state: ${task.status}. No streamed detail is available yet.`,
       t: new Date(task.updated_at ?? task.created_at).getTime(),
-      agent: remoteAgents.find((item) => item.id === task.agent_id)?.name ?? task.agent_id,
+      agent: remoteAgents.find((item) => item.id === task.agent_id)?.name ?? agentNames[task.agent_id] ?? task.agent_id,
       status: task.status,
       taskId: task.id,
     })),
@@ -1764,7 +1767,7 @@ function Logs({ s, ask }: { s: State; ask: (id: string) => void }) {
         <div className="mt-4 min-h-96 flex-1 overflow-y-auto">
           {activeTask && <div className="mb-3 flex flex-wrap items-center gap-x-3 gap-y-1 border border-primary/30 bg-primary/5 px-3 py-2 font-mono text-xs" role="status" aria-live="polite">
             <span className="font-semibold text-primary">{activeTask.status === "awaiting_approval" ? "WAITING FOR APPROVAL" : `WORKING · ${activeDuration}`}</span>
-            <span className="font-sans">{remoteAgents.find((item) => item.id === activeTask.agent_id)?.name ?? activeTask.agent_id}</span>
+            <span className="font-sans">{remoteAgents.find((item) => item.id === activeTask.agent_id)?.name ?? agentNames[activeTask.agent_id] ?? activeTask.agent_id}</span>
             <span className="text-muted-foreground">{activeTaskEvent?.status ?? "waiting for first activity update"}</span>
           </div>}
           <div className="mb-2 font-mono text-[11px] text-muted-foreground">

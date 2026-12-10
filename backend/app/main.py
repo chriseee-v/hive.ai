@@ -109,6 +109,7 @@ from . import voice_commands
 from . import voice_brain
 from . import browser_control
 from . import voice_stt
+from . import voice_tts
 
 
 agents = {
@@ -508,6 +509,16 @@ async def lifespan(_: FastAPI):
             logger.warning("Ollama warm-up did not complete: %s", exc)
 
     ollama_warmup = asyncio.create_task(warm_ollama())
+
+    async def warm_piper() -> None:
+        try:
+            if voice_tts.available():
+                await asyncio.to_thread(voice_tts._get_voice)
+                logger.info("Piper voice warm-up completed: %s", voice_tts.VOICE_NAME)
+        except Exception as exc:
+            logger.warning("Piper warm-up did not complete: %s", exc)
+
+    piper_warmup = asyncio.create_task(warm_piper())
     try:
         await asyncio.to_thread(ensure_procedural_seed)
     except Exception:
@@ -523,6 +534,9 @@ async def lifespan(_: FastAPI):
         if not ollama_warmup.done():
             ollama_warmup.cancel()
             await asyncio.gather(ollama_warmup, return_exceptions=True)
+        if not piper_warmup.done():
+            piper_warmup.cancel()
+            await asyncio.gather(piper_warmup, return_exceptions=True)
         # Stop active jobs cleanly during a backend restart so no task remains
         # marked as running in memory while its worker has already disappeared.
         active = list(running_jobs.items())
@@ -743,9 +757,24 @@ async def voice_transcribe(request: Request):
         raise HTTPException(500, str(exc))
 
 
+@app.post("/api/voice/speak")
+async def voice_speak(body: dict[str, Any] = Body(default={})):
+    """Text -> Jarvis-style Piper speech (WAV audio)."""
+    text = str(body.get("text") or "").strip()
+    if not text:
+        raise HTTPException(400, "text is required")
+    try:
+        audio = await asyncio.to_thread(voice_tts.synthesize, text[:1200])
+    except FileNotFoundError as exc:
+        raise HTTPException(501, str(exc))
+    except Exception as exc:
+        raise HTTPException(500, str(exc))
+    return Response(content=audio, media_type="audio/wav", headers={"Cache-Control": "no-store"})
+
+
 @app.get("/api/voice/brain")
 async def voice_brain_view(request: Request):
-    base = await asyncio.to_thread(voice_brain.view)
+    base = await asyncio.to_thread(voice_brain.snapshot)
     tid = (getattr(request.state, "user", None) or {}).get("tenant_id")
     try:
         sb = await asyncio.to_thread(second_brain.view, "", tid)
@@ -768,12 +797,12 @@ async def voice_brain_action(request: Request, body: dict[str, Any] = Body(defau
                 await asyncio.to_thread(second_brain.remember, text, "voice_fact", "voice", ["voice", "manual"], tid)
             except Exception:
                 pass
-            return {"ok": True, "fact": fact, "brain": await asyncio.to_thread(voice_brain.view)}
+            return {"ok": True, "fact": fact, "brain": await asyncio.to_thread(voice_brain.snapshot)}
         if op == "forget":
             removed = await asyncio.to_thread(voice_brain.forget_fact, str(body.get("text") or body.get("query") or ""))
-            return {"ok": True, "removed": len(removed), "brain": await asyncio.to_thread(voice_brain.view)}
+            return {"ok": True, "removed": len(removed), "brain": await asyncio.to_thread(voice_brain.snapshot)}
         if op == "clear":
-            view = await asyncio.to_thread(voice_brain.clear_memory, True, bool(body.get("history")), bool(body.get("prefs")))
+            view = await asyncio.to_thread(voice_brain.clear)
             return {"ok": True, "brain": view}
         raise HTTPException(400, "Unknown voice brain op")
     except HTTPException:
@@ -1299,6 +1328,7 @@ async def api_agents_build(request: Request, body: dict[str, Any] = Body(default
         "owner_email": u["email"],
     }
     _AGENT_SPECS[agent_id] = record
+    _remember_agent_name(agent_id, name)
     _save_built_agents()
     agents[agent_id] = Agent(
         id=agent_id, name=record["name"], kind=record["kind"],
@@ -2135,6 +2165,50 @@ async def system_status():
     }
 
 
+def _remember_agent_name(agent_id: str, name: str) -> None:
+    """Keep a name even after an agent is deleted, so traces stay readable."""
+    try:
+        names = store.read_json("agent_names.json", {}) or {}
+        if not isinstance(names, dict):
+            names = {}
+        names[str(agent_id)] = str(name or agent_id)[:120]
+        store.write_json("agent_names.json", names)
+    except Exception:
+        pass
+
+
+def _backfill_agent_names() -> dict[str, str]:
+    """Recover agent names from durable task events (including deleted agents)."""
+    names = store.read_json("agent_names.json", {}) or {}
+    if not isinstance(names, dict):
+        names = {}
+    try:
+        for path in (store.data_dir() / "task_events").glob("*.jsonl"):
+            for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+                try:
+                    row = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                payload = row.get("payload") or {}
+                if not isinstance(payload, dict):
+                    continue
+                name = payload.get("agent")
+                snap = payload.get("snapshot") or {}
+                aid = snap.get("agent_id") if isinstance(snap, dict) else None
+                if isinstance(name, str) and isinstance(aid, str) and aid and aid not in names:
+                    names[aid] = name[:120]
+    except Exception:
+        pass
+    store.write_json("agent_names.json", names)
+    return names
+
+
+@app.get("/api/agents/names")
+async def agents_names():
+    """All known agent names, including deleted ones, for trace display."""
+    return {"names": await asyncio.to_thread(_backfill_agent_names)}
+
+
 @app.get("/api/agents/config")
 async def agents_config(request: Request):
     """Built-agent settings for the Agent Playground (tenant-scoped)."""
@@ -2177,6 +2251,7 @@ async def agent_settings(agent_id: str, request: Request, body: dict[str, Any] =
             agents[agent_id].state = AgentState.idle if spec["enabled"] else AgentState.stopped
             agents[agent_id].name = str(spec.get("name") or agent_id)
             agents[agent_id].description = str(spec.get("description") or "")
+    _remember_agent_name(agent_id, str(spec.get("name") or agent_id))
     _save_built_agents()
     return {"ok": True, "agent": {"id": agent_id, **{k: spec.get(k) for k in ("name","description","instructions","model","provider","tools","enabled")}}}
 
@@ -2288,6 +2363,7 @@ async def delete_agent(agent_id: str, request: Request):
         raise HTTPException(404, "Built agent not found")
     if not u["is_owner"] and spec.get("tenant_id", "") != u["tenant_id"]:
         raise HTTPException(404, "Built agent not found")
+    _remember_agent_name(agent_id, str(spec.get("name") or agent_id))
     agents.pop(agent_id, None)
     _AGENT_SPECS.pop(agent_id, None)
     _save_built_agents()
@@ -2632,9 +2708,12 @@ async def playground_conversations(request: Request, agent_id: str = ""):
             "updated_at": value.get("updated_at") if isinstance(value, dict) else "",
             "last_text": str(msgs[-1].get("text") or "")[:160] if msgs else "",
         })
-    # Agents that only have a T3 thread must still be visible in the list.
+    # Agents that only have a T3 thread must still be visible in the list,
+    # unless the user explicitly deleted that conversation.
+    deleted = store.read_json("playground_deleted.json", {}) or {}
+    deleted_ids = set(deleted.get(u["tenant_id"]) or []) if isinstance(deleted, dict) else set()
     for aid, tid in threads.items():
-        if aid in seen:
+        if aid in seen or aid in deleted_ids:
             continue
         items.append({"agent_id": aid, "count": 0, "updated_at": "", "last_text": "T3 thread (not saved in Hivedeck yet)", "t3_thread": str(tid)})
     items.sort(key=lambda x: str(x.get("updated_at") or ""), reverse=True)
@@ -2652,6 +2731,14 @@ async def playground_conversations_delete(request: Request, agent_id: str = ""):
         tenant.pop(agent_id, None)
         data[u["tenant_id"]] = tenant
         store.write_json("playground_conversations.json", data)
+    deleted = store.read_json("playground_deleted.json", {}) or {}
+    if not isinstance(deleted, dict):
+        deleted = {}
+    ids = list(deleted.get(u["tenant_id"]) or [])
+    if agent_id not in ids:
+        ids.append(agent_id)
+    deleted[u["tenant_id"]] = ids
+    store.write_json("playground_deleted.json", deleted)
     return {"ok": True, "agent_id": agent_id}
 
 
@@ -2676,6 +2763,10 @@ async def playground_conversations_save(request: Request, body: dict[str, Any] =
     tenant[agent_id] = {"messages": clean, "updated_at": store.now_iso()}
     data[u["tenant_id"]] = tenant
     store.write_json("playground_conversations.json", data)
+    deleted = store.read_json("playground_deleted.json", {}) or {}
+    if isinstance(deleted, dict) and u["tenant_id"] in deleted:
+        deleted[u["tenant_id"]] = [x for x in deleted[u["tenant_id"]] if x != agent_id]
+        store.write_json("playground_deleted.json", deleted)
     return {"ok": True, "agent_id": agent_id, "messages": clean}
 
 
