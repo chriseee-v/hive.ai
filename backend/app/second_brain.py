@@ -9,8 +9,30 @@ import time
 from pathlib import Path
 from typing import Any
 
-from . import store
+from . import knowledge_graph, store
 from .store import new_id, now_iso
+
+
+def _kg_capture(text: str, kind: str, source: str, tenant_id: str | None) -> None:
+    """Mirror a fact into the tenant's knowledge graph (best effort).
+
+    Explicit facts (kind=fact / manual / voice / ingest) are trusted and
+    upserted as entities+relations; everything else only fills the review
+    candidate queue, so automatic prose never invents graph facts.
+    """
+    try:
+        knowledge_graph.use_tenant(tenant_id)
+        from .memory_extract import extract_candidates
+
+        proposals = extract_candidates(text, knowledge_graph.all_entity_names())
+        entities = [c for c in proposals if c.get("kind") == "entity"]
+        relations = [c for c in proposals if c.get("kind") == "relation"]
+        if kind == "fact" or source in {"manual", "voice", "ingest"}:
+            knowledge_graph.remember_knowledge(None, entities, relations)
+        else:
+            knowledge_graph.propose_candidates(None, text)
+    except Exception:
+        pass
 
 
 def _safe_tenant(tenant_id: str | None) -> str:
@@ -73,6 +95,7 @@ def remember(text: str, kind: str = "fact", source: str = "manual", tags: list[s
     line = f"- [{row['kind']}] {row['text']} ({row['created_at']})\n"
     prev = mem.read_text(encoding="utf-8") if mem.exists() else "# Hivedeck Memory\n\n"
     mem.write_text(prev + line, encoding="utf-8")
+    _kg_capture(row["text"], row["kind"], row["source"], tenant_id)
     return row
 
 
@@ -154,6 +177,16 @@ def context_for(prompt: str, tenant_id: str | None = None, limit: int = 6) -> st
         facts = list_facts(q="", limit=min(4, limit), tenant_id=tenant_id)
     notes = list_notes("wiki", q=q, limit=2, tenant_id=tenant_id) + list_notes("sources", q=q, limit=2, tenant_id=tenant_id)
     lines: list[str] = []
+    # Knowledge graph first: relations around entities mentioned in the prompt.
+    try:
+        knowledge_graph.use_tenant(tenant_id)
+        graph_items = knowledge_graph.context_for(q, limit=4)
+        if graph_items:
+            lines.append("Second Brain knowledge graph:")
+            for item in graph_items:
+                lines.append(f"- {item.get('content', '')[:300]}")
+    except Exception:
+        pass
     if facts:
         lines.append("Second Brain memory:")
         for f in facts[:limit]:
@@ -163,6 +196,14 @@ def context_for(prompt: str, tenant_id: str | None = None, limit: int = 6) -> st
         for n in notes[:4]:
             lines.append(f"- [{n.get('area')}] {n.get('title')}: {n.get('snippet','')[:180]}")
     return "\n".join(lines).strip()
+
+
+def _graph_stats(tenant_id: str | None) -> dict[str, Any]:
+    try:
+        knowledge_graph.use_tenant(tenant_id)
+        return knowledge_graph.stats()
+    except Exception:
+        return {}
 
 
 def view(q: str = "", tenant_id: str | None = None) -> dict[str, Any]:
@@ -175,6 +216,7 @@ def view(q: str = "", tenant_id: str | None = None) -> dict[str, Any]:
             "facts": len(_facts(tenant_id)),
             "sources": len(list((root / "sources").glob("*.md"))),
             "wiki": len(list((root / "wiki").glob("*.md"))),
+            "graph": _graph_stats(tenant_id),
         },
         "root": str(root),
     }

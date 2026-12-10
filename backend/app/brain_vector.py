@@ -69,6 +69,11 @@ def _embed(texts: list[str]) -> np.ndarray | None:
         return None
 
 
+def embed(texts: list[str]) -> np.ndarray | None:
+    """Public embedding helper for other memory modules (None when unavailable)."""
+    return _embed(texts)
+
+
 def _tokenize(text: str) -> list[str]:
     words = [w for w in re.findall(r"[a-z0-9]+", str(text or "").lower()) if len(w) > 2 and w not in _STOP]
     bigrams = [f"{a}_{b}" for a, b in zip(words, words[1:])]
@@ -139,6 +144,7 @@ def record_outcome(prompt: str, result: str, agent: str = "", tenant: str | None
                     "embedding": vec[0].tolist(),
                 })
                 _save(rows, tenant)
+                _kg_outcome_capture(prompt, result, agent, tenant)
                 return row
 
     row = {
@@ -154,6 +160,7 @@ def record_outcome(prompt: str, result: str, agent: str = "", tenant: str | None
     }
     rows.insert(0, row)
     _save(rows, tenant)
+    _kg_outcome_capture(prompt, result, agent, tenant)
     return row
 
 
@@ -229,7 +236,43 @@ def search(query: str, tenant: str | None = None, limit: int = 5, min_score: flo
     return _tfidf_search(query, rows, limit, min_score)
 
 
+def _kg_outcome_capture(prompt: str, result: str, agent: str, tenant: str | None) -> None:
+    """Mirror a completed task into the tenant knowledge graph (best effort)."""
+    try:
+        from . import knowledge_graph
+        from .memory_extract import extract_candidates
+
+        knowledge_graph.use_tenant(tenant)
+        proposals = extract_candidates(str(prompt or ""), knowledge_graph.all_entity_names())
+        entities = [c for c in proposals if c.get("kind") == "entity"]
+        relations = [c for c in proposals if c.get("kind") == "relation"]
+        if agent:
+            entities.append({"name": agent, "type": "agent"})
+            topic = str(prompt or "").strip()[:80]
+            if topic:
+                relations.append({
+                    "from": agent, "to": topic, "relation": "completed_task",
+                    "fact": f"{agent} completed: {topic} -> {str(result or '')[:200]}",
+                })
+        knowledge_graph.remember_knowledge(None, entities, relations)
+    except Exception:
+        pass
+
+
 def reuse_block(query: str, tenant: str | None = None, limit: int = 3) -> str:
+    # Graph recall first: relations among entities named in the query.
+    try:
+        from . import knowledge_graph
+
+        knowledge_graph.use_tenant(tenant)
+        graph_items = knowledge_graph.context_for(query, limit=limit)
+        if graph_items:
+            lines = ["Second Brain knowledge graph (reuse these relationships/approaches):"]
+            for item in graph_items:
+                lines.append(f"- {item.get('content', '')[:400]}")
+            return "\n".join(lines)
+    except Exception:
+        pass
     hits = search(query, tenant, limit=limit, min_score=0.45)
     if not hits:
         return ""

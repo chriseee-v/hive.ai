@@ -1,14 +1,12 @@
 """Local-first persistent memory for the Command Centre.
 
-SQLite provides deterministic, instant preference lookup. Cognee is an
-optional semantic/graph layer for richer recall and session history.
+SQLite provides deterministic, instant preference lookup. The knowledge
+graph (knowledge_graph) adds entity/relation recall on top.
 """
 
 from __future__ import annotations
 
-import asyncio
 import json
-import logging
 import os
 import re
 import sqlite3
@@ -16,10 +14,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-logger = logging.getLogger(__name__)
+from . import knowledge_graph
 ROOT = Path(os.getenv("COMMAND_CENTRE_PROJECT_ROOT", Path(__file__).resolve().parents[2])).resolve()
 DB_PATH = Path(os.getenv("COMMAND_CENTRE_MEMORY_DB", str(ROOT / ".run" / "command-centre-memory.sqlite3")))
-DATASET = os.getenv("COMMAND_CENTRE_COGNEE_DATASET", "command_centre_memory")
 _CONTEXT_TERMS = (
     "previous", "earlier", "before", "last time", "again", "same", "continue",
     "remember", "what did we", "where were we", "context", "as discussed", "that task",
@@ -28,10 +25,6 @@ _CONTEXT_TERMS = (
 
 def _enabled() -> bool:
     return os.getenv("COMMAND_CENTRE_MEMORY_ENABLED", "true").lower() in {"1", "true", "yes", "on"}
-
-
-def _cognee_enabled() -> bool:
-    return os.getenv("COMMAND_CENTRE_COGNEE_ENABLED", "true").lower() in {"1", "true", "yes", "on"}
 
 
 def should_recall_context(query: str) -> bool:
@@ -62,13 +55,14 @@ def _connect() -> sqlite3.Connection:
     return connection
 
 
-def _remember_sqlite(kind: str, content: str, verified: bool) -> None:
+def _remember_sqlite(kind: str, content: str, verified: bool) -> int:
     with _connect() as connection:
-        connection.execute(
+        cursor = connection.execute(
             "INSERT INTO memory_items(kind, content, verified, created_at, updated_at) VALUES(?,?,?,?,?)",
             (kind, content[:20000], int(verified), _now(), _now()),
         )
         connection.commit()
+        return int(cursor.lastrowid or 0)
 
 
 def _tokens(text: str) -> list[str]:
@@ -89,60 +83,34 @@ def _recall_sqlite(query: str, limit: int = 5) -> list[dict[str, Any]]:
     return [{"kind": row[0], "content": row[1], "verified": bool(row[2]), "updated_at": row[3], "source": "sqlite"} for row in rows]
 
 
-async def remember(content: str, *, kind: str = "fact", verified: bool = False) -> dict[str, Any]:
+async def remember(
+    content: str,
+    *,
+    kind: str = "fact",
+    verified: bool = False,
+    entities: list[dict[str, Any]] | None = None,
+    relations: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Store a memory and, when supplied, the structured knowledge around it."""
     if not _enabled() or not content.strip():
         return {"stored": False, "reason": "memory_disabled_or_empty"}
-    _remember_sqlite(kind, content, verified)
-    if _cognee_enabled():
-        # Cognee's first import can initialize local databases/models. Never make
-        # a desktop action wait for that one-time setup; SQLite is the immediate
-        # source of truth and Cognee enriches it in the background.
-        asyncio.create_task(_remember_cognee_background(content))
-    return {"stored": True, "cognee": "queued" if _cognee_enabled() else False, "kind": kind}
-
-
-async def _remember_cognee_background(content: str) -> None:
-    """Run Cognee's potentially blocking first-use initialization off the API loop."""
+    memory_id = _remember_sqlite(kind, content, verified)
+    graph = knowledge_graph.remember_knowledge(memory_id, entities, relations) if (entities or relations) else {"entities": 0, "relations": 0}
     try:
-        await asyncio.wait_for(asyncio.to_thread(_remember_cognee_sync, content), timeout=35)
-    except Exception as exc:
-        logger.warning(
-            "Cognee background enrichment unavailable; SQLite memory retained: %s",
-            repr(exc),
-        )
-
-
-def _remember_cognee_sync(content: str) -> None:
-    # Import and coroutine creation both happen in the worker thread.
-    import cognee
-
-    asyncio.run(
-        asyncio.wait_for(
-            cognee.remember(content, dataset_name=DATASET),
-            timeout=float(os.getenv("COMMAND_CENTRE_COGNEE_WRITE_TIMEOUT", "30")),
-        )
-    )
-    logger.info("Cognee memory enrichment completed")
+        proposed = knowledge_graph.propose_candidates(memory_id, content)
+    except Exception:
+        proposed = 0
+    return {"stored": True, "kind": kind, "memory_id": memory_id, "graph": graph, "candidates": proposed}
 
 
 async def recall(query: str, *, limit: int = 5) -> list[dict[str, Any]]:
     if not _enabled():
         return []
-    local = _recall_sqlite(query, limit)
-    if local or not _cognee_enabled():
-        return local
-    try:
-        results = await asyncio.wait_for(asyncio.to_thread(_recall_cognee_sync, query), timeout=5)
-        return [{"kind": "cognee", "content": str(item), "verified": False, "source": "cognee"} for item in (results or [])][:limit]
-    except Exception as exc:
-        logger.debug("Cognee recall unavailable: %s", exc)
-        return []
-
-
-def _recall_cognee_sync(query: str) -> Any:
-    import cognee
-
-    return asyncio.run(cognee.recall(query, datasets=[DATASET]))
+    items = _recall_sqlite(query, limit)
+    remaining = max(0, limit - len(items))
+    if remaining:
+        items.extend(knowledge_graph.context_for(query, limit=remaining))
+    return items[:limit]
 
 
 async def context_for(query: str) -> str:
@@ -162,15 +130,13 @@ async def remember_task_outcome(prompt: str, result: str) -> None:
 def status() -> dict[str, Any]:
     return {
         "enabled": _enabled(),
-        "cognee_enabled": _cognee_enabled(),
         "database": str(DB_PATH),
-        "dataset": DATASET,
-        "cognee_installed": __import__("importlib.util").util.find_spec("cognee") is not None,
+        "graph": knowledge_graph.stats(),
     }
 
 
 # --- Procedural memory ------------------------------------------------------
-# SQLite-backed, dependency-free implementation. Cognee can enrich this later;
+# SQLite-backed, dependency-free implementation.
 # procedures are always available locally and are never required for a task.
 
 _PROCEDURAL_TERMS = (
