@@ -538,8 +538,9 @@ async def execute(task_id: str) -> None:
             reuse = await asyncio.to_thread(brain_vector.reuse_block, task.prompt, task.tenant_id, 3)
         except Exception:
             reuse = ""
+        injected: list[str] = []
         if reuse:
-            execution_prompt += "\n\n" + reuse[:6000]
+            injected.append(reuse[:2500])
             await publish(Event(type="task.brain_reuse", task_id=task_id, payload={
                 "text": "Reusing similar completed work from the Second Brain.",
                 "context": reuse[:3000],
@@ -562,18 +563,31 @@ async def execute(task_id: str) -> None:
                 spec.get("owner_email") and spec.get("owner_email") == task.owner_email
             ) or not spec_tenant:
                 roster_lines.append(
-                    f"- {spec.get('name') or aid}: {str(spec.get('description') or '')[:300]} "
-                    f"[id={aid}] instructions={str(spec.get('instructions') or '')[:400]}"
+                    f"- {spec.get('name') or aid}: {str(spec.get('description') or '')[:120]} "
+                    f"[id={aid}] instructions={str(spec.get('instructions') or '')[:150]}"
                 )
-        agent_roster = ("Second Brain agent registry (collaborators available in this environment):\n" + "\n".join(roster_lines[:25])) if roster_lines else ""
+        agent_roster = ("Agent registry (collaborators available):\n" + "\n".join(roster_lines[:25])) if roster_lines else ""
         # Plain chat has no way to invoke a collaborator, so listing one only
         # invites the model to narrate a fake multi-agent conversation.
         if agent_roster and agent.kind != "ollama":
-            execution_prompt += "\n\n" + agent_roster[:6000]
+            injected.append(agent_roster[:1800])
+        # Brain context is actually injected (it previously was only published
+        # as a trace event). Dedupe: reuse_block already carries graph lines,
+        # so strip the graph section from context_for when reuse has it.
+        if brain_ctx:
+            ctx_text = brain_ctx
+            if "knowledge graph" in reuse.lower():
+                marker = "Second Brain memory:"
+                idx = ctx_text.find(marker)
+                ctx_text = ctx_text[idx:] if idx >= 0 else ""
+            if ctx_text.strip():
+                injected.append(ctx_text[:2500])
+        if injected:
+            execution_prompt += "\n\n" + "\n\n".join(injected)
         if brain_ctx or agent_roster:
             await publish(Event(type="task.brain_context", task_id=task_id, payload={
                 "text": "Second Brain context attached to this run.",
-                "context": (agent_roster + "\n\n" + brain_ctx)[:3000],
+                "context": "\n\n".join(injected)[:3000],
                 "snapshot": snapshot(task),
             }))
         if agent.kind == "ollama" and task.context.strip():

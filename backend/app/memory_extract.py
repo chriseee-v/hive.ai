@@ -26,6 +26,7 @@ _STOP_WORDS = {
     "outcome", "voice", "command", "request", "activity", "source", "wiki",
     "give", "focus", "change", "yeah", "wake", "turn", "make", "just", "bro",
     "man", "doing", "thing", "things", "stuff", "way", "ways", "lot", "bit",
+    "again", "now", "today", "tonight", "please", "really", "very",
 }
 
 # (pattern, canonical relation label)
@@ -38,8 +39,25 @@ _RELATIONS = (
     (re.compile(r"\b(?:prefers|likes|wants)\b", re.I), "prefers"),
     (re.compile(r"\b(?:works at|employed by)\b", re.I), "works_at"),
     (re.compile(r"\b(?:is part of|belongs to)\b", re.I), "part_of"),
-    (re.compile(r"\b(?:connects to|talks to|integrates with)\b", re.I), "connects_to"),
+    (re.compile(r"\b(?:connects to|connected to|talks to|integrates with)\b", re.I), "connects_to"),
+    (re.compile(r"\b(?:is located in|located in|stored in|kept in)\b", re.I), "located_in"),
+    (re.compile(r"\b(?:is a|is an)\b", re.I), "is_a"),
 )
+
+# Lowercase fallback: "the kitchen light is connected to the Hue hub" — capture
+# short noun phrases around a relation verb even when neither side is a
+# proper noun or a previously known entity.
+_LOWER_RELATION = re.compile(
+    r"(?P<left>(?:the\s+|a\s+|an\s+)?[a-z][a-z0-9_-]*(?:\s+[a-z][a-z0-9_-]*){0,3})"
+    r"\s+(?:is\s+)?(?:connected to|uses|located in|stored in|depends on|requires|runs on|belongs to|is part of)\s+"
+    r"(?:the\s+|a\s+|an\s+)?(?P<right>[A-Za-z][A-Za-z0-9_-]*(?:\s+[A-Za-z][A-Za-z0-9_-]*){0,3})",
+    re.I,
+)
+_LOWER_RELATION_LABEL = {
+    "connected to": "connects_to", "uses": "uses", "located in": "located_in",
+    "stored in": "located_in", "depends on": "depends_on", "requires": "depends_on",
+    "runs on": "runs_on", "belongs to": "part_of", "is part of": "part_of",
+}
 
 
 def _clean_phrase(phrase: str) -> str:
@@ -103,6 +121,21 @@ def extract_candidates(content: str, known_entities: list[str] | tuple[str, ...]
                 "kind": "entity",
                 "name": name,
                 "entity_type": "concept",
+                "evidence": sentence[:240],
+            })
+        for match in _LOWER_RELATION.finditer(sentence):
+            left = _clean_phrase(match.group("left"))
+            right = _clean_phrase(match.group("right"))
+            if not left or not right or left.lower() == right.lower():
+                continue
+            verb_text = re.sub(r"\s+", " ", match.group(0).lower())
+            label = next((v for k, v in _LOWER_RELATION_LABEL.items() if k in verb_text), "related_to")
+            relations.setdefault((left.lower(), label, right.lower()), {
+                "kind": "relation",
+                "from": left,
+                "to": right,
+                "relation": label,
+                "fact": sentence[:300],
                 "evidence": sentence[:240],
             })
         for pattern, relation in _RELATIONS:
