@@ -31,6 +31,7 @@ class TaskCreate(BaseModel):
     prompt: str = Field(min_length=1, max_length=4000)
     agent_id: str = "demo"
     model: str | None = None
+    parent_task_id: str | None = None
     approved: bool = False
     context: str = Field(default="", max_length=12000)
     thread_id: str | None = None
@@ -57,6 +58,7 @@ class Task(BaseModel):
     tenant_id: str = ""
     owner_email: str = ""
     model: str | None = None
+    parent_task_id: str = ""
 
 
 class ApprovalDecision(BaseModel):

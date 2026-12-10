@@ -475,10 +475,17 @@ async def execute(task_id: str) -> None:
             tenant_id=task.tenant_id,
             user_id=task.owner_email,
             model=str(getattr(task, "model", None) or (_AGENT_SPECS.get(task.agent_id, {}) or {}).get("model") or ""),
+            parent_task_id=task.id,
         ),
     }
     try:
         execution_prompt = task.prompt
+        if agent.kind == "opencode":
+            execution_prompt += (
+                f"\n\n[system] Your Hivedeck task id is {task.id} (env HIVEDECK_PARENT_TASK_ID). "
+                "If you delegate by POSTing /api/orchestrate, include \"parent_task_id\": "
+                f"\"{task.id}\" in the body so the spawned agent links back to this thread."
+            )
         # Ask the brain first: reuse a similar completed task instead of
         # repeating every step from scratch.
         reuse = ""
@@ -1192,6 +1199,7 @@ async def orchestrate(body: TaskCreate, request: Request):
             reason="Ollama is answering directly.", plan=[],
             tenant_id=u["tenant_id"], owner_email=u["email"],
             model=(str(body.model).strip()[:120] if getattr(body, "model", None) else None),
+            parent_task_id=str(body.parent_task_id or "")[:80] if getattr(body, "parent_task_id", None) else "",
         )
         tasks[task.id] = task
         request.state.audit_target = task.agent_id
@@ -1204,6 +1212,7 @@ async def orchestrate(body: TaskCreate, request: Request):
         plan=["Understand the request", "Select the agent", "Prepare the next action"],
         tenant_id=u["tenant_id"], owner_email=u["email"],
         model=(str(body.model).strip()[:120] if getattr(body, "model", None) else ((_AGENT_SPECS.get(requested_agent, {}) or {}).get("model") or None)),
+        parent_task_id=str(body.parent_task_id or "")[:80] if getattr(body, "parent_task_id", None) else "",
     )
     tasks[task.id] = task
     request.state.audit_target = requested_agent or "auto"

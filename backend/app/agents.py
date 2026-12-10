@@ -280,6 +280,7 @@ def _read_t3_items(thread_id: str, limit: int = 120) -> list[dict[str, Any]]:
     finally:
         con.close()
     items: list[dict[str, Any]] = []
+    seen_items: set[tuple[str, str]] = set()
     for typ, status, payload in reversed(rows):
         try:
             p = json.loads(payload)
@@ -288,6 +289,15 @@ def _read_t3_items(thread_id: str, limit: int = 120) -> list[dict[str, Any]]:
         if typ == "reasoning":
             text = str(p.get("text") or "").strip()
             if text:
+                # Collapse an immediately repeated paragraph (model glitch) and
+                # dedupe identical reasoning items stored twice in the thread.
+                half = len(text) // 2
+                if half > 40 and text[:half].strip() == text[half:].strip():
+                    text = text[:half].strip()
+                key = (typ, text[:300])
+                if key in seen_items:
+                    continue
+                seen_items.add(key)
                 items.append({"kind": "reasoning", "title": "Reasoning", "detail": text[:1800]})
         elif typ == "command_execution":
             cmd = str(p.get("input") or "").strip()
@@ -319,7 +329,8 @@ class OpenCodeWorker:
     into the Hivedeck task log.
     """
 
-    def __init__(self, agent_id: str = "", agent_name: str = "", instructions: str = "", tenant_id: str = "", user_id: str = "", model: str = ""):
+    def __init__(self, agent_id: str = "", agent_name: str = "", instructions: str = "", tenant_id: str = "", user_id: str = "", model: str = "", parent_task_id: str = ""):
+        self.parent_task_id = str(parent_task_id or "").strip()
         self.enabled = os.getenv("COMMAND_CENTRE_OPENCODE_ENABLED", "true").lower() == "true"
         self.binary = os.getenv("COMMAND_CENTRE_T3_BIN", "/home/ubuntu/.local/bin/t3").strip()
         base = os.getenv("COMMAND_CENTRE_OPENCODE_WORKSPACE", "/home/ubuntu/hivedeck-agent-workspace").strip()
@@ -374,10 +385,17 @@ class OpenCodeWorker:
                     "--title", self.agent_name, "--wait", "--json",
                     "--provider", "opencode", "--model", self.model]
 
+        # Expose the parent Hivedeck task to spawned agents so delegations made
+        # from inside this thread can link back (parent_task_id) instead of
+        # appearing as orphan threads.
+        env = dict(os.environ)
+        if self.parent_task_id:
+            env["HIVEDECK_PARENT_TASK_ID"] = self.parent_task_id
+
         async def _run(cmd: list[str]):
             return await asyncio.to_thread(
                 subprocess.run, cmd,
-                capture_output=True, text=True, timeout=self.timeout,
+                capture_output=True, text=True, timeout=self.timeout, env=env,
             )
 
         if thread_id:
