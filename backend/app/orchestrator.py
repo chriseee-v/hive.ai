@@ -203,11 +203,35 @@ class T3CodeClient:
             pass
 
         def run() -> str:
-            result = subprocess.run(
-                [self.binary, "thread", "start", self.workspace, brief,
-                 "--wait", "--json", "--provider", "opencode", "--model", self.model],
-                capture_output=True, text=True, timeout=self.timeout,
-            )
+            # Reuse ONE persistent router thread. Previously every routing
+            # decision spawned a brand-new T3 thread (thread spam in the list).
+            from . import store as _store
+
+            saved = _store.read_json("t3_router_thread.json", {}) or {}
+            router_tid = str(saved.get("id") or "") if isinstance(saved, dict) else ""
+            result = None
+            if router_tid:
+                result = subprocess.run(
+                    [self.binary, "thread", "send", router_tid, brief, "--wait", "--json"],
+                    capture_output=True, text=True, timeout=self.timeout,
+                )
+                if result.returncode != 0 and "not found" in ((result.stderr or "") + (result.stdout or "")).lower():
+                    router_tid = ""
+                    result = None
+            if result is None or result.returncode != 0:
+                result = subprocess.run(
+                    [self.binary, "thread", "start", self.workspace, brief,
+                     "--wait", "--json", "--provider", "opencode", "--model", self.model],
+                    capture_output=True, text=True, timeout=self.timeout,
+                )
+                if result.returncode == 0:
+                    try:
+                        data = json.loads((result.stdout or "").strip())
+                        new_tid = str(data.get("thread_id") or data.get("id") or data.get("threadId") or "")
+                        if new_tid:
+                            _store.write_json("t3_router_thread.json", {"id": new_tid})
+                    except Exception:
+                        pass
             if result.returncode != 0:
                 raise WorkerError((result.stderr or result.stdout or "T3 Code router failed").strip()[:400])
             text = (result.stdout or "").strip()
