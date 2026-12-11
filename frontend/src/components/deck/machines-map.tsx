@@ -5,14 +5,11 @@ import { Bot, Monitor, Pencil, Plug, RefreshCw, Server, Wifi, WifiOff } from "lu
 import { Button } from "@/components/ui/button";
 import { networkKind } from "@/components/deck/network-kind";
 import { MACHINE_ICONS, MachineIconEditor, isMachineIcon, type MachineIconKey } from "@/components/deck/machine-icon-editor";
+import { commandCentreApi } from "@/lib/command-centre-api";
 
 const NODE_ICONS = { machine: Monitor, server: Server, mcp: Plug };
 
-const API =
-  typeof window !== "undefined"
-    ? `${window.location.protocol}//${window.location.hostname}:${import.meta.env["VITE_COMMAND_CENTRE_API_PORT"] ?? "8001"}`
-    : (import.meta.env["VITE_COMMAND_CENTRE_API"] ?? "http://127.0.0.1:8001");
-
+const API = commandCentreApi();
 const WS = API.replace(/^http/, "ws");
 
 type Machine = {
@@ -100,6 +97,16 @@ export function MachinesMap() {
   } | null>(null);
   const [t3State, setT3State] = useState<T3MapState | null>(null);
   const [t3Telemetry, setT3Telemetry] = useState<T3MapTelemetry | null>(null);
+  const [isOwner, setIsOwner] = useState<boolean | null>(null);
+
+  useEffect(() => {
+    let alive = true;
+    fetch(`${API}/api/me`, { credentials: "include" })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => { if (alive) setIsOwner(Boolean(d?.is_owner)); })
+      .catch(() => { if (alive) setIsOwner(false); });
+    return () => { alive = false; };
+  }, []);
 
   const loadMachines = useCallback(() => {
     fetch(`${API}/api/machines`)
@@ -267,7 +274,21 @@ export function MachinesMap() {
               </Button><Button variant="ghost" size="icon" className="absolute bottom-1 right-2 h-9 w-9" aria-label={`Edit icon for ${machine.name}`} title="Edit icon" onClick={() => setEditingIcon(machine.id)}><Pencil /></Button></div>;
             })}
           </div>
-          {!machines.length && <div className="grid min-h-36 place-items-center text-center"><div><Monitor className="mx-auto mb-3 h-7 w-7 text-muted-foreground" /><p className="font-mono text-xs text-muted-foreground">No machines found</p></div></div>}
+          {!machines.length && (
+            <div className="grid min-h-36 place-items-center text-center">
+              <div className="max-w-md">
+                <Monitor className="mx-auto mb-3 h-7 w-7 text-muted-foreground" />
+                <p className="font-mono text-xs text-muted-foreground">
+                  {isOwner === false ? "No devices connected to your environment yet" : "No machines found"}
+                </p>
+                {isOwner === false && (
+                  <p className="mt-2 text-xs text-muted-foreground">
+                    Connect your own device or MCP server to get started. Use the Hivedeck join/install flow from your invite to pair this environment with your machine.
+                  </p>
+                )}
+              </div>
+            </div>
+          )}
         </div>
       </div>
 

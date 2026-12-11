@@ -1,11 +1,8 @@
 import { useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
+import { commandCentreApi } from "@/lib/command-centre-api";
 
-const API =
-  import.meta.env["VITE_COMMAND_CENTRE_API_URL"] ??
-  (import.meta.env.DEV
-    ? `${window.location.protocol}//${window.location.hostname}:${import.meta.env["VITE_COMMAND_CENTRE_API_PORT"] ?? 8001}`
-    : window.location.origin);
+const API = commandCentreApi();
 
 type Status = {
   kaggle: { configured: boolean; username: string; key_masked: string };

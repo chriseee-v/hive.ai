@@ -34,6 +34,13 @@ const HINTS: Record<Tab, string> = {
   Music: "synced queue, speakers and volumes",
   Chat: "command centre chat",
   Lights: "bojia led control",
+  Repos: "GitHub repository analysis",
+  Connect: "Share QR, scan WiFi devices, invite",
+  Automations: "n8n workflow automation",
+  Compute: "Kaggle, Colab, backup hosts",
+  Browser: "in-app browser preview and control",
+  Brain: "second brain memory sources wiki",
+  TestTabs: "test tab",
 };
 
 export function CommandPalette({

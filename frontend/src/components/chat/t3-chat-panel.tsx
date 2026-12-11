@@ -4,11 +4,9 @@ import { workspaceSnapshot } from "@/lib/workspace";
 import { SECTION_META } from "@/components/deck/navigation-data";
 import { supabase } from "@/integrations/supabase/client";
 import { Button } from "@/components/ui/button";
+import { commandCentreApi } from "@/lib/command-centre-api";
 
-const API =
-  typeof window !== "undefined"
-    ? `${window.location.protocol}//${window.location.hostname}:${import.meta.env["VITE_COMMAND_CENTRE_API_PORT"] ?? "8001"}`
-    : "http://127.0.0.1:8001";
+const API = commandCentreApi();
 
 type Provider = { installed: boolean; ready?: boolean; path?: string | null; version?: string | null };
 type T3Status = {
@@ -30,6 +28,7 @@ export function T3ChatPanel() {
   const [localResult, setLocalResult] = useState<string | null>(null);
   const [frameReady, setFrameReady] = useState(false);
   const [frameUrl, setFrameUrl] = useState<string | null>(null);
+  const [me, setMe] = useState<{ email?: string; is_owner?: boolean } | null>(null);
 
   // T3 Code runs natively on EC2. It is embedded from its own same-host
   // origin on port 3776, where a proxy strips T3's anti-iframe headers and
@@ -108,6 +107,16 @@ export function T3ChatPanel() {
 
   useEffect(() => {
     let alive = true;
+    fetch(`${API}/api/me`, { credentials: "include" })
+      .then((r) => r.ok ? r.json() : null)
+      .then((data) => { if (alive) setMe(data); })
+      .catch(() => { if (alive) setMe({ is_owner: false }); });
+    return () => { alive = false; };
+  }, []);
+
+  useEffect(() => {
+    let alive = true;
+    if (me && !me.is_owner) { setFrameUrl(null); return () => { alive = false; }; }
     fetch(`${t3Origin}/__pairing-url`)
       .then((r) => (r.ok ? r.json() : null))
       .then((data) => {
@@ -116,7 +125,7 @@ export function T3ChatPanel() {
       })
       .catch(() => { if (alive) setFrameUrl(`${t3Origin}/`); });
     return () => { alive = false; };
-  }, [t3Origin]);
+  }, [t3Origin, me]);
 
   useEffect(() => {
     let alive = true;
@@ -130,9 +139,21 @@ export function T3ChatPanel() {
     return () => { alive = false; window.clearInterval(timer); };
   }, []);
 
+  if (me && !me.is_owner) {
+    return (
+      <section className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 bg-background p-6 text-center">
+        <p className="font-mono text-[11px] uppercase text-muted-foreground">Private workspace</p>
+        <h2 className="text-xl font-semibold">T3 chat is not shared</h2>
+        <p className="max-w-md text-sm text-muted-foreground">
+          This T3 workspace belongs to the owner environment. Your account will get its own isolated workspace when tenant T3 provisioning is enabled.
+        </p>
+      </section>
+    );
+  }
+
   return (
     <section className="relative flex min-h-0 flex-1 flex-col overflow-hidden bg-background">
-      {!frameReady && <div className="absolute inset-0 z-10 grid place-items-center bg-background text-xs text-muted-foreground">Loading T3 Code…</div>}
+      {!frameReady && frameUrl && <div className="absolute inset-0 z-10 grid place-items-center bg-background text-xs text-muted-foreground">Loading T3 Code…</div>}
       {frameUrl && (
         <iframe
           ref={frame}

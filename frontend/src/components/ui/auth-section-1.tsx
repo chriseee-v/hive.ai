@@ -12,6 +12,8 @@ type AuthSectionOneProps = {
   redirectTo?: string;
   /** Optional callback instead of navigating. */
   onSignedIn?: () => void;
+  /** Optional email-bound access invite carried through OAuth and email confirmation. */
+  inviteToken?: string;
 };
 
 const termsText = (
@@ -31,6 +33,7 @@ export default function AuthSectionOne({
   mode: initialMode = "signup",
   redirectTo = "/?tab=Chat",
   onSignedIn,
+  inviteToken,
 }: AuthSectionOneProps) {
   const [mode, setMode] = useState<"signin" | "signup">(initialMode);
   const [firstName, setFirstName] = useState("");
@@ -45,13 +48,17 @@ export default function AuthSectionOne({
     if (accessToken) {
       // Give the public gate a valid session so the deck opens without a second login.
       try {
-        await fetch("/auth/session", {
+        const response = await fetch("/auth/session", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ access_token: accessToken }),
+          body: JSON.stringify({ access_token: accessToken, invite_token: inviteToken }),
         });
+        if (!response.ok) {
+          const result = await response.json().catch(() => ({}));
+          throw new Error(result.error || "Could not create your Hivedeck session");
+        }
       } catch {
-        // The SPA still has a Supabase session; the gate may ask once more.
+        throw new Error("This Google account could not be added. Check the invitation link and try again.");
       }
     }
     if (onSignedIn) onSignedIn();
@@ -61,11 +68,14 @@ export default function AuthSectionOne({
   const google = async () => {
     setBusy(true);
     setError("");
+    const callback = new URL("/auth/callback", window.location.origin);
+    if (inviteToken) callback.searchParams.set("invite", inviteToken);
+    callback.searchParams.set("next", redirectTo);
     try {
       const { error: oauthError } = await supabase.auth.signInWithOAuth({
         provider: "google",
         options: {
-          redirectTo: window.location.origin + "/auth/callback",
+          redirectTo: callback.toString(),
           queryParams: { access_type: "online" },
         },
       });
@@ -89,7 +99,12 @@ export default function AuthSectionOne({
           password,
           options: {
             data: { display_name: `${firstName} ${lastName}`.trim() || email.split("@")[0] },
-            emailRedirectTo: window.location.origin + "/auth/callback",
+            emailRedirectTo: (() => {
+              const callback = new URL("/auth/callback", window.location.origin);
+              if (inviteToken) callback.searchParams.set("invite", inviteToken);
+              callback.searchParams.set("next", redirectTo);
+              return callback.toString();
+            })(),
           },
         });
         if (authError) throw authError;

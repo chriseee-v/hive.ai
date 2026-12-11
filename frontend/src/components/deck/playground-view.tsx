@@ -1,0 +1,391 @@
+﻿import { useEffect, useMemo, useRef, useState } from "react";
+import { Bot, Trash2, X } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { ThinkingState, type TraceNode } from "@/components/ui/ai-thinking-and-tool-calls";
+import { Markdown } from "@/components/ui/markdown";
+import { OrbComposer } from "@/components/ui/orb-composer";
+import { commandCentreApi } from "@/lib/command-centre-api";
+import { captureVoice } from "@/lib/voice-capture";
+import { deletePlaygroundChat, loadPlaygroundChat, savePlaygroundChat } from "@/lib/playground-persistence";
+
+const API = commandCentreApi();
+const LAST_AGENT_KEY = "hivedeck.playground.agent";
+
+type Agent = { id: string; name: string; kind: string; description?: string; state?: string; enabled?: boolean };
+type AgentConfig = { id: string; name: string; description: string; instructions: string; model: string; provider: string; tools: string[]; enabled: boolean };
+type Msg = { role: "user" | "assistant"; text: string; trace?: TraceNode[] };
+type Conversation = { agent_id: string; count: number; updated_at: string; last_text: string };
+
+async function j(method: string, path: string, body?: any) {
+  const init: RequestInit = { method, credentials: "include" };
+  if (body !== undefined) { init.headers = { "Content-Type": "application/json" }; init.body = JSON.stringify(body); }
+  const res = await fetch(`${API}${path}`, init);
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error((data as any)?.detail || (data as any)?.error || `Request failed (${res.status})`);
+  return data;
+}
+
+function mapEvents(events: any[], prompt: string, agentName: string): TraceNode[] {
+  const nodes: TraceNode[] = [
+    { id: "prompt", type: "step", title: "Request", detail: prompt, status: "completed" },
+    { id: "agent", type: "step", title: `Agent: ${agentName}`, status: "completed" },
+  ];
+  for (const [i, e] of events.entries()) {
+    const p = (e && typeof e.payload === "object" && e.payload) || {};
+    const snap = (p.snapshot && typeof p.snapshot === "object" && p.snapshot) || {};
+    const type = String(e?.type || "task.step");
+    const text = typeof p.text === "string" ? p.text : "";
+    let node: TraceNode = { id: `e${i}-${type}`, type: "step", title: type.replace(/^task\./, "").replaceAll(".", " "), detail: text, status: "completed" };
+    if (type === "task.routing") node = { ...node, type: "reasoning", title: "Routing the request", detail: text || snap.reason || "" };
+    else if (type === "task.thinking") node = { ...node, type: "reasoning", title: "Model thinking", detail: text };
+    else if (type === "task.route_selected") node = { ...node, title: text || "Agent selected", detail: snap.reason || "" };
+    else if (type === "task.progress") node = { ...node, type: "output", title: p.agent ? `${p.agent} output` : "Agent output", detail: text };
+    else if (type === "task.brain_context") node = { ...node, type: "reasoning", title: "Second Brain context attached", detail: typeof p.context === "string" ? p.context : text };
+    else if (type === "task.brain_reuse") node = { ...node, type: "reasoning", title: "Reusing similar completed work", detail: typeof p.context === "string" ? p.context : text };
+    else if (type === "task.trace") {
+      const tr = (p.trace && typeof p.trace === "object" && p.trace) || {};
+      node = { ...node, type: tr.kind === "tool" ? "tool" : tr.kind === "reasoning" ? "reasoning" : "step", title: String(tr.title || text || "T3 activity"), detail: String(tr.detail || text || ""), status: "completed" };
+    }
+    else if (type === "task.awaiting_approval") node = { ...node, title: "Waiting for approval", detail: text };
+    else if (type === "task.completed") node = { ...node, type: "done", title: "Completed", detail: "" };
+    else if (type === "task.failed" || type === "task.cancelled") node = { ...node, type: "error", title: type.replace("task.", ""), detail: String(p.error || text || "") };
+    else node = { ...node, type: "tool", title: type.replace(/^task\./, "").replaceAll(".", " "), detail: text };
+    if (type === "task.started" || type === "task.routing") node.status = "running";
+    nodes.push(node);
+  }
+  return nodes;
+}
+
+export function PlaygroundView({ onBuild }: { onBuild?: () => void }) {
+  const [agents, setAgents] = useState<Agent[]>([]);
+  const [configs, setConfigs] = useState<Record<string, AgentConfig>>({});
+  const [selected, setSelected] = useState("");
+  const [conversations, setConversations] = useState<Conversation[]>([]);
+  const [prompt, setPrompt] = useState("");
+  const [messages, setMessages] = useState<Msg[]>([]);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [form, setForm] = useState({ name: "", description: "", instructions: "", tools: "" });
+  const [saved, setSaved] = useState(false);
+  const [editing, setEditing] = useState(false);
+  const [editingAuto, setEditingAuto] = useState(false);
+  const [trace, setTrace] = useState<TraceNode[]>([]);
+  const traceRef = useRef<TraceNode[]>([]);
+  const updateTrace = (rows: TraceNode[]) => { traceRef.current = rows; setTrace(rows); };
+  const [traceLabel, setTraceLabel] = useState("");
+  const [micBusy, setMicBusy] = useState(false);
+  const [micNote, setMicNote] = useState("");
+  const messagesRef = useRef<Msg[]>([]);
+  const messagesAgentRef = useRef("");
+  const busyRef = useRef(false);
+  useEffect(() => { busyRef.current = busy; }, [busy]);
+
+  const commitMessages = (next: Msg[], agentId: string = selected) => {
+    messagesRef.current = next;
+    messagesAgentRef.current = agentId;
+    setMessages(next);
+    return next;
+  };
+  const pickAgent = (id: string) => {
+    setSelected(id);
+    try { localStorage.setItem(LAST_AGENT_KEY, id); } catch {}
+  };
+
+  const loadConversations = async () => {
+    try {
+      const d = await j("GET", "/api/playground/conversations");
+      setConversations(Array.isArray(d?.conversations) ? d.conversations : []);
+    } catch { /* best effort */ }
+  };
+
+  const load = async () => {
+    setError("");
+    try {
+      const [a, c] = await Promise.all([j("GET", "/api/agents"), j("GET", "/api/agents/config")]);
+      const list: Agent[] = Array.isArray(a) ? a : [];
+      setAgents(list);
+      const cfg: Record<string, AgentConfig> = {};
+      for (const row of (c?.agents || [])) cfg[row.id] = row;
+      setConfigs(cfg);
+      setSelected((prev) => {
+        if (prev && list.some((x) => x.id === prev)) return prev;
+        let stored = "";
+        try { stored = localStorage.getItem(LAST_AGENT_KEY) || ""; } catch {}
+        if (stored && list.some((x) => x.id === stored)) return stored;
+        return list[0]?.id || "";
+      });
+    } catch (e: any) { setError(e?.message || "Failed to load agents"); }
+  };
+  useEffect(() => { void load(); void loadConversations(); }, []);
+
+  const agent = useMemo(() => agents.find((a) => a.id === selected) || null, [agents, selected]);
+  const cfg = selected ? configs[selected] : undefined;
+  const isBuilt = selected.startsWith("built-");
+  const models = useMemo(() => Array.from(new Set(Object.values(configs).map((c) => c.model).filter(Boolean))), [configs]);
+
+  // Restore the persisted conversation for the selected agent.
+  useEffect(() => {
+    if (!selected) return;
+    let alive = true;
+    const apply = (rows: Msg[]) => {
+      if (!alive || busyRef.current) return;
+      commitMessages(rows, selected);
+      const last = [...rows].reverse().find((m) => m.role === "assistant" && Array.isArray(m.trace));
+      updateTrace(last?.trace || []);
+    };
+    const title = agents.find((a) => a.id === selected)?.name || selected;
+    void loadPlaygroundChat(selected, title)
+      .then((rows) => { if (rows && rows.length) { apply(rows); return true; } return false; })
+      .catch(() => false)
+      .then((ok) => {
+        if (ok) return;
+        return j("GET", `/api/playground/conversations?agent_id=${encodeURIComponent(selected)}`)
+          .then((d) => { if (Array.isArray(d?.messages)) apply(d.messages); })
+          .catch(() => {});
+      });
+    return () => { alive = false; };
+  }, [selected]);
+
+  // Autosave after every change so a refresh never loses a chat.
+  useEffect(() => {
+    if (!selected || busyRef.current || messagesAgentRef.current !== selected || !messages.length) return;
+    const timer = window.setTimeout(() => {
+      const title = agents.find((a) => a.id === selected)?.name || selected;
+      void j("POST", "/api/playground/conversations", { agent_id: selected, messages }).catch(() => {});
+      void savePlaygroundChat(selected, title, messages).catch(() => {});
+    }, 900);
+    return () => window.clearTimeout(timer);
+  }, [messages, selected, agents]);
+
+  const openEditor = (a: Agent | null) => {
+    if (!a) return;
+    pickAgent(a.id);
+    const c = configs[a.id];
+    setForm({
+      name: c?.name || a.name,
+      description: c?.description || a.description || "",
+      instructions: c?.instructions || "",
+      tools: (c?.tools || []).join(", "),
+    });
+    setEditingAuto(Boolean(c?.enabled ?? a.enabled));
+    setSaved(false);
+    setEditing(true);
+  };
+
+  const save = async () => {
+    if (!isBuilt) return;
+    setSaved(false); setError("");
+    try {
+      await j("PATCH", `/api/agents/${selected}/settings`, {
+        name: form.name,
+        description: form.description,
+        instructions: form.instructions,
+        tools: form.tools.split(",").map((x) => x.trim()).filter(Boolean),
+        enabled: editingAuto,
+      });
+      setSaved(true);
+      await load();
+    } catch (e: any) { setError(e?.message || "Could not save agent settings"); }
+  };
+
+  const setModel = async (model: string) => {
+    setConfigs((m) => ({ ...m, [selected]: { ...(m[selected] as AgentConfig), model } }));
+    if (!isBuilt) return;
+    try { await j("PATCH", `/api/agents/${selected}/settings`, { model }); await load(); }
+    catch (e: any) { setError(e?.message || "Could not change model"); }
+  };
+
+  const send = async () => {
+    const text = prompt.trim();
+    if (!text || !agent || busy) return;
+    setBusy(true); setError(""); setPrompt("");
+    commitMessages([...messagesRef.current, { role: "user", text }], agent.id);
+    updateTrace(mapEvents([], text, agent.name));
+    setTraceLabel(`${agent.kind || "opencode"} • ${agent.name} • working...`);
+    try {
+      const task = await j("POST", "/api/orchestrate", { prompt: text, agent_id: agent.id });
+      const deadline = Date.now() + 180000;
+      let current = task;
+      while (Date.now() < deadline && ["routing", "queued", "running", "awaiting_approval"].includes(String(current?.status))) {
+        await new Promise((r) => window.setTimeout(r, 1000));
+        const [next, ev] = await Promise.all([
+          j("GET", `/api/tasks/${task.id}`),
+          j("GET", `/api/tasks/${task.id}/events`).catch(() => null),
+        ]);
+        current = next;
+        if (ev && Array.isArray(ev.events)) updateTrace(mapEvents(ev.events, text, agent.name));
+        if (next.status === "awaiting_approval") break;
+      }
+      const ev = await j("GET", `/api/tasks/${task.id}/events`).catch(() => null);
+      if (ev && Array.isArray(ev.events)) updateTrace(mapEvents(ev.events, text, agent.name));
+      setTraceLabel(`${agent.kind || "opencode"} • ${agent.name} • ${String(current?.status || "done")}`);
+      const reply = current?.status === "completed"
+        ? (typeof current.result === "string" ? current.result : "Completed.")
+        : current?.status === "awaiting_approval"
+          ? "This action is waiting for approval in Review."
+          : current?.error || `Task ${current?.status || "finished"}.`;
+      commitMessages([...messagesRef.current, { role: "assistant", text: String(reply || "Done."), trace: traceRef.current }], agent.id);
+    } catch (e: any) {
+      const msg = e?.message || "Agent run failed";
+      setError(msg);
+      commitMessages([...messagesRef.current, { role: "assistant", text: msg, trace: traceRef.current }], agent.id);
+    } finally {
+      setBusy(false);
+      try { await savePlaygroundChat(agent.id, agent.name, messagesRef.current); } catch {}
+      try { await j("POST", "/api/playground/conversations", { agent_id: agent.id, messages: messagesRef.current }); } catch {}
+      await loadConversations();
+    }
+  };
+
+  const newConversation = () => {
+    commitMessages([]); updateTrace([]);
+    if (agent) {
+      void savePlaygroundChat(agent.id, agent.name, []).catch(() => {});
+      void j("POST", "/api/playground/conversations", { agent_id: agent.id, messages: [] }).catch(() => {});
+      void loadConversations();
+    }
+  };
+
+  const deleteConversation = async (agentId: string) => {
+    if (!window.confirm("Delete this conversation?")) return;
+    try { await deletePlaygroundChat(agentId); } catch {}
+    try { await j("DELETE", `/api/playground/conversations?agent_id=${encodeURIComponent(agentId)}`); } catch {}
+    if (agentId === selected) { commitMessages([]); updateTrace([]); }
+    await loadConversations();
+  };
+
+  const convByAgent = useMemo(() => new Map(conversations.map((c) => [c.agent_id, c])), [conversations]);
+  const convRows = useMemo(() => {
+    const ids = new Set<string>([...conversations.map((c) => c.agent_id), ...(selected ? [selected] : [])]);
+    return [...ids]
+      .map((id) => ({ agent_id: id, agent: agents.find((a) => a.id === id), conv: convByAgent.get(id) }))
+      .sort((a, b) => String(b.conv?.updated_at || "").localeCompare(String(a.conv?.updated_at || "")));
+  }, [conversations, agents, selected]);
+
+  return (
+    <>
+      <div className="flex h-full min-h-0 flex-1 gap-3 overflow-hidden p-1">
+        {/* LEFT: conversations */}
+        <div className="flex w-[250px] shrink-0 flex-col overflow-hidden border border-border bg-card xl:w-[300px]">
+          <div className="flex items-center justify-between border-b border-border p-3">
+            <div className="font-mono text-[10px] tracking-widest text-muted-foreground">CONVERSATIONS</div>
+            <Button variant="ghost" size="sm" className="h-7 px-2 text-xs" onClick={newConversation} disabled={!agent}>New</Button>
+          </div>
+          <div className="min-h-0 flex-1 overflow-auto p-2">
+            {convRows.length === 0 && <div className="p-3 text-xs text-muted-foreground">No conversations yet. Pick an agent below and send a message.</div>}
+            {convRows.map(({ agent_id, agent: a, conv }) => (
+              <div
+                key={agent_id}
+                onClick={() => pickAgent(agent_id)}
+                className={`group mb-1 flex cursor-pointer items-start gap-2 rounded-md border p-2 ${agent_id === selected ? "border-primary/60 bg-primary/10" : "border-border bg-background/40 hover:border-primary/30"}`}
+              >
+                <Bot size={14} className="mt-0.5 shrink-0 text-muted-foreground" />
+                <div className="min-w-0 flex-1">
+                  <div className="truncate text-xs font-medium">{a?.name || agent_id}</div>
+                  <div className="truncate text-[10px] text-muted-foreground">{conv?.last_text || "Empty conversation"}</div>
+                  <div className="mt-0.5 font-mono text-[9px] text-muted-foreground">{conv?.count || 0} messages{conv?.updated_at ? ` • ${new Date(conv.updated_at).toLocaleString()}` : ""}</div>
+                </div>
+                <button
+                  type="button"
+                  aria-label="Delete conversation"
+                  onClick={(e) => { e.stopPropagation(); void deleteConversation(agent_id); }}
+                  className="mt-0.5 shrink-0 text-muted-foreground opacity-60 hover:text-destructive group-hover:opacity-100"
+                >
+                  <Trash2 size={13} />
+                </button>
+              </div>
+            ))}
+          </div>
+        </div>
+
+        {/* CENTER: chat */}
+        <div className="flex min-w-0 flex-1 flex-col overflow-hidden border border-border bg-card">
+          <div className="flex items-center justify-between gap-2 border-b border-border px-4 py-3">
+            <div className="min-w-0">
+              <div className="font-mono text-[10px] tracking-widest text-muted-foreground">AGENT PLAYGROUND</div>
+              <div className="truncate text-lg font-semibold">{agent?.name || "Select an agent"}</div>
+              <div className="truncate text-xs text-muted-foreground">{agent?.description || "Speak or type to start a conversation with your agent."}</div>
+            </div>
+            <div className="flex shrink-0 items-center gap-2">
+              {isBuilt && <span className="rounded-full border border-border px-2 py-1 font-mono text-[10px] text-muted-foreground">{cfg?.enabled ? "Auto on" : "Auto off"}</span>}
+              <Button variant="outline" size="sm" onClick={newConversation} disabled={!agent}>New conversation</Button>
+            </div>
+          </div>
+          <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-auto p-4">
+            {!messages.length && <div className="grid flex-1 place-items-center text-center text-sm text-muted-foreground"><div><Bot className="mx-auto mb-3 h-10 w-10 opacity-40" /><p>Speak or type to start a conversation with {agent?.name || "your agent"}.</p></div></div>}
+            {messages.map((m, i) => (
+              <div key={i} className={`max-w-[90%] rounded-lg border px-3 py-2 text-xs ${m.role === "user" ? "ml-auto border-primary/30 bg-primary/10" : "border-border bg-background/50"}`}>
+                <div className="mb-1 font-mono text-[10px] uppercase tracking-widest text-muted-foreground">{m.role === "user" ? "You" : agent?.name || "Agent"}</div>
+                {m.role === "assistant" ? <Markdown text={m.text} /> : <div className="whitespace-pre-wrap">{m.text}</div>}
+                {m.role === "assistant" && Array.isArray(m.trace) && m.trace.length > 0 && (
+                  <div className="mt-2"><ThinkingState nodes={m.trace} workingLabel={agent?.name} defaultExpanded={false} /></div>
+                )}
+              </div>
+            ))}
+            {busy && trace.length > 0 && (
+              <ThinkingState nodes={trace} workingLabel={traceLabel || `${agent?.kind || "opencode"} • working...`} defaultExpanded />
+            )}
+            {error && <div className="border border-destructive/30 bg-destructive/5 p-2 text-xs text-destructive">{error}</div>}
+          </div>
+          <div className="border-t border-border p-3">
+            <OrbComposer
+              agents={agents.map((a) => ({ id: a.id, name: configs[a.id]?.name || a.name }))}
+              agentId={selected}
+              onAgentChange={pickAgent}
+              models={models}
+              model={cfg?.model || ""}
+              onModelChange={(m) => void setModel(m)}
+              modelEditable={isBuilt}
+              value={prompt}
+              onChange={setPrompt}
+              onSend={() => void send()}
+              onMic={() => {
+                setMicBusy(true); setMicNote("");
+                void captureVoice(setMicNote)
+                  .then((text) => setPrompt((p) => (p ? `${p.trim()} ${text}` : text)))
+                  .catch((e: any) => setMicNote(e?.message || "Voice input failed"))
+                  .finally(() => setMicBusy(false));
+              }}
+              micBusy={micBusy}
+              busy={busy}
+              onEditAgent={() => openEditor(agent)}
+            />
+            {micNote && <div className="mt-1 px-1 text-[11px] text-muted-foreground">{micNote}</div>}
+          </div>
+        </div>
+      </div>
+
+      {editing && (
+        <div className="fixed inset-0 z-50 grid place-items-center bg-black/60 p-4" onClick={() => setEditing(false)}>
+          <div className="max-h-[88vh] w-full max-w-3xl overflow-auto rounded-lg border border-border bg-card shadow-2xl" onClick={(e) => e.stopPropagation()}>
+            <div className="sticky top-0 flex items-center justify-between border-b border-border bg-card px-4 py-3">
+              <div>
+                <div className="font-mono text-[10px] tracking-widest text-muted-foreground">EDIT AGENT</div>
+                <h3 className="text-lg font-semibold">{form.name || agent?.name}</h3>
+                <div className="font-mono text-[10px] text-muted-foreground">{selected} • {agent?.kind || "agent"}{cfg?.model ? ` • ${cfg.model}` : ""}</div>
+              </div>
+              <Button variant="ghost" size="icon" onClick={() => setEditing(false)} aria-label="Close editor"><X size={18} /></Button>
+            </div>
+            <div className="space-y-4 p-4">
+              {!isBuilt && <div className="rounded-md border border-border bg-muted/30 p-3 text-xs text-muted-foreground">This is a system agent. Its settings are read-only; built agents can be edited.</div>}
+              <label className="block text-xs text-muted-foreground">Name<input value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} disabled={!isBuilt} className="mt-1 h-10 w-full rounded-md border border-border bg-background px-3 text-sm text-foreground outline-none focus:border-primary disabled:opacity-60" /></label>
+              <label className="block text-xs text-muted-foreground">Role (short description)<input value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} disabled={!isBuilt} className="mt-1 h-10 w-full rounded-md border border-border bg-background px-3 text-sm text-foreground outline-none focus:border-primary disabled:opacity-60" /></label>
+              <label className="block text-xs text-muted-foreground">Skills (comma-separated)<input value={form.tools} onChange={(e) => setForm({ ...form, tools: e.target.value })} disabled={!isBuilt} placeholder="search, files, mcp-read" className="mt-1 h-10 w-full rounded-md border border-border bg-background px-3 text-sm text-foreground outline-none focus:border-primary disabled:opacity-60" /></label>
+              <label className="block text-xs text-muted-foreground">System prompt (full instructions file)<textarea value={form.instructions} onChange={(e) => setForm({ ...form, instructions: e.target.value })} disabled={!isBuilt} spellCheck={false} className="mt-1 min-h-[320px] w-full rounded-md border border-border bg-background p-3 font-mono text-xs leading-5 text-foreground outline-none focus:border-primary disabled:opacity-60" /></label>
+              <label className="flex items-center gap-2 text-xs text-muted-foreground">
+                <input type="checkbox" checked={editingAuto} onChange={(e) => setEditingAuto(e.target.checked)} disabled={!isBuilt} />
+                Auto on (allow this agent to run automatically)
+              </label>
+              {saved && <div className="text-xs text-primary">Saved.</div>}
+              {error && <div className="text-xs text-destructive">{error}</div>}
+            </div>
+            <div className="sticky bottom-0 flex justify-between gap-2 border-t border-border bg-card px-4 py-3">
+              <Button variant="outline" onClick={() => setEditing(false)}>Cancel</Button>
+              <Button onClick={() => { void save().then(() => setEditing(false)); }} disabled={!isBuilt}>Save changes</Button>
+            </div>
+          </div>
+        </div>
+      )}
+    </>
+  );
+}

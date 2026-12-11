@@ -3,11 +3,9 @@ import { Slider } from "@/components/ui/slider";
 import { Volume2, Speaker as SpeakerIcon, Music2 } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { cn } from "@/lib/utils";
+import { commandCentreApi } from "@/lib/command-centre-api";
 
-const API =
-  typeof window !== "undefined"
-    ? `${window.location.protocol}//${window.location.hostname}:${import.meta.env["VITE_COMMAND_CENTRE_API_PORT"] ?? "8001"}`
-    : (import.meta.env["VITE_COMMAND_CENTRE_API"] ?? "http://127.0.0.1:8001");
+const API = commandCentreApi();
 
 type Track = { id: string; url?: string; title?: string; duration?: number };
 type Speaker = {

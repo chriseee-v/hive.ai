@@ -1,0 +1,54 @@
+﻿<!doctype html>
+<html>
+<head>
+  <meta charset="UTF-8" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'">
+  <style>
+    body { margin:0; font-family: ui-sans-serif, system-ui, sans-serif; background:#111; color:#eee; }
+    .bar { height:52px; display:flex; align-items:center; gap:8px; padding:0 12px; border-bottom:1px solid #2a2a2a; box-sizing:border-box; }
+    .brand { font: 12px/1 monospace; letter-spacing:.12em; color:#aaa; margin-right:10px; white-space:nowrap; }
+    input { flex:1; min-width:120px; height:34px; border:1px solid #333; background:#181818; color:#eee; border-radius:6px; padding:0 10px; outline:none; }
+    button { height:34px; border:1px solid #333; background:#1b1b1b; color:#eee; border-radius:6px; padding:0 10px; cursor:pointer; }
+    button.active { border-color:#22c55e; color:#22c55e; }
+    #status { font:11px monospace; color:#888; max-width:28vw; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+    #picked { position:fixed; right:12px; bottom:12px; width:min(36vw,520px); max-height:28vh; overflow:auto; background:#141414; border:1px solid #333; border-radius:8px; padding:10px; font:11px/1.4 monospace; color:#bbb; display:none; white-space:pre-wrap; }
+  </style>
+</head>
+<body>
+  <div class="bar">
+    <div class="brand">HIVEDECK IN-APP BROWSER</div>
+    <button id="back">←</button>
+    <button id="forward">→</button>
+    <button id="reload">↻</button>
+    <input id="url" placeholder="https://..." />
+    <button id="go">Go</button>
+    <button id="inspect">Inspect</button>
+    <button id="pick">Get Picked</button>
+    <div id="status"></div>
+  </div>
+  <div id="picked"></div>
+  <script>
+    const url = document.getElementById('url');
+    const status = document.getElementById('status');
+    const picked = document.getElementById('picked');
+    const inspectBtn = document.getElementById('inspect');
+    document.getElementById('go').onclick = () => window.hivedeckBrowser.navigate(url.value);
+    url.addEventListener('keydown', (e) => { if (e.key === 'Enter') window.hivedeckBrowser.navigate(url.value); });
+    document.getElementById('back').onclick = () => window.hivedeckBrowser.back();
+    document.getElementById('forward').onclick = () => window.hivedeckBrowser.forward();
+    document.getElementById('reload').onclick = () => window.hivedeckBrowser.reload();
+    document.getElementById('inspect').onclick = async () => { await window.hivedeckBrowser.toggleInspect(); };
+    document.getElementById('pick').onclick = async () => {
+      const el = await window.hivedeckBrowser.getPicked();
+      picked.style.display = 'block';
+      picked.textContent = el ? JSON.stringify(el, null, 2) : 'No element picked yet. Enable Inspect and click an element in the browser pane.';
+    };
+    window.hivedeckBrowser.onState((s) => {
+      if (document.activeElement !== url) url.value = s.url || '';
+      status.textContent = s.title || s.url || '';
+      inspectBtn.classList.toggle('active', !!s.inspectEnabled);
+      inspectBtn.textContent = s.inspectEnabled ? 'Inspect On' : 'Inspect';
+    });
+  </script>
+</body>
+</html>

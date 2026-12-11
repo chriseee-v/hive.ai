@@ -240,12 +240,15 @@ export function ConsoleShell({
     },
     Automations: { kicker: "WORKFLOW AUTOMATION", title: "Automations", stats: [] },
     Compute: { kicker: "FREE COMPUTE", title: "Compute", stats: [] },
+    Browser: { kicker: "IN-APP BROWSER", title: "Browser", stats: [{ label: "Mode", value: "No relay" }, { label: "Execution", value: "Local agent" }, { label: "Control", value: "Click / type / scroll" }] },
+    Brain: { kicker: "SECOND BRAIN", title: "Brain", stats: [{ label: "Memory", value: "Facts" }, { label: "Knowledge", value: "Sources + wiki" }, { label: "Scope", value: "Per tenant" }] },
+    TestTabs: { kicker: "TEST", title: "Test tabs", stats: [] },
   };
   const m = meta[tab];
   const content = (
       <div className={cn("@container flex min-w-0 flex-col px-4 py-6 lg:px-7",
-        (tab === "Chat" || tab === "Automations") && "min-h-0 flex-1 overflow-hidden p-0")}>
-        {tab !== "Chat" && tab !== "Inbox" && tab !== "Automations" && (
+        (tab === "Chat" || tab === "Automations" || tab === "Brain") && "min-h-0 flex-1 overflow-hidden p-0")}>
+        {tab !== "Chat" && tab !== "Inbox" && tab !== "Automations" && tab !== "Brain" && (
           <section className="flex flex-wrap items-end justify-between gap-6 border-b border-border pb-6">
             <div className="min-w-0">
               <div className="font-mono text-[10px] uppercase text-muted-foreground">{m.kicker}</div>
@@ -260,14 +263,14 @@ export function ConsoleShell({
           </section>
         )}
         <main className={cn("flex min-h-0 w-full flex-1 flex-col gap-4",
-          (tab === "Chat" || tab === "Automations") ? "overflow-hidden" : "mt-5")}>{children}</main>
+          (tab === "Chat" || tab === "Automations" || tab === "Brain") ? "overflow-hidden" : "mt-5")}>{children}</main>
       </div>
   );
   if (embedded) {
-    if (tab === "Chat" || tab === "Automations") {
+    if (tab === "Chat" || tab === "Automations" || tab === "Brain") {
       return <div className="flex h-dvh min-h-0 flex-col overflow-hidden bg-background">{content}</div>;
     }
     return content;
   }
-  return <DashboardFrame active={tab} contained={tab === "Chat" || tab === "Automations"} actions={{ onDispatch, onStopAll }}>{content}</DashboardFrame>;
+  return <DashboardFrame active={tab} contained={tab === "Chat" || tab === "Automations" || tab === "Brain"} actions={{ onDispatch, onStopAll }}>{content}</DashboardFrame>;
 }

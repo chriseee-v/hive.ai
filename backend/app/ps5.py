@@ -28,6 +28,7 @@ import asyncio
 import base64
 import json
 import os
+import contextvars
 import threading
 import time
 import urllib.error
@@ -40,6 +41,15 @@ from . import store
 STATE_FILE = "ps5.json"
 CREDENTIALS_FILE = os.getenv("COMMAND_CENTRE_PS5_CREDENTIALS", "").strip()
 CACHE_SECONDS = 5.0
+_tenant_ctx: contextvars.ContextVar[str] = contextvars.ContextVar("ps5_tenant", default="")
+
+
+def set_tenant(tenant_id: str = "") -> contextvars.Token:
+    return _tenant_ctx.set((tenant_id or "").strip().lower())
+
+
+def reset_tenant(token: contextvars.Token) -> None:
+    _tenant_ctx.reset(token)
 PROBE_TIMEOUT = 4.0
 DISCOVERY_TIMEOUT = 4.0
 # Registration records an Np-AccountId for the console's auto-login. Wake and
@@ -100,21 +110,29 @@ def _library() -> Any:
     return _lib_state["module"]
 
 
-def _path() -> str:
+def _path(tenant_id: str = "") -> str:
+    tid = (tenant_id or _tenant_ctx.get() or "").strip().lower()
+    if tid:
+        return ""
     return CREDENTIALS_FILE
 
 
-def _state() -> dict[str, Any]:
-    data = store.read_json(_path() or STATE_FILE, {})
+def _state_file(tenant_id: str = "") -> str:
+    tid = "".join(ch for ch in (tenant_id or _tenant_ctx.get() or "").lower() if ch.isalnum() or ch in "@._-")
+    return f"ps5.{tid}.json" if tid else STATE_FILE
+
+
+def _state(tenant_id: str = "") -> dict[str, Any]:
+    data = store.read_json(_path(tenant_id) or _state_file(tenant_id), {})
     if not isinstance(data, dict):
         data = {}
     data.setdefault("credentials", {})
     return data
 
 
-def _save(data: dict[str, Any]) -> None:
+def _save(data: dict[str, Any], tenant_id: str = "") -> None:
     data = {**data, "updated_at": _now_iso()}
-    store.write_json(_path() or STATE_FILE, data)
+    store.write_json(_path(tenant_id) or _state_file(tenant_id), data)
 
 
 def _now_iso() -> str:
@@ -343,21 +361,25 @@ def _launch_capability() -> dict[str, Any]:
     }
 
 
-def view(force: bool = False) -> dict[str, Any]:
+def view(force: bool = False, tenant_id: str = "") -> dict[str, Any]:
     """Console state, pairing state and what this host can actually do."""
-    row = _status(force=force)
-    state = _state()
-    row.update(
-        {
-            "launch": _launch_capability(),
-            "configured_host": _configured_host() or None,
-            "last_seen": state.get("updated_at"),
-            "wake_timeout": _wake_timeout(),
-            "psn_token_saved": bool(_persisted_npsso()),
-            "hint": _next_step(row),
-        }
-    )
-    return row
+    tok = set_tenant(tenant_id)
+    try:
+        row = _status(force=force)
+        state = _state()
+        row.update(
+            {
+                "launch": _launch_capability(),
+                "configured_host": _configured_host() or None,
+                "last_seen": state.get("updated_at"),
+                "wake_timeout": _wake_timeout(),
+                "psn_token_saved": bool(_persisted_npsso()),
+                "hint": _next_step(row),
+            }
+        )
+        return row
+    finally:
+        reset_tenant(tok)
 
 
 def _next_step(row: dict[str, Any]) -> str | None:
@@ -825,49 +847,53 @@ def close_selected() -> dict[str, Any]:
     return {"closed": bool(result.get("closed")), "bridge": _bridge_url(), "result": result}
 
 
-def apply(body: dict[str, Any]) -> dict[str, Any]:
+def apply(body: dict[str, Any], tenant_id: str = "") -> dict[str, Any]:
     """Dashboard actions. Same shape as the other admin surfaces."""
-    op = str(body.get("op") or "").strip()
-    if op in {"", "refresh"}:
-        return view(force=bool(body.get("force")))
-    if op == "wake":
-        return wake()
-    if op == "standby":
-        return standby(str(body.get("passcode") or "").strip() or None)
-    if op == "config":
-        return configure(body.get("host"), body.get("name"))
-    if op == "pair.start":
-        return pair_url()
-    if op == "pair.pin":
-        return pair_pin(
-            str(body.get("pin") or ""),
-            body.get("account_id"),
-            body.get("npsso"),
-        )
-    if op == "pair.finish":
-        return pair_finish(str(body.get("redirect") or ""), str(body.get("pin") or ""))
-    if op == "pair.clear":
-        return unpair()
-    if op == "pair.forget-token":
-        return forget_token()
-    if op == "psn.save":
-        return save_token(str(body.get("npsso") or ""))
-    if op == "launch":
-        title = str(body.get("title") or body.get("app") or "").strip()
-        if not title:
-            raise PS5Error("Name the game or app to launch.", 400)
-        return launch(title)
-    if op == "play_selected":
-        return play_selected()
-    if op == "play_library_game":
-        return play_library_game(str(body.get("title") or ""), body.get("image"))
-    if op == "close_game":
-        return close_game()
-    if op == "go_home":
-        return go_home()
-    if op == "close_selected":
-        return close_selected()
-    raise PS5Error(f"Unknown PlayStation action: {op or '(none)'}", 400)
+    tok = set_tenant(tenant_id)
+    try:
+        op = str(body.get("op") or "").strip()
+        if op in {"", "refresh"}:
+            return view(force=bool(body.get("force")))
+        if op == "wake":
+            return wake()
+        if op == "standby":
+            return standby(str(body.get("passcode") or "").strip() or None)
+        if op == "config":
+            return configure(body.get("host"), body.get("name"))
+        if op == "pair.start":
+            return pair_url()
+        if op == "pair.pin":
+            return pair_pin(
+                str(body.get("pin") or ""),
+                body.get("account_id"),
+                body.get("npsso"),
+            )
+        if op == "pair.finish":
+            return pair_finish(str(body.get("redirect") or ""), str(body.get("pin") or ""))
+        if op == "pair.clear":
+            return unpair()
+        if op == "pair.forget-token":
+            return forget_token()
+        if op == "psn.save":
+            return save_token(str(body.get("npsso") or ""))
+        if op == "launch":
+            title = str(body.get("title") or body.get("app") or "").strip()
+            if not title:
+                raise PS5Error("Name the game or app to launch.", 400)
+            return launch(title)
+        if op == "play_selected":
+            return play_selected()
+        if op == "play_library_game":
+            return play_library_game(str(body.get("title") or ""), body.get("image"))
+        if op == "close_game":
+            return close_game()
+        if op == "go_home":
+            return go_home()
+        if op == "close_selected":
+            return close_selected()
+        raise PS5Error(f"Unknown PlayStation action: {op or '(none)'}", 400)
+    finally:
+        reset_tenant(tok)
 
 
 def tool_status() -> dict[str, Any]:

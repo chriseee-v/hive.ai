@@ -57,7 +57,7 @@ for _noisy_logger in (
 if os.name == "nt" and hasattr(asyncio, "WindowsProactorEventLoopPolicy"):
     asyncio.set_event_loop_policy(asyncio.WindowsProactorEventLoopPolicy())
 
-from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect, Body, Header, Request
+from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect, Body, Header, Request, UploadFile, File
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 
@@ -88,6 +88,9 @@ from . import compute_providers
 from . import fan_control
 from . import sessions
 from . import changes
+from . import second_brain
+from . import brain_vector
+from . import task_persistence
 from . import network_status
 from . import workspace_items
 from . import windows_audio
@@ -103,6 +106,10 @@ from . import service_catalog
 from . import snapclient_control
 from . import lights
 from . import voice_commands
+from . import voice_brain
+from . import browser_control
+from . import voice_stt
+from . import voice_tts
 
 
 agents = {
@@ -118,7 +125,7 @@ agents = {
 DECK_TABS = [
     "Swarm", "Hardware", "Containers", "Logs", "Map", "Work", "Hours", "Money",
     "Devices", "PlayStation", "Inbox", "Servers", "Audit", "Changes", "Review",
-    "Blueprints", "Music", "Chat", "Lights", "Repos", "Connect", "Automations", "Compute",
+    "Blueprints", "Music", "Chat", "Lights", "Repos", "Connect", "Automations", "Compute", "TestTabs",
 ]
 PUBLIC_AGENT_IDS = {"ollama", "proxy", "langsearch"}
 tasks: dict[str, Task] = {}
@@ -142,6 +149,48 @@ def windows_auto_approve() -> bool:
     }
 
 
+OWNER_EMAIL = os.getenv("HIVEDECK_OWNER_EMAIL", os.getenv("PUBLIC_DECK_OWNER_EMAIL", "thechris241103@gmail.com")).strip().lower()
+
+
+def gate_identity(request: Request) -> tuple[str, str]:
+    email = (request.headers.get("x-hivedeck-user-email") or "").strip().lower()
+    role = (request.headers.get("x-hivedeck-user-role") or "").strip().lower()
+    return email, role
+
+
+def current_user(request: Request) -> dict:
+    """Resolve authenticated/owner context. tenant_id is the user email for guests; owner is OWNER_EMAIL."""
+    email, role = gate_identity(request)
+    is_local = (request.client.host if request.client else "") in {"127.0.0.1", "::1", "localhost"}
+    is_owner = role == "owner" or (bool(email) and email == OWNER_EMAIL)
+    # Owner hitting locally with no gate headers: treat as owner tenant = OWNER_EMAIL
+    if not email and is_local and not role:
+        email = OWNER_EMAIL
+        role = "owner"
+        is_owner = True
+    tenant_id = email if email else (OWNER_EMAIL if is_owner else "")
+    return {
+        "email": email,
+        "role": role,
+        "is_owner": is_owner,
+        "tenant_id": tenant_id,
+        "is_local": is_local,
+    }
+
+
+def require_owner(request: Request) -> None:
+    email, role = gate_identity(request)
+    if email or role:
+        if role == "owner" or email == OWNER_EMAIL:
+            return
+        raise HTTPException(403, "Owner access required")
+    client = request.client.host if request.client else ""
+    if client in {"127.0.0.1", "::1", "localhost"}:
+        return
+    # Unknown remote caller without gate identity: deny sensitive endpoints.
+    raise HTTPException(403, "Owner access required")
+
+
 def remote_access_authorized(authorization: str | None, access_token: str | None, cookie_token: str | None = None) -> bool:
     supplied = (access_token or "").strip()
     if authorization and authorization.lower().startswith("bearer "):
@@ -159,6 +208,12 @@ async def publish(event: Event) -> None:
     global_event_history.append((global_event_sequence, message))
     try:
         task_logs_store.record(event.model_dump())
+    except Exception:
+        pass
+    try:
+        snap = event.payload.get("snapshot") if isinstance(event.payload, dict) else None
+        if isinstance(snap, dict) and snap.get("id"):
+            await asyncio.to_thread(task_persistence.save_task, snap)
     except Exception:
         pass
     try:
@@ -192,8 +247,23 @@ async def prepare_task(task_id: str, requested_agent: str, context: str = "") ->
     task = tasks[task_id]
     if task.status == "cancelled":
         return
-    router_name = f"Local Router ┬╖ {OllamaWorker().model}"
+    router_name = LocalOrchestrator().engine_name
     logger.info("[%s] routing started: %s", task_id, task.prompt[:120])
+    # An agent chosen explicitly in the playground must run directly. It must
+    # never be re-routed to a Windows/desktop worker by intent heuristics.
+    if requested_agent and requested_agent not in {"auto", "router"} and requested_agent in agents:
+        chosen = agents[requested_agent]
+        spec = _AGENT_SPECS.get(requested_agent, {}) or {}
+        task.agent_id = requested_agent
+        task.mode = "local" if spec.get("provider") in {"ollama", "opencode"} else "cloud"
+        task.reason = f"Running the selected agent ({chosen.name}) directly."
+        task.plan = ["Prepare the agent context", "Run the agent", "Return the result"]
+        task.status = "queued"
+        await publish(Event(type="task.route_selected", task_id=task_id, payload={
+            "text": f"Selected {chosen.name}. Running directly.", "agent": chosen.name, "snapshot": snapshot(task),
+        }))
+        launch_job(task_id, execute(task_id))
+        return
     try:
         await publish(Event(type="task.routing", task_id=task_id, payload={
             "text": f"{router_name} is selecting the execution path.", "snapshot": snapshot(task),
@@ -225,10 +295,16 @@ async def prepare_task(task_id: str, requested_agent: str, context: str = "") ->
                         lines = ["Quick how-to knowledge (prefer these direct methods when relevant):"]
                         lines.extend(f"- {item['content']}" for item in proc)
                         hints.append("\n".join(lines))
+                try:
+                    brain_ctx = await asyncio.to_thread(second_brain.context_for, task.prompt, task.tenant_id, 6)
+                except Exception:
+                    brain_ctx = ""
+                if brain_ctx:
+                    hints.append(brain_ctx)
                 if hints:
                     proposal.arguments["request"] = task.prompt + "\n\n" + "\n\n".join(hints)
                     task.tool_proposal = proposal.model_dump()
-                    logger.info("[%s] attached memory/procedural hints to desktop task", task_id)
+                    logger.info("[%s] attached memory/procedural/brain hints to desktop task", task_id)
             task.approval_required = requires_approval(proposal)
             task.status = "awaiting_approval" if task.approval_required else "running"
             execution_agent = "Windows background agent" if proposal.tool == "open_windows_path" else "Windows desktop agent"
@@ -261,6 +337,12 @@ async def prepare_task(task_id: str, requested_agent: str, context: str = "") ->
             route.agent_id = requested_agent
             route.mode = "local" if requested_agent == "ollama" else "cloud"
             route.reason = f"Using the model selected in the command composer ({requested_agent})."
+        elif requested_agent and requested_agent not in {"auto", "router"} and requested_agent in agents:
+            # Explicit agent chosen in the Agent Playground: run it directly.
+            route.agent_id = requested_agent
+            built = _AGENT_SPECS.get(requested_agent, {})
+            route.mode = "local" if built.get("kind") in {"ollama", "opencode"} else "cloud"
+            route.reason = f"Using the selected agent ({agents[requested_agent].name})."
         if route.agent_id not in agents:
             raise WorkerError(f"The router selected an unavailable agent: {route.agent_id}")
         task.agent_id, task.mode, task.reason, task.plan = route.agent_id, route.mode, route.reason, route.plan
@@ -300,9 +382,57 @@ async def execute(task_id: str) -> None:
     agent.state = AgentState.running
     task.status = "running"
     await publish(Event(type="task.started", task_id=task_id, payload={"agent_id": agent.id, "agent": agent.name, "text": f"{agent.name} started.", "snapshot": snapshot(task)}))
-    workers = {"demo": DemoWorker(), "codex": CodexWorker(), "ollama": OllamaWorker(), "proxy": ProxyWorker(), "hybrid": HybridWorker(), "langsearch": LangSearchWorker(), "opencode": OpenCodeWorker()}
+    workers = {
+        "demo": DemoWorker(), "codex": CodexWorker(), "ollama": OllamaWorker(), "proxy": ProxyWorker(),
+        "hybrid": HybridWorker(), "langsearch": LangSearchWorker(),
+        "opencode": OpenCodeWorker(
+            agent_id=task.agent_id,
+            agent_name=agent.name,
+            instructions=(_AGENT_SPECS.get(task.agent_id, {}) or {}).get("instructions", ""),
+        ),
+    }
     try:
         execution_prompt = task.prompt
+        # Ask the brain first: reuse a similar completed task instead of
+        # repeating every step from scratch.
+        reuse = ""
+        try:
+            reuse = await asyncio.to_thread(brain_vector.reuse_block, task.prompt, task.tenant_id, 3)
+        except Exception:
+            reuse = ""
+        if reuse:
+            execution_prompt += "\n\n" + reuse[:6000]
+            await publish(Event(type="task.brain_reuse", task_id=task_id, payload={
+                "text": "Reusing similar completed work from the Second Brain.",
+                "context": reuse[:3000],
+                "snapshot": snapshot(task),
+            }))
+        brain_ctx = ""
+        try:
+            brain_ctx = await asyncio.to_thread(second_brain.context_for, task.prompt, task.tenant_id, 6)
+        except Exception:
+            brain_ctx = ""
+        # Agent registry lives in the Second Brain. This is what lets one agent
+        # know another exists and decide to collaborate with it.
+        roster_lines: list[str] = []
+        for aid, spec in _AGENT_SPECS.items():
+            spec_tenant = str(spec.get("tenant_id") or "")
+            if (task.tenant_id and spec_tenant == task.tenant_id) or (
+                spec.get("owner_email") and spec.get("owner_email") == task.owner_email
+            ) or not spec_tenant:
+                roster_lines.append(
+                    f"- {spec.get('name') or aid}: {str(spec.get('description') or '')[:300]} "
+                    f"[id={aid}] instructions={str(spec.get('instructions') or '')[:400]}"
+                )
+        agent_roster = ("Second Brain agent registry (collaborators available in this environment):\n" + "\n".join(roster_lines[:25])) if roster_lines else ""
+        if agent_roster:
+            execution_prompt += "\n\n" + agent_roster[:6000]
+        if brain_ctx or agent_roster:
+            await publish(Event(type="task.brain_context", task_id=task_id, payload={
+                "text": "Second Brain context attached to this run.",
+                "context": (agent_roster + "\n\n" + brain_ctx)[:3000],
+                "snapshot": snapshot(task),
+            }))
         if agent.kind == "ollama" and task.context.strip():
             execution_prompt += "\n\nRelevant recent conversation context (use only when it helps answer the current request):\n" + task.context.strip()[:12000]
         async for chunk in workers[agent.kind].run(execution_prompt):
@@ -310,11 +440,27 @@ async def execute(task_id: str) -> None:
                 await publish(Event(type="task.thinking", task_id=task_id,
                                     payload={"text": chunk[len("[thinking]"):].strip(), "agent": agent.name}))
                 continue
+            if isinstance(chunk, str) and chunk.startswith("[trace]"):
+                try:
+                    detail = json.loads(chunk[len("[trace]"):].strip())
+                except Exception:
+                    detail = {"kind": "step", "title": chunk[len("[trace]"):].strip()}
+                await publish(Event(type="task.trace", task_id=task_id,
+                                    payload={"text": str(detail.get("title") or "Tool call"), "trace": detail, "agent": agent.name}))
+                continue
             task.result = (task.result or "") + chunk + "\n"
             await publish(Event(type="task.progress", task_id=task_id, payload={"text": chunk, "agent": agent.name}))
         task.status = "completed"
         agent.state = AgentState.idle
         await publish(Event(type="task.completed", task_id=task_id, payload={"result": task.result, "agent": agent.name, "snapshot": snapshot(task)}))
+        try:
+            full = (task.result or "").strip()
+            if full:
+                await asyncio.to_thread(second_brain.remember, f"Completed task: {task.prompt[:300]} -> {full[:3500]}", "task_outcome", "task", ["task", agent.id], task.tenant_id)
+                # Index the full outcome so similar future tasks can reuse it.
+                await asyncio.to_thread(brain_vector.record_outcome, task.prompt, task.result or "", agent.name, task.tenant_id)
+        except Exception:
+            pass
     except asyncio.CancelledError:
         task.status = "cancelled"
         task.error = "Stopped by the user."
@@ -337,6 +483,20 @@ async def execute(task_id: str) -> None:
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     _load_built_agents()
+    # Restore task history so restarts do not erase what agents did.
+    try:
+        for row in await asyncio.to_thread(task_persistence.load_tasks):
+            task_id = str(row.get("id") or "")
+            if not task_id or task_id in tasks:
+                continue
+            restored = Task.model_validate(row)
+            if restored.status in {"queued", "running", "routing", "awaiting_approval"}:
+                restored.status = "cancelled"
+                restored.error = "Backend restarted while this task was running."
+            tasks[task_id] = restored
+        logger.info("restored %s tasks from disk", len(tasks))
+    except Exception as exc:
+        logger.warning("could not restore tasks: %s", exc)
     async def warm_ollama() -> None:
         try:
             await OllamaClient().chat(
@@ -349,6 +509,16 @@ async def lifespan(_: FastAPI):
             logger.warning("Ollama warm-up did not complete: %s", exc)
 
     ollama_warmup = asyncio.create_task(warm_ollama())
+
+    async def warm_piper() -> None:
+        try:
+            if voice_tts.available():
+                await asyncio.to_thread(voice_tts._get_voice)
+                logger.info("Piper voice warm-up completed: %s", voice_tts.VOICE_NAME)
+        except Exception as exc:
+            logger.warning("Piper warm-up did not complete: %s", exc)
+
+    piper_warmup = asyncio.create_task(warm_piper())
     try:
         await asyncio.to_thread(ensure_procedural_seed)
     except Exception:
@@ -364,6 +534,9 @@ async def lifespan(_: FastAPI):
         if not ollama_warmup.done():
             ollama_warmup.cancel()
             await asyncio.gather(ollama_warmup, return_exceptions=True)
+        if not piper_warmup.done():
+            piper_warmup.cancel()
+            await asyncio.gather(piper_warmup, return_exceptions=True)
         # Stop active jobs cleanly during a backend restart so no task remains
         # marked as running in memory while its worker has already disappeared.
         active = list(running_jobs.items())
@@ -397,6 +570,36 @@ app.add_middleware(
     allow_headers=["*"],
     allow_credentials=True,
 )
+
+
+@app.middleware("http")
+async def owner_guard(request: Request, call_next):
+    path = request.url.path
+    u = current_user(request)
+    request.state.user = u
+
+    # Endpoints that are tenant-scoped: any authenticated user may access, but handlers must filter by tenant.
+    tenant_scoped_prefixes = (
+        "/api/machines", "/api/windows", "/api/hardware", "/api/devices/action", "/api/remote/pair",
+        "/api/ps5", "/api/browser", "/api/brain", "/api/playground",
+    )
+    # Endpoints that remain owner-only until per-tenant isolation is implemented.
+    owner_only_prefixes = (
+        "/api/lights", "/api/music",
+        "/api/t3/pairing", "/api/t3/local-pairing", "/api/t3/telemetry",
+    )
+
+    if path.startswith(owner_only_prefixes):
+        if not u["is_owner"]:
+            return JSONResponse({"detail": "Owner access required for this feature until tenant isolation is configured."}, status_code=403)
+        return await call_next(request)
+
+    if path.startswith(tenant_scoped_prefixes):
+        if u["email"] or u["role"] or u["is_local"]:
+            return await call_next(request)
+        return JSONResponse({"detail": "Authentication required."}, status_code=401)
+
+    return await call_next(request)
 
 
 def _docker_probe() -> bool:
@@ -436,7 +639,7 @@ def _refresh_docker() -> None:
 
 
 @app.get("/ping")
-async def ping():
+async def ping(request: Request):
     """Instant readiness probe for the launcher - no subprocesses or network."""
     return {"ok": True}
 
@@ -509,17 +712,101 @@ async def handy_transcribe(audio_file: str = Body(...)):
 
 
 @app.post("/api/voice/command")
-async def voice_command(body: dict[str, Any] = Body(default={})):
-    """Browser-speech transcript -> MCP tool call (or knowledge lookup).
+async def voice_command(request: Request, body: dict[str, Any] = Body(default={})):
+    """Browser-speech transcript -> MCP tool call (or knowledge lookup)."""
+    text = str(body.get("text") or "").strip()
+    if not text:
+        raise HTTPException(400, "text is required")
+    u = current_user(request)
+    try:
+        asyncio.create_task(asyncio.to_thread(
+            second_brain.remember, f"Voice command: {text[:500]}", "activity", "voice", ["auto", "voice"], u["tenant_id"]
+        ))
+    except Exception:
+        pass
+    try:
+        return await asyncio.to_thread(voice_commands.handle, text, body.get("context"))
+    except Exception as exc:
+        raise HTTPException(500, str(exc))
 
-    No paid key needed: the browser transcribes, and the deck's own MCP tool
-    registry executes the action through the hub gateway.
-    """
+
+@app.post("/api/voice/transcribe")
+async def voice_transcribe(request: Request):
+    content_type = (request.headers.get("content-type") or "").lower()
+    filename = "audio.webm"
+    data = b""
+    if "multipart/form-data" in content_type:
+        form = await request.form()
+        file = form.get("file")
+        if hasattr(file, "read"):
+            filename = getattr(file, "filename", None) or filename
+            data = await file.read()
+        elif isinstance(file, (bytes, bytearray)):
+            data = bytes(file)
+    else:
+        data = await request.body()
+        if "wav" in content_type: filename = "audio.wav"
+        elif "ogg" in content_type: filename = "audio.ogg"
+        elif "mp4" in content_type or "m4a" in content_type: filename = "audio.m4a"
+        elif "mpeg" in content_type: filename = "audio.mp3"
+    if not data:
+        raise HTTPException(400, f"Empty audio file (content-type={content_type!r}, content-length={request.headers.get('content-length')!r})")
+    try:
+        return await asyncio.to_thread(voice_stt.transcribe_audio, data, filename, None)
+    except Exception as exc:
+        raise HTTPException(500, str(exc))
+
+
+@app.post("/api/voice/speak")
+async def voice_speak(body: dict[str, Any] = Body(default={})):
+    """Text -> Jarvis-style Piper speech (WAV audio)."""
     text = str(body.get("text") or "").strip()
     if not text:
         raise HTTPException(400, "text is required")
     try:
-        return await asyncio.to_thread(voice_commands.handle, text, body.get("context"))
+        audio = await asyncio.to_thread(voice_tts.synthesize, text[:1200])
+    except FileNotFoundError as exc:
+        raise HTTPException(501, str(exc))
+    except Exception as exc:
+        raise HTTPException(500, str(exc))
+    return Response(content=audio, media_type="audio/wav", headers={"Cache-Control": "no-store"})
+
+
+@app.get("/api/voice/brain")
+async def voice_brain_view(request: Request):
+    base = await asyncio.to_thread(voice_brain.snapshot)
+    tid = (getattr(request.state, "user", None) or {}).get("tenant_id")
+    try:
+        sb = await asyncio.to_thread(second_brain.view, "", tid)
+        base["second_brain"] = sb.get("stats", {})
+        base["second_brain_facts"] = sb.get("facts", [])[:20]
+    except Exception:
+        pass
+    return base
+
+
+@app.post("/api/voice/brain")
+async def voice_brain_action(request: Request, body: dict[str, Any] = Body(default={})):
+    op = str(body.get("op") or "remember").strip().lower()
+    tid = (getattr(request.state, "user", None) or {}).get("tenant_id")
+    try:
+        if op == "remember":
+            text = str(body.get("text") or "")
+            fact = await asyncio.to_thread(voice_brain.remember_fact, text, source="ui", tags=["manual"])
+            try:
+                await asyncio.to_thread(second_brain.remember, text, "voice_fact", "voice", ["voice", "manual"], tid)
+            except Exception:
+                pass
+            return {"ok": True, "fact": fact, "brain": await asyncio.to_thread(voice_brain.snapshot)}
+        if op == "forget":
+            removed = await asyncio.to_thread(voice_brain.forget_fact, str(body.get("text") or body.get("query") or ""))
+            return {"ok": True, "removed": len(removed), "brain": await asyncio.to_thread(voice_brain.snapshot)}
+        if op == "clear":
+            view = await asyncio.to_thread(voice_brain.clear)
+            return {"ok": True, "brain": view}
+        raise HTTPException(400, "Unknown voice brain op")
+    except HTTPException:
+        raise
     except Exception as exc:
         raise HTTPException(500, str(exc))
 
@@ -551,8 +838,17 @@ async def memory_remember(body: dict[str, Any]):
 
 
 @app.post("/api/orchestrate", response_model=Task, status_code=202)
-async def orchestrate(body: TaskCreate):
+async def orchestrate(body: TaskCreate, request: Request):
+    u = current_user(request)
     requested_agent = body.agent_id
+    # Auto-capture: every request becomes a brain activity note automatically.
+    try:
+        asyncio.create_task(asyncio.to_thread(
+            second_brain.remember, f"Agent request ({requested_agent}): {body.prompt[:500]}",
+            "activity", "playground", ["auto", "task"], u["tenant_id"]
+        ))
+    except Exception:
+        pass
     if getattr(body, "workspace_context", None):
         try:
             ws = workspace_ctx.WorkspaceContext.model_validate(body.workspace_context)
@@ -572,14 +868,16 @@ async def orchestrate(body: TaskCreate):
             id=str(uuid.uuid4()), prompt=body.prompt, context=body.context,
             agent_id="ollama", status="queued", mode="local",
             reason="Ollama is answering directly.", plan=[],
+            tenant_id=u["tenant_id"], owner_email=u["email"],
         )
         tasks[task.id] = task
         launch_job(task.id, execute(task.id))
         return task
     task = Task(
         id=str(uuid.uuid4()), prompt=body.prompt, context=body.context, agent_id="router", status="routing", mode="routing",
-        reason=f"Local Router ┬╖ {OllamaWorker().model} is classifying the request.",
+        reason=f"{LocalOrchestrator().engine_name} is classifying the request.",
         plan=["Understand the request", "Select the agent", "Prepare the next action"],
+        tenant_id=u["tenant_id"], owner_email=u["email"],
     )
     tasks[task.id] = task
     launch_job(task.id, prepare_task(task.id, requested_agent, body.context))
@@ -587,10 +885,13 @@ async def orchestrate(body: TaskCreate):
 
 
 @app.post("/api/tasks/{task_id}/cancel", response_model=Task)
-async def cancel_task(task_id: str):
+async def cancel_task(task_id: str, request: Request):
+    u = current_user(request)
     if task_id not in tasks:
         raise HTTPException(404, "Unknown task")
     task = tasks[task_id]
+    if not u["is_owner"] and task.tenant_id != u["tenant_id"]:
+        raise HTTPException(404, "Unknown task")
     if task.status in {"completed", "failed", "rejected", "cancelled"}:
         return task
     task.status = "cancelled"
@@ -603,11 +904,25 @@ async def cancel_task(task_id: str):
     return task
 
 
+@app.get("/api/me")
+async def api_me(request: Request):
+    u = current_user(request)
+    return {"email": u["email"], "role": u["role"], "is_owner": u["is_owner"], "tenant_id": u["tenant_id"]}
+
+
 @app.get("/api/agents", response_model=list[Agent])
-async def list_agents():
+async def list_agents(request: Request):
     # The deterministic demo worker is retained only for legacy API tests; it
     # is not a real agent and must never appear in the live dashboard.
-    rows = [agent for agent_id, agent in agents.items() if agent_id in PUBLIC_AGENT_IDS or agent_id.startswith("built-")]
+    u = current_user(request)
+    rows = []
+    for agent_id, agent in agents.items():
+        # Built agents are user-facing swarm agents. Default service stubs are
+        # not shown in Swarm unless explicitly built/registered.
+        if agent_id.startswith("built-"):
+            spec = _AGENT_SPECS.get(agent_id, {})
+            if u["is_owner"] or spec.get("tenant_id", "") == u["tenant_id"]:
+                rows.append(agent)
     try:
         ctx = service_catalog.catalog()
         services = [
@@ -930,8 +1245,12 @@ async def api_repos_job(job_id: str):
 # -- task event replay (agent-details streamed logs) --
 
 @app.get("/api/tasks/{task_id}/events")
-async def api_task_events(task_id: str, after: int = 0):
+async def api_task_events(task_id: str, request: Request, after: int = 0):
+    u = current_user(request)
     if task_id not in tasks:
+        raise HTTPException(404, "Task not found")
+    task = tasks[task_id]
+    if not u["is_owner"] and task.tenant_id != u["tenant_id"]:
         raise HTTPException(404, "Task not found")
     events = task_logs_store.after(task_id, after)
     return {"events": events, "last_sequence": task_logs_store.sequence.get(task_id, 0), "retention": "session"}
@@ -974,7 +1293,8 @@ def _load_built_agents():
 
 
 @app.post("/api/agents/build", status_code=202)
-async def api_agents_build(body: dict[str, Any] = Body(default={}), authorization: str | None = Header(default=None)):
+async def api_agents_build(request: Request, body: dict[str, Any] = Body(default={}), authorization: str | None = Header(default=None)):
+    u = current_user(request)
     spec = body.get("agent") if isinstance(body.get("agent"), dict) else {}
     name = str(spec.get("name") or "").strip()
     if not name or len(name) > 80:
@@ -986,7 +1306,8 @@ async def api_agents_build(body: dict[str, Any] = Body(default={}), authorizatio
         raise HTTPException(422, "unsupported provider")
     instructions = str(spec.get("instructions") or "")[:8000]
     agent_id = "built-" + uuid.uuid4().hex[:12]
-    if any(a.name == name for a in agents.values()):
+    # Name uniqueness within tenant
+    if any(a.name == name and (_AGENT_SPECS.get(a.id, {}).get("tenant_id", "") == u["tenant_id"]) for a in agents.values()):
         raise HTTPException(409, "An agent with that name already exists")
     record = {
         "id": agent_id,
@@ -1003,8 +1324,11 @@ async def api_agents_build(body: dict[str, Any] = Body(default={}), authorizatio
         "requires_approval": True,
         "built": True,
         "created_at": time.time(),
+        "tenant_id": u["tenant_id"],
+        "owner_email": u["email"],
     }
     _AGENT_SPECS[agent_id] = record
+    _remember_agent_name(agent_id, name)
     _save_built_agents()
     agents[agent_id] = Agent(
         id=agent_id, name=record["name"], kind=record["kind"],
@@ -1226,13 +1550,15 @@ async def api_music_action(body: dict[str, Any] = Body(default={})):
 
 
 @app.get("/api/lights")
-async def api_lights():
+async def api_lights(request: Request):
     """Bojia / MohuanLED light state."""
+    require_owner(request)
     return await asyncio.to_thread(lights.view)
 
 
 @app.post("/api/lights")
-async def api_lights_action(body: dict[str, Any] = Body(default={})):
+async def api_lights_action(request: Request, body: dict[str, Any] = Body(default={})):
+    require_owner(request)
     result = await asyncio.to_thread(lights.apply, body)
     if not result.get("ok", True):
         raise HTTPException(502, result.get("error") or result.get("output") or "light action failed")
@@ -1543,17 +1869,27 @@ async def api_hours_action(body: dict[str, Any] = Body(default={})):
 
 
 @app.get("/api/devices")
-async def api_devices():
-    return await asyncio.to_thread(devices.view)
+async def api_devices(request: Request):
+    u = current_user(request)
+    tok = devices.set_tenant(u["tenant_id"])
+    try:
+        return await asyncio.to_thread(devices.view)
+    finally:
+        devices.reset_tenant(tok)
 
 
 @app.get("/api/ps5/library")
-async def api_ps5_library(refresh: bool = False):
+async def api_ps5_library(request: Request, refresh: bool = False):
     """PSN game library for the PlayStation tab (uses the locally saved token)."""
+    u = current_user(request)
     try:
-        return await asyncio.wait_for(
-            asyncio.to_thread(ps5.library, refresh), timeout=90
-        )
+        tok = ps5.set_tenant(u["tenant_id"])
+        try:
+            return await asyncio.wait_for(
+                asyncio.to_thread(ps5.library, refresh), timeout=90
+            )
+        finally:
+            ps5.reset_tenant(tok)
     except ps5.PS5Error as exc:
         raise HTTPException(exc.code, str(exc)) from exc
     except asyncio.TimeoutError as exc:
@@ -1561,29 +1897,36 @@ async def api_ps5_library(refresh: bool = False):
 
 
 @app.get("/api/ps5")
-async def api_ps5():
+async def api_ps5(request: Request):
     """PlayStation 5 power state, pairing and capabilities over the local network."""
-    return await asyncio.to_thread(ps5.view)
+    u = current_user(request)
+    return await asyncio.to_thread(ps5.view, False, u["tenant_id"])
 
 
 @app.post("/api/ps5/action")
-async def api_ps5_action(body: dict[str, Any] = Body(default={})):
+async def api_ps5_action(request: Request, body: dict[str, Any] = Body(default={})):
+    u = current_user(request)
     try:
-        result = await asyncio.to_thread(ps5.apply, body)
+        result = await asyncio.to_thread(ps5.apply, body, u["tenant_id"])
     except ps5.PS5Error as exc:
         raise HTTPException(exc.code, str(exc)) from exc
-    await publish(Event(type=f"ps5.{str(body.get('op') or 'refresh')}", task_id="system", payload={"result": result}))
+    await publish(Event(type=f"ps5.{str(body.get('op') or 'refresh')}", task_id="system", payload={"result": result, "tenant_id": u["tenant_id"]}))
     return result
 
 
 @app.post("/api/devices/action")
-async def api_devices_action(body: dict[str, Any] = Body(default={})):
+async def api_devices_action(request: Request, body: dict[str, Any] = Body(default={})):
+    u = current_user(request)
+    tok = devices.set_tenant(u["tenant_id"])
     try:
-        result = await asyncio.to_thread(devices.apply, body)
-    except ValueError as exc:
-        raise HTTPException(400, str(exc)) from exc
-    await publish(Event(type=f"devices.{str(body.get('op') or 'update')}", task_id="system", payload={"result": result}))
-    return result
+        try:
+            result = await asyncio.to_thread(devices.apply, body)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        await publish(Event(type=f"devices.{str(body.get('op') or 'update')}", task_id="system", payload={"result": result, "tenant_id": u["tenant_id"]}))
+        return result
+    finally:
+        devices.reset_tenant(tok)
 
 
 @app.get("/api/review")
@@ -1822,6 +2165,97 @@ async def system_status():
     }
 
 
+def _remember_agent_name(agent_id: str, name: str) -> None:
+    """Keep a name even after an agent is deleted, so traces stay readable."""
+    try:
+        names = store.read_json("agent_names.json", {}) or {}
+        if not isinstance(names, dict):
+            names = {}
+        names[str(agent_id)] = str(name or agent_id)[:120]
+        store.write_json("agent_names.json", names)
+    except Exception:
+        pass
+
+
+def _backfill_agent_names() -> dict[str, str]:
+    """Recover agent names from durable task events (including deleted agents)."""
+    names = store.read_json("agent_names.json", {}) or {}
+    if not isinstance(names, dict):
+        names = {}
+    try:
+        for path in (store.data_dir() / "task_events").glob("*.jsonl"):
+            for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+                try:
+                    row = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                payload = row.get("payload") or {}
+                if not isinstance(payload, dict):
+                    continue
+                name = payload.get("agent")
+                snap = payload.get("snapshot") or {}
+                aid = snap.get("agent_id") if isinstance(snap, dict) else None
+                if isinstance(name, str) and isinstance(aid, str) and aid and aid not in names:
+                    names[aid] = name[:120]
+    except Exception:
+        pass
+    store.write_json("agent_names.json", names)
+    return names
+
+
+@app.get("/api/agents/names")
+async def agents_names():
+    """All known agent names, including deleted ones, for trace display."""
+    return {"names": await asyncio.to_thread(_backfill_agent_names)}
+
+
+@app.get("/api/agents/config")
+async def agents_config(request: Request):
+    """Built-agent settings for the Agent Playground (tenant-scoped)."""
+    u = current_user(request)
+    rows = []
+    for aid, spec in _AGENT_SPECS.items():
+        if u["is_owner"] or (spec.get("tenant_id") or "") == u["tenant_id"]:
+            rows.append({
+                "id": aid,
+                "name": spec.get("name") or aid,
+                "description": spec.get("description") or "",
+                "instructions": spec.get("instructions") or "",
+                "model": spec.get("model") or "",
+                "provider": spec.get("provider") or spec.get("kind") or "ollama",
+                "tools": spec.get("tools") or [],
+                "enabled": bool(spec.get("enabled")),
+                "tenant_id": spec.get("tenant_id") or "",
+            })
+    return {"agents": rows}
+
+
+@app.patch("/api/agents/{agent_id}/settings")
+async def agent_settings(agent_id: str, request: Request, body: dict[str, Any] = Body(default={})):
+    """Update a built agent's role/system prompt/skills from the playground."""
+    u = current_user(request)
+    spec = _AGENT_SPECS.get(agent_id)
+    if not isinstance(spec, dict):
+        raise HTTPException(404, "Unknown built agent")
+    if not u["is_owner"] and (spec.get("tenant_id") or "") != u["tenant_id"]:
+        raise HTTPException(404, "Unknown built agent")
+    for key in ("name", "description", "instructions", "model"):
+        if key in body:
+            spec[key] = str(body.get(key) or "")[:8000 if key == "instructions" else 500]
+    if "tools" in body and isinstance(body.get("tools"), list):
+        spec["tools"] = [str(t)[:80] for t in body["tools"]][:40]
+    if "enabled" in body:
+        spec["enabled"] = bool(body.get("enabled"))
+        if agent_id in agents:
+            agents[agent_id].enabled = spec["enabled"]
+            agents[agent_id].state = AgentState.idle if spec["enabled"] else AgentState.stopped
+            agents[agent_id].name = str(spec.get("name") or agent_id)
+            agents[agent_id].description = str(spec.get("description") or "")
+    _remember_agent_name(agent_id, str(spec.get("name") or agent_id))
+    _save_built_agents()
+    return {"ok": True, "agent": {"id": agent_id, **{k: spec.get(k) for k in ("name","description","instructions","model","provider","tools","enabled")}}}
+
+
 @app.get("/api/agents/detailed")
 async def detailed_agents():
     """Get detailed public adapter status and Docker integration."""
@@ -1886,10 +2320,13 @@ async def approve_tool(proposal_id: str, body: ApprovalDecision):
 
 
 @app.post("/api/agents/{agent_id}/start", response_model=Agent)
-async def start_agent(agent_id: str):
+async def start_agent(agent_id: str, request: Request):
+    u = current_user(request)
     if agent_id not in agents:
         raise HTTPException(404, "Unknown agent")
     spec = _AGENT_SPECS.get(agent_id, {})
+    if spec.get("built") and not u["is_owner"] and spec.get("tenant_id", "") != u["tenant_id"]:
+        raise HTTPException(404, "Unknown agent")
     agents[agent_id].state = AgentState.idle
     if spec.get("built"):
         agents[agent_id].enabled = True
@@ -1908,6 +2345,7 @@ async def start_agent(agent_id: str):
             id=str(uuid.uuid4()), prompt=prompt, agent_id=agent_id,
             status="queued", mode="opencode",
             reason=f"Starting built {spec.get('provider', 'opencode')} agent.", plan=[],
+            tenant_id=u["tenant_id"], owner_email=u["email"],
         )
         tasks[task.id] = task
         launch_job(task.id, execute(task.id))
@@ -1916,9 +2354,29 @@ async def start_agent(agent_id: str):
     return agents[agent_id]
 
 
+@app.delete("/api/agents/{agent_id}")
+async def delete_agent(agent_id: str, request: Request):
+    """Remove a built agent permanently. Registered/preview agents cannot be deleted."""
+    u = current_user(request)
+    spec = _AGENT_SPECS.get(agent_id)
+    if not spec or not spec.get("built"):
+        raise HTTPException(404, "Built agent not found")
+    if not u["is_owner"] and spec.get("tenant_id", "") != u["tenant_id"]:
+        raise HTTPException(404, "Built agent not found")
+    _remember_agent_name(agent_id, str(spec.get("name") or agent_id))
+    agents.pop(agent_id, None)
+    _AGENT_SPECS.pop(agent_id, None)
+    _save_built_agents()
+    return {"ok": True, "id": agent_id}
+
+
 @app.post("/api/agents/{agent_id}/stop", response_model=Agent)
-async def stop_agent(agent_id: str):
+async def stop_agent(agent_id: str, request: Request):
+    u = current_user(request)
     if agent_id not in agents:
+        raise HTTPException(404, "Unknown agent")
+    spec = _AGENT_SPECS.get(agent_id, {})
+    if spec.get("built") and not u["is_owner"] and spec.get("tenant_id", "") != u["tenant_id"]:
         raise HTTPException(404, "Unknown agent")
     agents[agent_id].state = AgentState.stopped
     return agents[agent_id]
@@ -1958,10 +2416,11 @@ async def swarm_resume():
 
 
 @app.post("/api/tasks", response_model=Task, status_code=202)
-async def create_task(body: TaskCreate):
+async def create_task(body: TaskCreate, request: Request):
     global swarm_paused
+    u = current_user(request)
     if swarm_paused:
-        raise HTTPException(409, "Swarm is paused — resume it before dispatching tasks")
+        raise HTTPException(409, "Swarm is paused - resume it before dispatching tasks")
     if body.agent_id not in agents:
         raise HTTPException(404, "Unknown agent")
     agent = agents[body.agent_id]
@@ -1969,7 +2428,7 @@ async def create_task(body: TaskCreate):
         raise HTTPException(409, "Agent is stopped")
     task_id = str(uuid.uuid4())
     requires = requires_major_deletion_approval(body.prompt) and not body.approved
-    task = Task(id=task_id, prompt=body.prompt, agent_id=body.agent_id, approval_required=requires)
+    task = Task(id=task_id, prompt=body.prompt, agent_id=body.agent_id, approval_required=requires, tenant_id=u["tenant_id"], owner_email=u["email"])
     tasks[task_id] = task
     if requires:
         task.status = "awaiting_approval"
@@ -1980,17 +2439,22 @@ async def create_task(body: TaskCreate):
 
 
 @app.get("/api/tasks", response_model=list[Task])
-async def list_tasks(agent_id: str | None = None):
-    """Return recent real backend tasks, optionally filtered by agent."""
-    rows = [task for task in tasks.values() if agent_id is None or task.agent_id == agent_id]
+async def list_tasks(request: Request, agent_id: str | None = None):
+    """Return recent tasks for the current tenant."""
+    u = current_user(request)
+    rows = [task for task in tasks.values() if (agent_id is None or task.agent_id == agent_id) and (u["is_owner"] or task.tenant_id == u["tenant_id"])]
     return sorted(rows, key=lambda task: task.created_at, reverse=True)[:100]
 
 
 @app.get("/api/tasks/{task_id}", response_model=Task)
-async def get_task(task_id: str):
+async def get_task(task_id: str, request: Request):
+    u = current_user(request)
     if task_id not in tasks:
         raise HTTPException(404, "Unknown task")
-    return tasks[task_id]
+    task = tasks[task_id]
+    if not u["is_owner"] and task.tenant_id != u["tenant_id"]:
+        raise HTTPException(404, "Unknown task")
+    return task
 
 
 @app.get("/api/events")
@@ -2003,6 +2467,9 @@ async def event_stream(
     """Authenticated backend-wide event feed for dashboard clients."""
     if not remote_access_authorized(authorization, x_command_centre_token, request.cookies.get("command_centre_remote_token")):
         raise HTTPException(401, "Authenticated remote access is required for the global event feed")
+    u = current_user(request)
+    if not u["is_owner"]:
+        raise HTTPException(403, "Global event feed is owner-only")
     queue: asyncio.Queue[tuple[int, str]] = asyncio.Queue(maxsize=200)
     global_event_subscribers.add(queue)
 
@@ -2042,16 +2509,22 @@ async def api_audit(
 
 
 @app.post("/api/tasks/{task_id}/stream-ticket")
-async def stream_ticket(task_id: str):
+async def stream_ticket(task_id: str, request: Request):
     """Get a ticket for streaming task updates via WebSocket."""
+    u = current_user(request)
     if task_id not in tasks:
         raise HTTPException(404, "Unknown task")
     task = tasks[task_id]
+    if not u["is_owner"] and task.tenant_id != u["tenant_id"]:
+        raise HTTPException(404, "Unknown task")
     # Generate a unique ticket for this task's WebSocket stream
     import uuid
     ticket = str(uuid.uuid4())
     # Store the ticket associated with the task
-    task.stream_ticket = ticket
+    try:
+        task.stream_ticket = ticket
+    except Exception:
+        pass
     return {"ticket": ticket}
 
 
@@ -2114,10 +2587,13 @@ async def execute_approved_tool(task_id: str) -> None:
 
 
 @app.post("/api/tasks/{task_id}/approval", response_model=Task)
-async def decide(task_id: str, body: ApprovalDecision):
+async def decide(task_id: str, body: ApprovalDecision, request: Request):
+    u = current_user(request)
     if task_id not in tasks:
         raise HTTPException(404, "Unknown task")
     task = tasks[task_id]
+    if not u["is_owner"] and task.tenant_id != u["tenant_id"]:
+        raise HTTPException(404, "Unknown task")
     if task.status != "awaiting_approval":
         raise HTTPException(409, "Task is not awaiting approval")
     if not body.approved:
@@ -2135,14 +2611,364 @@ async def decide(task_id: str, body: ApprovalDecision):
     return task
 
 
+
+# -- Evaluation metrics (tenant-scoped) ---------------------------------------
+
+@app.get("/api/metrics")
+async def api_metrics(request: Request):
+    """Success rate, latency and reuse stats from durable task history."""
+    u = current_user(request)
+    rows = [t for t in tasks.values() if u["is_owner"] or t.tenant_id == u["tenant_id"]]
+    by_status: dict[str, int] = {}
+    by_agent: dict[str, int] = {}
+    durations: list[float] = []
+    for t in rows:
+        by_status[t.status] = by_status.get(t.status, 0) + 1
+        by_agent[t.agent_id] = by_agent.get(t.agent_id, 0) + 1
+        if t.status == "completed" and t.created_at and t.updated_at:
+            durations.append(max(0.0, (t.updated_at - t.created_at).total_seconds()))
+    finished = sum(v for k, v in by_status.items() if k in {"completed", "failed", "cancelled", "rejected"})
+    completed = by_status.get("completed", 0)
+    try:
+        outcomes = await asyncio.to_thread(brain_vector._rows, u["tenant_id"])
+        reuse_hits = sum(int(r.get("hits") or 0) for r in outcomes)
+    except Exception:
+        outcomes, reuse_hits = [], 0
+    return {
+        "tasks_total": len(rows),
+        "by_status": by_status,
+        "by_agent": by_agent,
+        "success_rate": round(completed / finished, 3) if finished else None,
+        "avg_duration_seconds": round(sum(durations) / len(durations), 1) if durations else None,
+        "brain_episodes": len(outcomes),
+        "brain_reuse_hits": reuse_hits,
+    }
+
+
+# -- Agent Playground conversations (tenant-scoped) ---------------------------
+
+def _conversation_messages(value: Any) -> list[dict[str, Any]]:
+    if isinstance(value, list):
+        return [m for m in value if isinstance(m, dict)]
+    if isinstance(value, dict) and isinstance(value.get("messages"), list):
+        return [m for m in value["messages"] if isinstance(m, dict)]
+    return []
+
+
+def _t3_thread_messages(thread_id: str, limit: int = 80) -> list[dict[str, Any]]:
+    """Fallback transcript for agents whose chat lives only in a T3 thread."""
+    import subprocess
+
+    binary = os.getenv("COMMAND_CENTRE_T3_BIN", "/home/ubuntu/.local/bin/t3")
+    try:
+        result = subprocess.run(
+            [binary, "thread", "show", thread_id, "--json", "--messages", str(limit)],
+            capture_output=True, text=True, timeout=60,
+        )
+        if result.returncode != 0:
+            return []
+        data = json.loads(result.stdout or "{}")
+    except Exception:
+        return []
+    rows: list[dict[str, Any]] = []
+    for m in data.get("messages") or []:
+        if not isinstance(m, dict):
+            continue
+        text = str(m.get("text") or "").strip()
+        if text:
+            rows.append({"role": "assistant" if m.get("role") == "assistant" else "user", "text": text[:12000]})
+    return rows
+
+
+@app.get("/api/playground/conversations")
+async def playground_conversations(request: Request, agent_id: str = ""):
+    u = current_user(request)
+    data = store.read_json("playground_conversations.json", {}) or {}
+    row = (data.get(u["tenant_id"]) or {}) if isinstance(data, dict) else {}
+    if not isinstance(row, dict):
+        row = {}
+    threads = store.read_json("t3_agent_threads.json", {}) or {}
+    if not isinstance(threads, dict):
+        threads = {}
+    if agent_id:
+        msgs = _conversation_messages(row.get(agent_id))
+        origin = "hivedeck"
+        if not msgs and threads.get(agent_id):
+            msgs = await asyncio.to_thread(_t3_thread_messages, str(threads[agent_id]))
+            origin = "t3"
+        return {"agent_id": agent_id, "messages": msgs, "origin": origin}
+    items = []
+    seen = set()
+    for aid, value in row.items():
+        msgs = _conversation_messages(value)
+        seen.add(aid)
+        items.append({
+            "agent_id": aid,
+            "count": len(msgs),
+            "updated_at": value.get("updated_at") if isinstance(value, dict) else "",
+            "last_text": str(msgs[-1].get("text") or "")[:160] if msgs else "",
+        })
+    # Agents that only have a T3 thread must still be visible in the list,
+    # unless the user explicitly deleted that conversation.
+    deleted = store.read_json("playground_deleted.json", {}) or {}
+    deleted_ids = set(deleted.get(u["tenant_id"]) or []) if isinstance(deleted, dict) else set()
+    for aid, tid in threads.items():
+        if aid in seen or aid in deleted_ids:
+            continue
+        items.append({"agent_id": aid, "count": 0, "updated_at": "", "last_text": "T3 thread (not saved in Hivedeck yet)", "t3_thread": str(tid)})
+    items.sort(key=lambda x: str(x.get("updated_at") or ""), reverse=True)
+    return {"conversations": items}
+
+
+@app.delete("/api/playground/conversations")
+async def playground_conversations_delete(request: Request, agent_id: str = ""):
+    if not agent_id:
+        raise HTTPException(400, "agent_id is required")
+    u = current_user(request)
+    data = store.read_json("playground_conversations.json", {}) or {}
+    if isinstance(data, dict):
+        tenant = dict(data.get(u["tenant_id"]) or {})
+        tenant.pop(agent_id, None)
+        data[u["tenant_id"]] = tenant
+        store.write_json("playground_conversations.json", data)
+    deleted = store.read_json("playground_deleted.json", {}) or {}
+    if not isinstance(deleted, dict):
+        deleted = {}
+    ids = list(deleted.get(u["tenant_id"]) or [])
+    if agent_id not in ids:
+        ids.append(agent_id)
+    deleted[u["tenant_id"]] = ids
+    store.write_json("playground_deleted.json", deleted)
+    return {"ok": True, "agent_id": agent_id}
+
+
+@app.post("/api/playground/conversations")
+async def playground_conversations_save(request: Request, body: dict[str, Any] = Body(default={})):
+    u = current_user(request)
+    agent_id = str(body.get("agent_id") or "").strip()
+    if not agent_id:
+        raise HTTPException(400, "agent_id is required")
+    messages = body.get("messages") if isinstance(body.get("messages"), list) else []
+    clean = []
+    for m in messages[:500]:
+        if isinstance(m, dict):
+            row = {"role": "assistant" if m.get("role") == "assistant" else "user", "text": str(m.get("text") or "")[:12000]}
+            if isinstance(m.get("trace"), list):
+                row["trace"] = m["trace"][:200]
+            clean.append(row)
+    data = store.read_json("playground_conversations.json", {}) or {}
+    if not isinstance(data, dict):
+        data = {}
+    tenant = dict(data.get(u["tenant_id"]) or {})
+    tenant[agent_id] = {"messages": clean, "updated_at": store.now_iso()}
+    data[u["tenant_id"]] = tenant
+    store.write_json("playground_conversations.json", data)
+    deleted = store.read_json("playground_deleted.json", {}) or {}
+    if isinstance(deleted, dict) and u["tenant_id"] in deleted:
+        deleted[u["tenant_id"]] = [x for x in deleted[u["tenant_id"]] if x != agent_id]
+        store.write_json("playground_deleted.json", deleted)
+    return {"ok": True, "agent_id": agent_id, "messages": clean}
+
+
+# -- Second Brain (tenant-scoped) --------------------------------------------
+
+@app.get("/api/brain")
+async def brain_view(request: Request, q: str = ""):
+    tid = (getattr(request.state, "user", None) or {}).get("tenant_id")
+    return await asyncio.to_thread(second_brain.view, q, tid)
+
+
+@app.get("/api/brain/search")
+async def brain_search(request: Request, q: str = "", limit: int = 5):
+    """Vector-like retrieval over prior task outcomes (what the orchestrator uses)."""
+    tid = (getattr(request.state, "user", None) or {}).get("tenant_id")
+    if not q.strip():
+        raise HTTPException(400, "q is required")
+    hits = await asyncio.to_thread(brain_vector.search, q, tid, max(1, min(limit, 20)))
+    return {"query": q, "hits": hits, "count": len(hits)}
+
+
+@app.post("/api/brain/backfill")
+async def brain_backfill(request: Request):
+    """Import legacy auto-captured task facts into the reusable vector store."""
+    tid = (getattr(request.state, "user", None) or {}).get("tenant_id")
+    added = await asyncio.to_thread(brain_vector.backfill_from_facts, tid)
+    return {"ok": True, "added": added}
+
+
+@app.get("/api/brain/notes/{area}/{note_id}")
+async def brain_read_note(area: str, note_id: str, request: Request):
+    tid = (getattr(request.state, "user", None) or {}).get("tenant_id")
+    try:
+        return await asyncio.to_thread(second_brain.read_note, area, note_id, tid)
+    except FileNotFoundError as exc:
+        raise HTTPException(404, str(exc))
+
+
+@app.post("/api/brain/remember")
+async def brain_remember(request: Request, body: dict[str, Any] = Body(default={})):
+    tid = (getattr(request.state, "user", None) or {}).get("tenant_id")
+    try:
+        fact = await asyncio.to_thread(
+            second_brain.remember,
+            str(body.get("text") or ""),
+            str(body.get("kind") or "fact"),
+            str(body.get("source") or "manual"),
+            body.get("tags") if isinstance(body.get("tags"), list) else [],
+            tid,
+        )
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+    return {"ok": True, "fact": fact, "brain": await asyncio.to_thread(second_brain.view, "", tid)}
+
+
+@app.post("/api/brain/ingest")
+async def brain_ingest(request: Request, body: dict[str, Any] = Body(default={})):
+    tid = (getattr(request.state, "user", None) or {}).get("tenant_id")
+    try:
+        result = await asyncio.to_thread(
+            second_brain.ingest,
+            str(body.get("title") or "Untitled"),
+            str(body.get("content") or ""),
+            bool(body.get("remember", True)),
+            tid,
+        )
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+    return {"ok": True, **result, "brain": await asyncio.to_thread(second_brain.view, "", tid)}
+
+
+@app.post("/api/brain/notes")
+async def brain_write_note(request: Request, body: dict[str, Any] = Body(default={})):
+    tid = (getattr(request.state, "user", None) or {}).get("tenant_id")
+    try:
+        note = await asyncio.to_thread(
+            second_brain.write_note,
+            str(body.get("area") or "sources"),
+            str(body.get("title") or ""),
+            str(body.get("content") or ""),
+            tid,
+        )
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+    return {"ok": True, "note": note, "brain": await asyncio.to_thread(second_brain.view, "", tid)}
+
+
+# -- Browser control (tenant-scoped; brain on EC2, execution local/agent-capable) --
+
+@app.get("/api/browser/status")
+async def api_browser_status(request: Request):
+    u = current_user(request)
+    return await asyncio.to_thread(browser_control.status, u["tenant_id"])
+
+
+@app.post("/api/browser/session/start")
+async def api_browser_start(request: Request, body: dict[str, Any] = Body(default={})):
+    u = current_user(request)
+    try:
+        return await browser_control.start_session(u["tenant_id"], str(body.get("url") or ""))
+    except WorkerError as exc:
+        raise HTTPException(400, str(exc))
+
+
+@app.post("/api/browser/session/{session_id}/close")
+async def api_browser_close(session_id: str, request: Request):
+    u = current_user(request)
+    try:
+        return await browser_control.close_session(session_id, u["tenant_id"])
+    except WorkerError as exc:
+        raise HTTPException(400, str(exc))
+
+
+@app.post("/api/browser/session/{session_id}/navigate")
+async def api_browser_navigate(session_id: str, request: Request, body: dict[str, Any] = Body(default={})):
+    u = current_user(request)
+    try:
+        return await browser_control.navigate(session_id, u["tenant_id"], str(body.get("url") or ""))
+    except WorkerError as exc:
+        raise HTTPException(400, str(exc))
+
+
+@app.get("/api/browser/session/{session_id}/screenshot")
+async def api_browser_screenshot(session_id: str, request: Request, full: bool = False):
+    u = current_user(request)
+    try:
+        return await browser_control.screenshot(session_id, u["tenant_id"], full_page=full)
+    except WorkerError as exc:
+        raise HTTPException(400, str(exc))
+
+
+@app.post("/api/browser/session/{session_id}/click")
+async def api_browser_click(session_id: str, request: Request, body: dict[str, Any] = Body(default={})):
+    u = current_user(request)
+    try:
+        return await browser_control.click(session_id, u["tenant_id"], selector=body.get("selector"), text=body.get("text"))
+    except WorkerError as exc:
+        raise HTTPException(400, str(exc))
+
+
+@app.post("/api/browser/session/{session_id}/type")
+async def api_browser_type(session_id: str, request: Request, body: dict[str, Any] = Body(default={})):
+    u = current_user(request)
+    try:
+        return await browser_control.type_text(session_id, u["tenant_id"], str(body.get("text") or ""), selector=body.get("selector"), press_enter=bool(body.get("press_enter")))
+    except WorkerError as exc:
+        raise HTTPException(400, str(exc))
+
+
+@app.post("/api/browser/session/{session_id}/inspect")
+async def api_browser_inspect(session_id: str, request: Request, body: dict[str, Any] = Body(default={})):
+    u = current_user(request)
+    try:
+        return await browser_control.inspect_dom(session_id, u["tenant_id"], str(body.get("selector") or "body"))
+    except WorkerError as exc:
+        raise HTTPException(400, str(exc))
+
+
+@app.post("/api/browser/session/{session_id}/pick")
+async def api_browser_pick(session_id: str, request: Request, body: dict[str, Any] = Body(default={})):
+    u = current_user(request)
+    try:
+        return await browser_control.pick_at(session_id, u["tenant_id"], float(body.get("x") or 0), float(body.get("y") or 0))
+    except WorkerError as exc:
+        raise HTTPException(400, str(exc))
+
+@app.post("/api/browser/session/{session_id}/back")
+async def api_browser_back(session_id: str, request: Request):
+    u = current_user(request)
+    try:
+        return await browser_control.go_back(session_id, u["tenant_id"])
+    except WorkerError as exc:
+        raise HTTPException(400, str(exc))
+
+
+@app.post("/api/browser/session/{session_id}/forward")
+async def api_browser_forward(session_id: str, request: Request):
+    u = current_user(request)
+    try:
+        return await browser_control.go_forward(session_id, u["tenant_id"])
+    except WorkerError as exc:
+        raise HTTPException(400, str(exc))
+
+
+@app.post("/api/browser/session/{session_id}/reload")
+async def api_browser_reload(session_id: str, request: Request):
+    u = current_user(request)
+    try:
+        return await browser_control.reload_page(session_id, u["tenant_id"])
+    except WorkerError as exc:
+        raise HTTPException(400, str(exc))
+
 # -- Machine monitoring & control (local + future remote machines) --
 
 @app.get("/api/machines")
-async def api_machines():
-    machines = machine_control.list_machines()
-    # annotate with quick stats for the local machine
+async def api_machines(request: Request):
+    u = current_user(request)
+    owner_email = None if u["is_owner"] else u["tenant_id"]
+    machines = machine_control.list_machines(owner_email)
+    # annotate with quick stats for the local machine (owner only - it's the physical host)
     for m in machines:
-        if m.get("kind") == "this_pc":
+        if m.get("kind") == "this_pc" and u["is_owner"]:
             try:
                 vm = psutil.virtual_memory()
                 m["cpu_percent"] = psutil.cpu_percent(interval=None)
@@ -2155,29 +2981,36 @@ async def api_machines():
 
 
 @app.get("/api/machines/{machine_id}/audio")
-async def api_machine_audio(machine_id: str):
+async def api_machine_audio(machine_id: str, request: Request):
     """Read the audio endpoint of a connected machine (local or LAN-reachable)."""
+    u = current_user(request)
+    owner_email = None if u["is_owner"] else u["tenant_id"]
     try:
-        return await asyncio.to_thread(machine_control.audio_state, machine_id)
+        return await asyncio.to_thread(machine_control.audio_state, machine_id, owner_email)
     except WorkerError as exc:
         raise HTTPException(400, str(exc))
 
 
 @app.post("/api/machines/{machine_id}/audio")
-async def api_machine_audio_set(machine_id: str, body: dict[str, Any] = Body(default={})):
+async def api_machine_audio_set(machine_id: str, request: Request, body: dict[str, Any] = Body(default={})):
     """Set volume and/or mute on a connected machine."""
+    u = current_user(request)
+    owner_email = None if u["is_owner"] else u["tenant_id"]
     volume = body.get("volume")
     muted = body.get("muted")
     try:
         return await asyncio.to_thread(
-            machine_control.set_audio, machine_id, volume=volume, muted=muted
+            machine_control.set_audio, machine_id, volume=volume, muted=muted, owner_email=owner_email
         )
     except WorkerError as exc:
         raise HTTPException(400, str(exc))
 
 
 @app.get("/api/machines/{machine_id}/processes")
-async def api_machine_processes(machine_id: str, q: str = "", limit: int = 300):
+async def api_machine_processes(request: Request, machine_id: str, q: str = "", limit: int = 300):
+    u = current_user(request)
+    if not u["is_owner"]:
+        raise HTTPException(403, "Only the owner can control the local machine")
     if machine_id != "local":
         raise HTTPException(404, "Only the local machine is available right now")
     procs = await asyncio.to_thread(machine_control.list_processes, q, limit)
@@ -2185,7 +3018,10 @@ async def api_machine_processes(machine_id: str, q: str = "", limit: int = 300):
 
 
 @app.post("/api/machines/{machine_id}/processes/{pid}/kill")
-async def api_machine_kill_process(machine_id: str, pid: int):
+async def api_machine_kill_process(request: Request, machine_id: str, pid: int):
+    u = current_user(request)
+    if not u["is_owner"]:
+        raise HTTPException(403, "Only the owner can control the local machine")
     if machine_id != "local":
         raise HTTPException(404, "Only the local machine is available right now")
     try:
@@ -2197,14 +3033,20 @@ async def api_machine_kill_process(machine_id: str, pid: int):
 
 
 @app.get("/api/machines/{machine_id}/browser/tabs")
-async def api_machine_browser_tabs(machine_id: str):
+async def api_machine_browser_tabs(request: Request, machine_id: str):
+    u = current_user(request)
+    if not u["is_owner"]:
+        raise HTTPException(403, "Only the owner can control the local machine")
     if machine_id != "local":
         raise HTTPException(404, "Only the local machine is available right now")
     return await asyncio.to_thread(machine_control.list_browser_tabs)
 
 
 @app.get("/api/machines/{machine_id}/workspace")
-async def api_machine_workspace(machine_id: str):
+async def api_machine_workspace(request: Request, machine_id: str):
+    u = current_user(request)
+    if not u["is_owner"]:
+        raise HTTPException(403, "Only the owner can control the local machine")
     if machine_id != "local":
         raise HTTPException(404, "Only the local machine is available right now")
     task_rows = [task.model_dump(mode="json") for task in tasks.values()]
@@ -2212,7 +3054,10 @@ async def api_machine_workspace(machine_id: str):
 
 
 @app.get("/api/machines/{machine_id}/windows")
-async def api_machine_windows(machine_id: str):
+async def api_machine_windows(request: Request, machine_id: str):
+    u = current_user(request)
+    if not u["is_owner"]:
+        raise HTTPException(403, "Only the owner can control the local machine")
     if machine_id != "local":
         raise HTTPException(404, "Only the local machine is available right now")
     try:
@@ -2223,7 +3068,10 @@ async def api_machine_windows(machine_id: str):
 
 
 @app.post("/api/machines/{machine_id}/windows/{handle}/{action}")
-async def api_machine_window_action(machine_id: str, handle: int, action: str):
+async def api_machine_window_action(request: Request, machine_id: str, handle: int, action: str):
+    u = current_user(request)
+    if not u["is_owner"]:
+        raise HTTPException(403, "Only the owner can control the local machine")
     if machine_id != "local":
         raise HTTPException(404, "Only the local machine is available right now")
     try:
@@ -2237,6 +3085,9 @@ async def api_machine_window_action(machine_id: str, handle: int, action: str):
 @app.post("/api/machines/{machine_id}/windows/{handle}/layout")
 async def api_machine_window_layout(machine_id: str, handle: int, body: dict[str, Any] = Body(default={})):
     """Move one window into a slot (left, right, full, ...) of its screen."""
+    u = current_user(request)
+    if not u["is_owner"]:
+        raise HTTPException(403, "Only the owner can control the local machine")
     if machine_id != "local":
         raise HTTPException(404, "Only the local machine is available right now")
     try:
@@ -2248,8 +3099,11 @@ async def api_machine_window_layout(machine_id: str, handle: int, body: dict[str
 
 
 @app.get("/api/machines/{machine_id}/windows/{handle}/thumb")
-async def api_machine_window_thumb(machine_id: str, handle: int):
+async def api_machine_window_thumb(request: Request, machine_id: str, handle: int):
     """A JPEG of just this window, cropped from the desktop capture."""
+    u = current_user(request)
+    if not u["is_owner"]:
+        raise HTTPException(403, "Only the owner can control the local machine")
     if machine_id != "local":
         raise HTTPException(404, "Only the local machine is available right now")
     try:
@@ -2266,7 +3120,10 @@ async def api_machine_window_thumb(machine_id: str, handle: int):
 
 
 @app.get("/api/machines/{machine_id}/window-layouts")
-async def api_machine_window_layouts(machine_id: str):
+async def api_machine_window_layouts(request: Request, machine_id: str):
+    u = current_user(request)
+    if not u["is_owner"]:
+        raise HTTPException(403, "Only the owner can control the local machine")
     if machine_id != "local":
         raise HTTPException(404, "Only the local machine is available right now")
     return {
@@ -2277,6 +3134,9 @@ async def api_machine_window_layouts(machine_id: str):
 
 @app.post("/api/machines/{machine_id}/window-layouts")
 async def api_machine_window_layouts_action(machine_id: str, body: dict[str, Any] = Body(default={})):
+    u = current_user(request)
+    if not u["is_owner"]:
+        raise HTTPException(403, "Only the owner can control the local machine")
     if machine_id != "local":
         raise HTTPException(404, "Only the local machine is available right now")
     action = str(body.get("action") or "").strip()
@@ -2294,7 +3154,10 @@ async def api_machine_window_layouts_action(machine_id: str, body: dict[str, Any
 
 
 @app.get("/api/machines/{machine_id}/window-spaces")
-async def api_machine_window_spaces(machine_id: str):
+async def api_machine_window_spaces(request: Request, machine_id: str):
+    u = current_user(request)
+    if not u["is_owner"]:
+        raise HTTPException(403, "Only the owner can control the local machine")
     if machine_id != "local":
         raise HTTPException(404, "Only the local machine is available right now")
     return {"spaces": await asyncio.to_thread(window_control.list_spaces)}
@@ -2302,6 +3165,9 @@ async def api_machine_window_spaces(machine_id: str):
 
 @app.post("/api/machines/{machine_id}/window-spaces")
 async def api_machine_window_spaces_action(machine_id: str, body: dict[str, Any] = Body(default={})):
+    u = current_user(request)
+    if not u["is_owner"]:
+        raise HTTPException(403, "Only the owner can control the local machine")
     if machine_id != "local":
         raise HTTPException(404, "Only the local machine is available right now")
     action = str(body.get("action") or "").strip()
@@ -2318,8 +3184,11 @@ async def api_machine_window_spaces_action(machine_id: str, body: dict[str, Any]
 
 
 @app.get("/api/machines/{machine_id}/windows/{handle}/controls")
-async def api_machine_window_controls(machine_id: str, handle: int):
+async def api_machine_window_controls(request: Request, machine_id: str, handle: int):
     """Return the real UI Automation descendants of a visible window."""
+    u = current_user(request)
+    if not u["is_owner"]:
+        raise HTTPException(403, "Only the owner can control the local machine")
     if machine_id != "local":
         raise HTTPException(404, "Only the local machine is available right now")
     try:
@@ -2332,6 +3201,9 @@ async def api_machine_window_controls(machine_id: str, handle: int):
 @app.post("/api/machines/{machine_id}/windows/{handle}/controls/invoke")
 async def api_machine_window_control_invoke(machine_id: str, handle: int, body: dict[str, Any] = Body(default={})): 
     """Invoke or set a named UI Automation control; no arbitrary shell input."""
+    u = current_user(request)
+    if not u["is_owner"]:
+        raise HTTPException(403, "Only the owner can control the local machine")
     if machine_id != "local":
         raise HTTPException(404, "Only the local machine is available right now")
     name = str(body.get("name") or "").strip()
@@ -2351,6 +3223,9 @@ async def api_machine_window_control_invoke(machine_id: str, handle: int, body: 
 
 @app.post("/api/machines/{machine_id}/browser/tabs/close")
 async def api_machine_browser_close_tab(machine_id: str, body: dict[str, Any] = Body(default={})):
+    u = current_user(request)
+    if not u["is_owner"]:
+        raise HTTPException(403, "Only the owner can control the local machine")
     if machine_id != "local":
         raise HTTPException(404, "Only the local machine is available right now")
     target_id = str(body.get("id") or body.get("target_id") or "").strip()
@@ -2361,7 +3236,10 @@ async def api_machine_browser_close_tab(machine_id: str, body: dict[str, Any] = 
 
 
 @app.get("/api/machines/{machine_id}/screen.jpg")
-async def api_machine_screen(machine_id: str, quality: int = 55, width: int = 1280):
+async def api_machine_screen(request: Request, machine_id: str, quality: int = 55, width: int = 1280):
+    u = current_user(request)
+    if not u["is_owner"]:
+        raise HTTPException(403, "Only the owner can control the local machine")
     if machine_id != "local":
         raise HTTPException(404, "Only the local machine is available right now")
     try:
@@ -2373,7 +3251,10 @@ async def api_machine_screen(machine_id: str, quality: int = 55, width: int = 12
 
 
 @app.get("/api/machines/{machine_id}/remote-desktop")
-async def api_machine_remote_desktop(machine_id: str):
+async def api_machine_remote_desktop(request: Request, machine_id: str):
+    u = current_user(request)
+    if not u["is_owner"]:
+        raise HTTPException(403, "Only the owner can control the local machine")
     if machine_id != "local":
         raise HTTPException(404, "Only the local machine is available right now")
     return await asyncio.to_thread(machine_control.remote_desktop_status)
@@ -2629,6 +3510,9 @@ async def api_machine_virtual_input(
     x_command_centre_token: str | None = Header(default=None),
 ):
     """Inject virtual input only for an explicitly authenticated remote client."""
+    u = current_user(request)
+    if not u["is_owner"]:
+        raise HTTPException(403, "Only the owner can control the local machine")
     if machine_id != "local":
         raise HTTPException(404, "Only the local machine is available right now")
     if not remote_access_authorized(authorization, x_command_centre_token, request.cookies.get("command_centre_remote_token")):

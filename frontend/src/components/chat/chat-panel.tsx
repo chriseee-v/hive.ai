@@ -4,10 +4,9 @@ import { supabase } from "@/integrations/supabase/client";
 import { addMessage, createThread, touchThread, type Msg } from "@/lib/chat-data";
 import { cn } from "@/lib/utils";
 import { AgentWorkflow, type AgentPhase } from "@/components/ui/ai-thinking-and-tool-calls";
+import { commandCentreApi } from "@/lib/command-centre-api";
 
-const API = typeof window !== "undefined"
-  ? `${window.location.protocol}//${window.location.hostname}:${import.meta.env["VITE_COMMAND_CENTRE_API_PORT"] ?? "8001"}`
-  : (import.meta.env["VITE_COMMAND_CENTRE_API"] ?? "http://127.0.0.1:8001");
+const API = commandCentreApi();
 
 type Task = { id: string; prompt: string; status: string; agent_id?: string; mode?: string; result?: string; error?: string; approval_required?: boolean; tool_proposal?: { tool: string; arguments: Record<string, unknown> } | null; plan?: string[]; reason?: string };
 type EventRow = { id: string; title: string; text: string; state: "running" | "completed" | "failed" };
@@ -65,6 +64,9 @@ export function ChatPanel({ threadId, setThread }: { threadId: string | undefine
   const [stopping, setStopping] = useState(false);
   const [approvalBusy, setApprovalBusy] = useState(false);
   const [recording, setRecording] = useState(false);
+  const recorderRef = useRef<MediaRecorder | null>(null);
+  const chunksRef = useRef<Blob[]>([]);
+  const useRecorderRef = useRef(false);
   const [history, setHistory] = useState<Msg[]>([]);
   const [historyReady, setHistoryReady] = useState(false);
   const [historyUser, setHistoryUser] = useState(false);
@@ -202,7 +204,68 @@ export function ChatPanel({ threadId, setThread }: { threadId: string | undefine
     } catch (reason) { setError(reason instanceof Error ? reason.message : "Could not stop the task."); }
     finally { setStopping(false); }
   }
-  function talk() { const Speech = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition; if (!Speech) return setError("Voice input is unavailable in this browser."); const recognition = new Speech(); recognition.onstart = () => setRecording(true); recognition.onend = () => setRecording(false); recognition.onresult = (e: any) => setPrompt((v) => `${v}${v ? " " : ""}${e.results[0][0].transcript}`); recognition.start(); }
+  async function transcribeBlob(blob: Blob) {
+    const res = await fetch(`${API}/api/voice/transcribe`, { method: "POST", headers: { "Content-Type": blob.type || "audio/webm" }, body: blob });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error((data as any)?.detail || "Transcription failed");
+    return String((data as any)?.text || "").trim();
+  }
+
+  async function talkWithRecorder() {
+    if (recorderRef.current) { try { recorderRef.current.stop(); } catch {} return; }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const mime = MediaRecorder.isTypeSupported("audio/webm;codecs=opus") ? "audio/webm;codecs=opus" : MediaRecorder.isTypeSupported("audio/webm") ? "audio/webm" : "";
+      const rec = mime ? new MediaRecorder(stream, { mimeType: mime }) : new MediaRecorder(stream);
+      chunksRef.current = [];
+      recorderRef.current = rec;
+      setRecording(true); setError("");
+      rec.ondataavailable = (e) => { if (e.data?.size) chunksRef.current.push(e.data); };
+      rec.onerror = () => { setRecording(false); recorderRef.current = null; stream.getTracks().forEach((t) => t.stop()); setError("Audio recording failed."); };
+      rec.onstop = async () => {
+        recorderRef.current = null; setRecording(false); stream.getTracks().forEach((t) => t.stop());
+        const blob = new Blob(chunksRef.current, { type: rec.mimeType || "audio/webm" }); chunksRef.current = [];
+        if (blob.size < 1000) { setError("No audio captured."); return; }
+        try {
+          const text = await transcribeBlob(blob);
+          if (text) setPrompt((v) => `${v}${v ? " " : ""}${text}`);
+          else setError("No speech detected in recording.");
+        } catch (reason) { setError(reason instanceof Error ? reason.message : "Transcription failed."); }
+      };
+      rec.start();
+      window.setTimeout(() => { if (recorderRef.current === rec && rec.state === "recording") try { rec.stop(); } catch {} }, 8000);
+    } catch (reason) { recorderRef.current = null; setRecording(false); setError(reason instanceof Error ? reason.message : "Could not access microphone."); }
+  }
+
+  function talk() {
+    const Speech = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
+    if (!Speech || useRecorderRef.current) { void talkWithRecorder(); return; }
+    try {
+      const recognition = new Speech();
+      recognition.lang = "en-US";
+      recognition.interimResults = false;
+      recognition.onstart = () => { setRecording(true); setError(""); };
+      recognition.onend = () => setRecording(false);
+      recognition.onerror = (event: any) => {
+        setRecording(false);
+        const code = String(event?.error || "unknown");
+        if (code === "not-allowed" || code === "service-not-allowed") setError("Microphone permission was blocked. Allow mic access for this site and try again.");
+        else if (code === "no-speech") setError("No speech was heard. Try again.");
+        else if (code === "audio-capture") setError("No microphone was found.");
+        else if (code === "network") { useRecorderRef.current = true; setError("Browser speech service unavailable. Switched to local recording fallback — tap mic again to record (auto-stops after 8s)."); }
+        else if (code !== "aborted") setError(`Voice input failed (${code}).`);
+      };
+      recognition.onresult = (e: any) => {
+        const transcript = String(e.results?.[0]?.[0]?.transcript || "").trim();
+        if (transcript) setPrompt((v) => `${v}${v ? " " : ""}${transcript}`);
+      };
+      recognition.start();
+    } catch (reason) {
+      setRecording(false);
+      useRecorderRef.current = true;
+      setError("Browser speech failed; switched to local recording fallback. Tap mic again to record.");
+    }
+  }
 
   const showWorkflow = Boolean(task?.tool_proposal || task?.approval_required || task?.agent_id === "hybrid" || task?.mode === "windows_desktop" || task?.mode === "local_tool");
   const status = busy ? "Planning" : task?.status?.replaceAll("_", " ") ?? (connected ? "Ready" : "Backend offline");

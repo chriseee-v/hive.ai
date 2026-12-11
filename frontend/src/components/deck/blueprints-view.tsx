@@ -2,11 +2,9 @@ import { DeckButton } from "@/components/deck/deck-button";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { cn } from "@/lib/utils";
 import { pill } from "@/components/deck/parts";
+import { commandCentreApi } from "@/lib/command-centre-api";
 
-const API =
-  typeof window !== "undefined"
-    ? `${window.location.protocol}//${window.location.hostname}:${import.meta.env["VITE_COMMAND_CENTRE_API_PORT"] ?? "8001"}`
-    : (import.meta.env["VITE_COMMAND_CENTRE_API"] ?? "http://127.0.0.1:8001");
+const API = commandCentreApi();
 
 type BlueprintSummary = {
   id: string;

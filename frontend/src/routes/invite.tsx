@@ -13,10 +13,9 @@ export const Route = createFileRoute("/invite")({
   component: InvitePage,
 });
 
-const API =
-  typeof window !== "undefined"
-    ? `${window.location.protocol}//${window.location.hostname}:${import.meta.env["VITE_COMMAND_CENTRE_API_PORT"] ?? "8001"}`
-    : "http://127.0.0.1:8001";
+import { commandCentreApi } from "@/lib/command-centre-api";
+
+const API = commandCentreApi();
 const TOKEN_KEY = "hivedeck_invite_token";
 
 async function call<T>(path: string, init?: RequestInit): Promise<T> {

@@ -40,7 +40,7 @@ PAIRING_CODE = os.getenv("PAIRING_CODE", "").strip()
 DEVICE_NAME = os.getenv("DEVICE_NAME", socket.gethostname())
 DEVICE_DESCRIPTION = os.getenv("DEVICE_DESCRIPTION", "")
 CAPABILITIES = [c.strip() for c in os.getenv(
-    "DEVICE_CAPABILITIES", "status,shell,windows,hivedeck,ps5,music,lights"
+    "DEVICE_CAPABILITIES", "status,shell,windows,hivedeck,ps5,music,lights,browser"
 ).split(",") if c.strip()]
 SHELL_TIMEOUT = int(os.getenv("SHELL_TIMEOUT", "120"))
 HEARTBEAT = max(5, int(os.getenv("AGENT_HEARTBEAT_SECONDS", "15")))
@@ -166,6 +166,105 @@ async def _ps5(payload: dict, client: httpx.AsyncClient) -> dict:
     except Exception as exc:
         return {"error": f"PS5 proxy failed: {exc}"}
 
+
+
+# --- browser control (local Playwright, no relay) ----------------------------
+_browser = {"pw": None, "browser": None, "context": None, "page": None}
+
+
+async def _browser_ensure():
+    if _browser["page"] is not None:
+        return _browser["page"]
+    try:
+        from playwright.async_api import async_playwright
+    except Exception as exc:
+        raise RuntimeError("Playwright not installed on this PC. Run: pip install playwright && python -m playwright install chromium") from exc
+    pw = await async_playwright().start()
+    browser = await pw.chromium.launch(headless=True)
+    context = await browser.new_context(viewport={"width": 1280, "height": 800})
+    page = await context.new_page()
+    _browser.update({"pw": pw, "browser": browser, "context": context, "page": page})
+    return page
+
+
+async def _browser_action(payload: dict) -> dict:
+    op = str(payload.get("op") or "status")
+    try:
+        if op == "status":
+            page = _browser["page"]
+            return {"active": bool(page), "url": page.url if page else "", "title": await page.title() if page else ""}
+        if op == "close":
+            for k in ("context","browser"):
+                obj = _browser.get(k)
+                if obj:
+                    try: await obj.close()
+                    except Exception: pass
+            pw = _browser.get("pw")
+            if pw:
+                try: await pw.stop()
+                except Exception: pass
+            _browser.update({"pw": None, "browser": None, "context": None, "page": None})
+            return {"ok": True, "active": False}
+        page = await _browser_ensure()
+        if op == "navigate":
+            url = str(payload.get("url") or "").strip()
+            if not url: return {"error": "url required"}
+            if not url.startswith("http"): url = "https://" + url
+            try:
+                await page.goto(url, wait_until="domcontentloaded", timeout=15000)
+            except Exception:
+                pass
+            return {"ok": True, "url": page.url, "title": await page.title()}
+        if op == "back":
+            try: await page.go_back(wait_until="domcontentloaded", timeout=10000)
+            except Exception: pass
+            return {"ok": True, "url": page.url, "title": await page.title()}
+        if op == "forward":
+            try: await page.go_forward(wait_until="domcontentloaded", timeout=10000)
+            except Exception: pass
+            return {"ok": True, "url": page.url, "title": await page.title()}
+        if op == "reload":
+            try: await page.reload(wait_until="domcontentloaded", timeout=10000)
+            except Exception: pass
+            return {"ok": True, "url": page.url, "title": await page.title()}
+        if op == "screenshot":
+            quality = max(30, min(90, int(payload.get("quality") or 55)))
+            data = await page.screenshot(full_page=bool(payload.get("full")), type="jpeg", quality=quality)
+            import base64
+            return {"ok": True, "url": page.url, "title": await page.title(), "mime": "image/jpeg", "base64": base64.b64encode(data).decode("ascii")}
+        if op == "click":
+            selector = payload.get("selector"); text = payload.get("text")
+            x = payload.get("x"); y = payload.get("y")
+            if x is not None and y is not None:
+                await page.mouse.click(float(x), float(y))
+            elif selector: await page.click(str(selector), timeout=8000)
+            elif text: await page.get_by_text(str(text), exact=False).first.click(timeout=8000)
+            else: return {"error": "selector, text, or x/y required"}
+            return {"ok": True, "url": page.url, "title": await page.title()}
+        if op == "scroll":
+            await page.mouse.wheel(float(payload.get("deltaX") or 0), float(payload.get("deltaY") or 0))
+            return {"ok": True, "url": page.url, "title": await page.title()}
+        if op == "press":
+            key = str(payload.get("key") or "")
+            if not key: return {"error": "key required"}
+            await page.keyboard.press(key)
+            return {"ok": True, "url": page.url, "title": await page.title()}
+        if op == "type":
+            selector = payload.get("selector"); text = str(payload.get("text") or "")
+            if selector: await page.fill(str(selector), text, timeout=8000)
+            else: await page.keyboard.type(text)
+            if payload.get("press_enter"): await page.keyboard.press("Enter")
+            return {"ok": True, "url": page.url, "title": await page.title()}
+        if op == "inspect":
+            selector = str(payload.get("selector") or "body")
+            result = await page.evaluate("""(selector) => { const el=document.querySelector(selector); if(!el) return {found:false,selector}; const r=el.getBoundingClientRect(); const attrs={}; for(const a of (el.attributes||[])) attrs[a.name]=a.value; return {found:true,selector,tag:el.tagName.toLowerCase(),id:el.id||null,classes:Array.from(el.classList||[]),text:(el.innerText||el.textContent||'').trim().slice(0,500),outerHTML:(el.outerHTML||'').slice(0,1200),attrs,box:{x:r.x,y:r.y,width:r.width,height:r.height}}; }""", selector)
+            return {"ok": True, "url": page.url, "title": await page.title(), "element": result}
+        if op == "pick":
+            result = await page.evaluate("""({x,y}) => { const el=document.elementFromPoint(x,y); if(!el) return {found:false}; const r=el.getBoundingClientRect(); let sel=el.tagName.toLowerCase(); if(el.id) sel='#'+CSS.escape(el.id); else if(el.getAttribute('data-testid')) sel=`[data-testid="${el.getAttribute('data-testid')}"]`; else if(el.classList.length) sel+='.'+Array.from(el.classList).slice(0,2).map(c=>CSS.escape(c)).join('.'); return {found:true,selector:sel,tag:el.tagName.toLowerCase(),id:el.id||null,classes:Array.from(el.classList||[]),text:(el.innerText||el.textContent||'').trim().slice(0,500),outerHTML:(el.outerHTML||'').slice(0,1200),box:{x:r.x,y:r.y,width:r.width,height:r.height}}; }""", {"x": float(payload.get("x") or 0), "y": float(payload.get("y") or 0)})
+            return {"ok": True, "url": page.url, "title": await page.title(), "element": result}
+        return {"error": f"Unknown browser op: {op}"}
+    except Exception as exc:
+        return {"error": str(exc)}
 
 async def _api_action(payload: dict, client: httpx.AsyncClient) -> dict:
     method = str(payload.get("method") or "GET").upper()
@@ -318,6 +417,8 @@ async def handle(msg: dict, client: httpx.AsyncClient) -> dict:
             return await _ps5(msg.get("payload") or {}, client)
         if action == "api":
             return await _api_action(msg.get("payload") or {}, client)
+        if action == "browser":
+            return await _browser_action(msg.get("payload") or {})
         if action == "ping":
             return {"ok": True, "time": time.time()}
         if action == "scan":

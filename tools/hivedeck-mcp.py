@@ -50,6 +50,7 @@ DEFAULT_API = "http://127.0.0.1:8787/api"
 USER = os.environ.get("HIVEDECK_USER", "admin").strip()
 PASSWORD = os.environ.get("HIVEDECK_PASSWORD", "").strip()
 STATIC_TOKEN = os.environ.get("HIVEDECK_TOKEN", "").strip()
+USER_TOKEN = os.environ.get("HIVEDECK_USER_TOKEN", "").strip() or os.environ.get("HIVEDECK_TENANT_TOKEN", "").strip()
 DEFAULT_MACHINE = os.environ.get("HIVEDECK_MACHINE", "").strip()
 TIMEOUT = float(os.environ.get("HIVEDECK_TIMEOUT", "120"))
 
@@ -105,6 +106,9 @@ def _jwt_exp(token):
 
 def _load_token():
     global _TOKEN, _TOKEN_EXP
+    if USER_TOKEN:
+        _TOKEN, _TOKEN_EXP = USER_TOKEN, _jwt_exp(USER_TOKEN) or (time.time() + 86400 * 365)
+        return _TOKEN
     if STATIC_TOKEN:
         _TOKEN, _TOKEN_EXP = STATIC_TOKEN, _jwt_exp(STATIC_TOKEN) or (time.time() + 3600)
         return _TOKEN
@@ -206,7 +210,7 @@ def api(method, path, body=None, timeout=None, _retry=True):
         status, data = _request(method, path, body, timeout=timeout)
     except ApiError:
         raise
-    if status == 401 and _retry and (PASSWORD or STATIC_TOKEN):
+    if status == 401 and _retry and (PASSWORD or STATIC_TOKEN) and not USER_TOKEN:
         _login()
         return api(method, path, body, timeout, _retry=False)
     if status >= 400:
@@ -666,6 +670,35 @@ MACHINE_DESC = ("Target machine: a device id (e.g. 2), a device name, 'hive-2', 
                 "'local' for the machine running this server, or omit for the primary online agent.")
 
 
+def t_brain_view(args):
+    base, _ = ensure_local()
+    _get_token(base)
+    q = str(args.get("q") or "").strip()
+    path = "/brain?q=" + urllib.parse.quote(q) if q else "/brain"
+    return json.dumps(_get(base, path), indent=2)
+
+
+def t_brain_remember(args):
+    base, _ = ensure_local()
+    _get_token(base)
+    text = str(args.get("text") or "").strip()
+    if not text:
+        raise ApiError(400, "text is required")
+    body = {"text": text, "kind": args.get("kind") or "fact", "source": "mcp", "tags": args.get("tags") or []}
+    return json.dumps(_post(base, "/brain/remember", body), indent=2)
+
+
+def t_brain_ingest(args):
+    base, _ = ensure_local()
+    _get_token(base)
+    title = str(args.get("title") or "").strip()
+    content = str(args.get("content") or "").strip()
+    if not title or not content:
+        raise ApiError(400, "title and content are required")
+    body = {"title": title, "content": content, "remember": bool(args.get("remember", True))}
+    return json.dumps(_post(base, "/brain/ingest", body), indent=2)
+
+
 def _obj(props=None, required=None):
     schema = {"type": "object", "properties": props or {}}
     if required:
@@ -832,6 +865,24 @@ TOOLS = [
                         "machine's MCP clients (Claude Desktop, Cursor, opencode)."),
         "inputSchema": _obj({"machine": {"type": "string", "description": MACHINE_DESC}}, ["machine"]),
         "_fn": t_install_mcp,
+    },
+    {
+        "name": "hivedeck_brain_view",
+        "description": "View Hivedeck Second Brain (memory facts, sources, wiki). Use q to search.",
+        "inputSchema": _obj({"q": {"type": "string", "description": "Optional search query."}}),
+        "_fn": t_brain_view,
+    },
+    {
+        "name": "hivedeck_brain_remember",
+        "description": "Save a fact into Hivedeck Second Brain memory.",
+        "inputSchema": _obj({"text": {"type": "string", "description": "Fact to remember."}, "kind": {"type": "string"}, "tags": {"type": "array", "items": {"type": "string"}}}, ["text"]),
+        "_fn": t_brain_remember,
+    },
+    {
+        "name": "hivedeck_brain_ingest",
+        "description": "Ingest text into Hivedeck Second Brain as source + wiki note (+ memory summary).",
+        "inputSchema": _obj({"title": {"type": "string"}, "content": {"type": "string"}, "remember": {"type": "boolean"}}, ["title", "content"]),
+        "_fn": t_brain_ingest,
     },
 ]
 

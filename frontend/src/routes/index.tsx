@@ -1,6 +1,6 @@
 import { DeckButton } from "@/components/deck/deck-button";
 import { createFileRoute, useNavigate, redirect } from "@tanstack/react-router";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { ConsoleShell } from "@/components/deck/console-shell";
 import { T3ChatPanel } from "@/components/chat/t3-chat-panel";
 import { MachinesMap } from "@/components/deck/machines-map";
@@ -16,6 +16,11 @@ import { ReposView } from "@/components/deck/repos-view";
 import { ConnectView } from "@/components/deck/connect-view";
 import { AutomationsView } from "@/components/deck/automations-view";
 import { ComputeView } from "@/components/deck/compute-view";
+import { TestTabsView } from "@/components/deck/test-tabs-view";
+import { BrowserView } from "@/components/deck/browser-view";
+import { BrainView } from "@/components/deck/brain-view";
+import { JobsView } from "@/components/deck/jobs-view";
+import { PlaygroundView } from "@/components/deck/playground-view";
 import { WorkTasks } from "@/components/deck/work-tasks";
 import { useHive, TABS, type Tab } from "@/components/deck/hive-provider";
 import { toast } from "sonner";
@@ -65,13 +70,11 @@ import { SECTION_META } from "@/components/deck/navigation-data";
 import { AgentStatus } from "@/components/deck/agent-status";
 import { AgentDetails } from "@/components/deck/agent-details";
 import { AgentAvatarEditor } from "@/components/deck/agent-avatar-editor";
+import { commandCentreApi } from "@/lib/command-centre-api";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Bot, Cpu, LoaderCircle, Pause, Play, Plus, SkipBack, SkipForward, Square, Volume2, VolumeX, X, Columns2, Rows2, LayoutGrid, Pencil, ScrollText } from "lucide-react";
 
-const API =
-  typeof window !== "undefined"
-    ? `${window.location.protocol}//${window.location.hostname}:${import.meta.env["VITE_COMMAND_CENTRE_API_PORT"] ?? "8001"}`
-    : (import.meta.env["VITE_COMMAND_CENTRE_API"] ?? "http://127.0.0.1:8001");
+const API = commandCentreApi();
 
 export const Route = createFileRoute("/")({
   head: () => ({
@@ -286,22 +289,60 @@ function DeckPane({ paneTab }: { paneTab: Tab }) {
     }
   };
 
+  const reloadAgents = async () => {
+    try {
+      const r = await fetch(`${API}/api/agents`, { credentials: "include" });
+      const data = await r.json().catch(() => []);
+      setBackendAgents(Array.isArray(data) ? data : []);
+    } catch {
+      /* polling will retry */
+    }
+  };
+
+  const startAgent = async (id: string) => {
+    try {
+      const r = await fetch(`${API}/api/agents/${encodeURIComponent(id)}/start`, { method: "POST", credentials: "include" });
+      if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || "Could not start agent");
+      toast.success("Agent started");
+      await reloadAgents();
+    } catch (e) { toast.error(e instanceof Error ? e.message : "Could not start agent"); }
+  };
+  const stopAgent = async (id: string) => {
+    try {
+      const r = await fetch(`${API}/api/agents/${encodeURIComponent(id)}/stop`, { method: "POST", credentials: "include" });
+      if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || "Could not stop agent");
+      toast.success("Agent stopped");
+      await reloadAgents();
+    } catch (e) { toast.error(e instanceof Error ? e.message : "Could not stop agent"); }
+  };
+  const deleteAgent = async (id: string) => {
+    if (!window.confirm("Delete this agent?")) return;
+    try {
+      const r = await fetch(`${API}/api/agents/${encodeURIComponent(id)}`, { method: "DELETE", credentials: "include" });
+      if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || "Could not delete agent");
+      toast.success("Agent deleted");
+      await reloadAgents();
+    } catch (e) { toast.error(e instanceof Error ? e.message : "Could not delete agent"); }
+  };
+
   useEffect(() => {
     let alive = true;
     const load = () =>
-      fetch(`${API}/api/agents`)
-        .then((r) => r.json())
+      fetch(`${API}/api/agents`, { credentials: "include" })
+        .then((r) => (r.ok ? r.json() : Promise.reject(new Error(String(r.status)))))
         .then((data) => {
-          if (alive) setBackendAgents(Array.isArray(data) ? data : []);
+          if (alive && Array.isArray(data)) setBackendAgents(data);
         })
         .catch(() => {
-          if (alive) setBackendAgents([]);
+          /* keep last known agents on transient/auth errors */
         });
     void load();
     const timer = setInterval(load, 2000);
+    window.addEventListener("hivedeck:agents-changed", load);
     return () => {
       alive = false;
       clearInterval(timer);
+      window.removeEventListener("hivedeck:agents-changed", load);
     };
   }, []);
 
@@ -385,7 +426,6 @@ function DeckPane({ paneTab }: { paneTab: Tab }) {
   const agent = s.agents.find((g) => g.id === sel) ?? null;
   const container = s.containers.find((c) => c.id === box) ?? null;
   const live = liveCount(s);
-  const t3AgentsList = liveT3Agents(t3Telemetry);
   const ask = (id: string) => {
     setSel(id);
     setInputFor(id);
@@ -402,9 +442,9 @@ function DeckPane({ paneTab }: { paneTab: Tab }) {
       onStopAll={() => void toggleSwarmPause()}
       swarmPaused={swarmPaused}
       dockerStatus={dockerStatus}
-      backendAgents={t3AgentsList}
+      backendAgents={backendAgents}
     >
-      {tab !== "Chat" && tab !== "Inbox" && tab !== "Automations" && (
+      {tab !== "Chat" && tab !== "Inbox" && tab !== "Automations" && tab !== "Brain" && (
         <div className="flex justify-end gap-2">
           <Button className="h-11" onClick={() => setDispatchOpen(true)}><Plus />Dispatch task</Button>
           {tab === "Swarm" && (
@@ -415,34 +455,15 @@ function DeckPane({ paneTab }: { paneTab: Tab }) {
           </Button>
         </div>
       )}
-      {tab === "Swarm" && (
-        <>
-          <LiveSwarmOverview
-            agents={t3AgentsList}
-            dockerStatus={dockerStatus}
-            t3State={t3State}
-            t3Telemetry={t3Telemetry}
-          />
-          <section className="grid min-h-0 flex-1 grid-cols-1 gap-4 @xl:grid-cols-3 @5xl:grid-cols-[1fr_1fr_1fr_1.18fr]">
-            {t3AgentsList.map((item) => (
-              <BackendAgentCard key={item.id} agent={item} />
-            ))}
-            {!t3AgentsList.length && (
-              <div className="grid min-h-48 place-items-center border border-dashed border-border p-6 text-center text-sm text-muted-foreground @xl:col-span-3">
-                No active T3 Code agents. Start a thread or delegate a subagent in T3 Code — preview and built agents are not shown here.
-              </div>
-            )}
-          </section>
-          <T3ProviderCards state={t3State} telemetry={t3Telemetry} />
-        </>
-      )}
+      {tab === "Swarm" && <PlaygroundView onBuild={() => setBuildOpen(true)} />}
       {tab === "Hardware" && <Hardware s={s} />}
       {tab === "Containers" && (
         <Containers s={s} pick={setBox} d={dispatch} dockerStatus={dockerStatus} />
       )}
       {tab === "Logs" && <Logs s={s} ask={ask} />}
       {tab === "Map" && <MachinesMap />}
-      {tab === "Work" && <WorkView />}
+      {tab === "Work" && <JobsView />}
+      {tab === "Brain" && <BrainView />}
       {tab === "Hours" && <HoursView />}
       {tab === "Money" && <MoneyView />}
       {tab === "Devices" && <DevicesView />}
@@ -459,6 +480,8 @@ function DeckPane({ paneTab }: { paneTab: Tab }) {
       {tab === "Connect" && <ConnectView />}
       {tab === "Automations" && <AutomationsView />}
       {tab === "Compute" && <ComputeView />}
+      {tab === "Browser" && <BrowserView />}
+      {tab === "TestTabs" && <TestTabsView />}
       {tab === "Chat" && <T3ChatPanel />}
 
       <AgentBuilder api={API} open={buildOpen} onOpenChange={setBuildOpen} />
@@ -579,7 +602,7 @@ function LiveSwarmOverview({
   );
 }
 
-function BackendAgentCard({ agent }: { agent: BackendAgent }) {
+function BackendAgentCard({ agent, onStart, onStop, onDelete }: { agent: BackendAgent; onStart?: () => void; onStop?: () => void; onDelete?: () => void }) {
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [pictureOpen, setPictureOpen] = useState(false);
   const stateClass =
@@ -588,6 +611,7 @@ function BackendAgentCard({ agent }: { agent: BackendAgent }) {
       : agent.state === "blocked"
         ? "text-destructive"
         : "text-muted-foreground";
+  const isBuilt = agent.id.startsWith("built-");
   return (
     <>
     <article className="relative rounded-md border border-border bg-card p-5">
@@ -606,7 +630,17 @@ function BackendAgentCard({ agent }: { agent: BackendAgent }) {
         {agent.enabled ? "enabled" : "disabled"}
         {agent.requires_approval ? " · approval required" : ""}
       </div>
-      <div className="mt-3 flex items-center gap-2"><Button variant="outline" className="h-11 flex-1" onClick={() => setDetailsOpen(true)}><ScrollText />View task logs</Button><Button variant="ghost" size="icon" className="h-11 w-11" title="Change agent picture" aria-label={`Change picture for ${agent.name}`} onClick={() => setPictureOpen(true)}><Pencil /></Button></div>
+      <div className="mt-3 flex flex-wrap items-center gap-2">
+        {isBuilt && (
+          <>
+            <Button variant="secondary" className="h-11 flex-1" onClick={onStart}><Play />Start</Button>
+            <Button variant="outline" className="h-11 flex-1" onClick={onStop}><Pause />Stop</Button>
+            <Button variant="destructive" size="icon" className="h-11 w-11" title="Delete agent" aria-label={`Delete ${agent.name}`} onClick={onDelete}><X /></Button>
+          </>
+        )}
+        <Button variant="outline" className="h-11 flex-1" onClick={() => setDetailsOpen(true)}><ScrollText />View task logs</Button>
+        <Button variant="ghost" size="icon" className="h-11 w-11" title="Change agent picture" aria-label={`Change picture for ${agent.name}`} onClick={() => setPictureOpen(true)}><Pencil /></Button>
+      </div>
     </article>
     <AgentDetails agent={detailsOpen ? agent : null} onClose={() => setDetailsOpen(false)} />
     <AgentAvatarEditor agent={pictureOpen ? agent : null} onClose={() => setPictureOpen(false)} />
@@ -1471,6 +1505,14 @@ function Logs({ s, ask }: { s: State; ask: (id: string) => void }) {
     payload?: Record<string, unknown>;
     created_at: string;
   };
+  type RemoteTaskEvent = {
+    id?: string;
+    sequence?: number;
+    type: string;
+    task_id?: string;
+    payload?: Record<string, unknown>;
+    created_at?: string;
+  };
   type T3Run = {
     run_id: string;
     provider: string;
@@ -1480,9 +1522,12 @@ function Logs({ s, ask }: { s: State; ask: (id: string) => void }) {
   };
   type T3Subagent = { subagent_id: string; provider: string; status: string; updated_at: string };
   const [remoteTasks, setRemoteTasks] = useState<RemoteTask[]>([]);
+  const [remoteTaskEvents, setRemoteTaskEvents] = useState<RemoteTaskEvent[]>([]);
+  const taskEventCursors = useRef(new Map<string, number>());
   const [remoteAgents, setRemoteAgents] = useState<
     { id: string; name: string; state: string; kind: string }[]
   >([]);
+  const [agentNames, setAgentNames] = useState<Record<string, string>>({});
   const [auditEvents, setAuditEvents] = useState<AuditEvent[]>([]);
   const [t3Runs, setT3Runs] = useState<T3Run[]>([]);
   const [t3Subagents, setT3Subagents] = useState<T3Subagent[]>([]);
@@ -1499,16 +1544,47 @@ function Logs({ s, ask }: { s: State; ask: (id: string) => void }) {
           credentials: "include",
           ...(remoteToken ? { headers: { Authorization: `Bearer ${remoteToken}` } } : {}),
         };
-        const [tasksResponse, agentsResponse, t3Response] = await Promise.all([
+        const [tasksResponse, agentsResponse, t3Response, namesResponse] = await Promise.all([
           fetch(`${API}/api/tasks`),
           fetch(`${API}/api/agents`),
           fetch(`${API}/api/t3/telemetry`, telemetryInit),
+          fetch(`${API}/api/agents/names`),
         ]);
         const tasks = await tasksResponse.json();
         const agents = await agentsResponse.json();
         if (!alive) return;
-        setRemoteTasks(Array.isArray(tasks) ? tasks : []);
+        const taskRows: RemoteTask[] = Array.isArray(tasks) ? tasks : [];
+        setRemoteTasks(taskRows);
         setRemoteAgents(Array.isArray(agents) ? agents : []);
+        setAgentNames((namesResponse.ok ? await namesResponse.json().catch(() => ({})) : {})?.names || {});
+        const recentTasks = [...taskRows]
+          .sort((a, b) => new Date(b.updated_at).getTime() - new Date(a.updated_at).getTime())
+          .slice(0, 12);
+        const taskEventGroups = await Promise.all(recentTasks.map(async (task) => {
+          try {
+            const after = taskEventCursors.current.get(task.id) ?? 0;
+            const response = await fetch(`${API}/api/tasks/${encodeURIComponent(task.id)}/events?after=${after}`, telemetryInit);
+            if (!response.ok) return [];
+            const data = await response.json();
+            const rows = Array.isArray(data?.events) ? data.events as RemoteTaskEvent[] : [];
+            const lastSequence = rows.reduce((max, event) => Math.max(max, event.sequence ?? 0), after);
+            taskEventCursors.current.set(task.id, lastSequence);
+            return rows;
+          } catch {
+            return [];
+          }
+        }));
+        const newTaskEvents = taskEventGroups.flat();
+        if (alive && newTaskEvents.length) setRemoteTaskEvents((previous) => {
+          const known = new Set(previous.map((event) => event.id ?? `${event.task_id}:${event.sequence}:${event.type}`));
+          const fresh = newTaskEvents.filter((event) => {
+            const key = event.id ?? `${event.task_id}:${event.sequence}:${event.type}`;
+            if (known.has(key)) return false;
+            known.add(key);
+            return true;
+          });
+          return [...previous, ...fresh].slice(-3000);
+        });
         if (t3Response.ok) {
           const t3 = await t3Response.json();
           setT3Runs(Array.isArray(t3?.runs) ? t3.runs : []);
@@ -1548,7 +1624,7 @@ function Logs({ s, ask }: { s: State; ask: (id: string) => void }) {
   const selectedTasks = remoteTasks.filter((task) => f === "all" || task.agent_id === f);
   const taskLines = selectedTasks.flatMap((task, taskIndex) => {
     const agent = remoteAgents.find((item) => item.id === task.agent_id);
-    const prefix = `[${agent?.name ?? task.agent_id}]`;
+    const prefix = `[${agent?.name ?? agentNames[task.agent_id] ?? task.agent_id}]`;
     const entries: { id: number; kind: "info" | "ok" | "err" | "step"; text: string; t: number }[] =
       [
         {
@@ -1597,50 +1673,50 @@ function Logs({ s, ask }: { s: State; ask: (id: string) => void }) {
     })),
   ].sort((a, b) => a.t - b.t);
   const [mode, setMode] = useState<"Output" | "Events">("Output");
-  const events = selectedTasks
-    .flatMap((task) => {
-      const agent = remoteAgents.find((item) => item.id === task.agent_id);
-      const prefix = agent?.name ?? task.agent_id;
-      const created = new Date(task.created_at).getTime();
-      const updated = new Date(task.updated_at).getTime();
-      const rows: {
-        id: string;
-        kind: "info" | "ok" | "err" | "step";
-        text: string;
-        t: number;
-        agent: string;
-        status: string;
-      }[] = [
-        {
-          id: `${task.id}-received`,
-          kind: "info",
-          text: `${prefix} received: ${task.prompt}`,
-          t: created,
-          agent: prefix,
-          status: "received",
-        },
-      ];
-      for (const [i, step] of (task.plan ?? []).entries())
-        rows.push({
-          id: `${task.id}-plan-${i}`,
-          kind: "step",
-          text: step,
-          t: created,
-          agent: prefix,
-          status: "plan",
-        });
-      if (task.status !== "routing" && task.status !== "queued")
-        rows.push({
-          id: `${task.id}-status`,
-          kind: task.status === "completed" ? "ok" : task.status === "failed" ? "err" : "info",
-          text: task.status,
-          t: updated,
-          agent: prefix,
-          status: task.status,
-        });
-      return rows;
+  const selectedTaskIds = new Set(selectedTasks.map((task) => task.id));
+  const activityEvents = remoteTaskEvents
+    .filter((event) => event.task_id && selectedTaskIds.has(event.task_id))
+    .map((event, index) => {
+      const task = selectedTasks.find((item) => item.id === event.task_id);
+      const agent = remoteAgents.find((item) => item.id === task?.agent_id);
+      const payload = event.payload ?? {};
+      const type = event.type.replace(/^task\./, "").replaceAll(".", " ");
+      const value = payload["text"] ?? payload["error"] ?? payload["result"] ?? payload["message"];
+      const detail = typeof value === "string" ? value : value === undefined ? type : JSON.stringify(value, null, 2);
+      const status = event.type === "task.progress" ? "model output" : event.type === "task.thinking" ? "model activity" : type;
+      const kind = /failed|error|cancelled|rejected/.test(event.type) ? "err" as const : /completed/.test(event.type) ? "ok" as const : event.type === "task.thinking" ? "step" as const : "info" as const;
+      return {
+        id: event.id ?? `${event.task_id}-${event.sequence ?? index}-${event.type}`,
+        kind,
+        text: detail,
+        t: event.created_at ? new Date(event.created_at).getTime() : new Date(task?.updated_at ?? Date.now()).getTime(),
+        agent: typeof payload["agent"] === "string" ? payload["agent"] : agent?.name ?? agentNames[task?.agent_id || ""] ?? task?.agent_id ?? "Agent",
+        status,
+        taskId: event.task_id ?? "",
+      };
     })
     .sort((a, b) => b.t - a.t);
+  const tasksWithEvents = new Set(activityEvents.map((event) => event.taskId));
+  const events = [
+    ...activityEvents,
+    ...selectedTasks.filter((task) => !tasksWithEvents.has(task.id)).map((task) => ({
+      id: `${task.id}-status-fallback`,
+      kind: task.status === "failed" ? "err" as const : task.status === "completed" ? "ok" as const : "info" as const,
+      text: task.status === "running"
+        ? "The task is running, but no model progress event has arrived yet."
+        : `Current task state: ${task.status}. No streamed detail is available yet.`,
+      t: new Date(task.updated_at ?? task.created_at).getTime(),
+      agent: remoteAgents.find((item) => item.id === task.agent_id)?.name ?? agentNames[task.agent_id] ?? task.agent_id,
+      status: task.status,
+      taskId: task.id,
+    })),
+  ].sort((a, b) => b.t - a.t);
+  const activeTask = selectedTasks.find((task) => ["running", "routing", "queued", "awaiting_approval"].includes(task.status));
+  const activeTaskEvent = activeTask ? events.find((event) => event.taskId === activeTask.id) : undefined;
+  const activeSeconds = activeTask ? Math.max(0, Math.floor((Date.now() - new Date(activeTask.created_at).getTime()) / 1000)) : 0;
+  const activeDuration = activeSeconds >= 3600
+    ? `${Math.floor(activeSeconds / 3600)}h ${Math.floor((activeSeconds % 3600) / 60)}m`
+    : activeSeconds >= 60 ? `${Math.floor(activeSeconds / 60)}m ${activeSeconds % 60}s` : `${activeSeconds}s`;
   return (
     <section className="flex min-h-0 flex-1 flex-col border border-border p-4">
       <div className="mb-3 flex flex-wrap items-center gap-2">
@@ -1689,34 +1765,37 @@ function Logs({ s, ask }: { s: State; ask: (id: string) => void }) {
         <Terminal logs={lines} live={!s.paused} className="mt-4 min-h-96 flex-1" />
       ) : (
         <div className="mt-4 min-h-96 flex-1 overflow-y-auto">
+          {activeTask && <div className="mb-3 flex flex-wrap items-center gap-x-3 gap-y-1 border border-primary/30 bg-primary/5 px-3 py-2 font-mono text-xs" role="status" aria-live="polite">
+            <span className="font-semibold text-primary">{activeTask.status === "awaiting_approval" ? "WAITING FOR APPROVAL" : `WORKING · ${activeDuration}`}</span>
+            <span className="font-sans">{remoteAgents.find((item) => item.id === activeTask.agent_id)?.name ?? agentNames[activeTask.agent_id] ?? activeTask.agent_id}</span>
+            <span className="text-muted-foreground">{activeTaskEvent?.status ?? "waiting for first activity update"}</span>
+          </div>}
           <div className="mb-2 font-mono text-[11px] text-muted-foreground">
-            REAL TASK EVENTS · {events.length} shown
+            LIVE TASK ACTIVITY · {events.length} updates · newest first · tap an update for details
           </div>
           {events.length === 0 ? (
             <div className="grid h-60 place-items-center text-sm text-muted-foreground">
               No backend task events are available for this filter.
             </div>
           ) : (
-            <table className="w-full font-mono text-xs">
-              <tbody>
-                {events.map((e, i) => (
-                  <tr key={i} className="border-b border-border">
-                    <td className="py-3 pr-3 text-muted-foreground">
-                      {new Date(e.t).toLocaleString([], {
-                        month: "short",
-                        day: "2-digit",
-                        hour: "2-digit",
-                        minute: "2-digit",
-                        second: "2-digit",
-                      })}
-                    </td>
-                    <td className="pr-3 font-sans text-sm font-semibold">{e.agent}</td>
-                    <td className="pr-3 uppercase text-primary">{e.status}</td>
-                    <td className="text-muted-foreground">{e.text}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+            <div className="space-y-1">
+              {events.map((e) => {
+                const task = selectedTasks.find((item) => item.id === e.taskId);
+                const preview = e.text.replace(/\s+/g, " ").trim();
+                return <details key={e.id} className="border-b border-border/70 py-1">
+                  <summary className="flex cursor-pointer list-none flex-wrap items-center gap-x-3 gap-y-1 py-2 text-xs">
+                    <span className="max-w-[45%] truncate font-sans font-semibold">{e.agent}</span>
+                    <span className={cn("shrink-0 uppercase", e.kind === "err" ? "text-destructive" : e.kind === "ok" ? "text-success" : "text-primary")}>{e.status}</span>
+                    <span className="ml-auto shrink-0 text-[10px] text-muted-foreground">{new Date(e.t).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" })}</span>
+                    <span className="basis-full truncate text-muted-foreground">{preview}</span>
+                  </summary>
+                  <div className="space-y-1 pb-3 pl-2 text-xs">
+                    {task && <p className="font-sans text-muted-foreground">Task: {task.prompt}</p>}
+                    <p className="whitespace-pre-wrap break-words text-foreground">{e.text}</p>
+                  </div>
+                </details>;
+              })}
+            </div>
           )}
           <div className="mt-6 border-t border-border pt-4">
             <div className="mb-2 font-mono text-[11px] text-muted-foreground">

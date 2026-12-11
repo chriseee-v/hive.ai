@@ -1,10 +1,8 @@
 import { createContext, useContext, useEffect, useReducer, useRef, useState } from "react";
 import { emptyState, reducer, type Action, type State } from "@/lib/hive";
+import { commandCentreApi } from "@/lib/command-centre-api";
 
-const API =
-  typeof window !== "undefined"
-    ? `${window.location.protocol}//${window.location.hostname}:${import.meta.env["VITE_COMMAND_CENTRE_API_PORT"] ?? "8001"}`
-    : (import.meta.env["VITE_COMMAND_CENTRE_API"] ?? "http://127.0.0.1:8001");
+const API = commandCentreApi();
 
 export type DockerContainer = {
   id?: string;
@@ -27,6 +25,7 @@ export type Tab =
   | "Logs"
   | "Map"
   | "Work"
+  | "Brain"
   | "Hours"
   | "Money"
   | "Devices"
@@ -43,7 +42,9 @@ export type Tab =
   | "Repos"
   | "Connect"
   | "Automations"
-  | "Compute";
+  | "Compute"
+  | "Browser"
+  | "TestTabs";
 export const TABS: Tab[] = [
   "Swarm",
   "Hardware",
@@ -51,6 +52,7 @@ export const TABS: Tab[] = [
   "Logs",
   "Map",
   "Work",
+  "Brain",
   "Hours",
   "Money",
   "Devices",
@@ -68,6 +70,8 @@ export const TABS: Tab[] = [
   "Connect",
   "Automations",
   "Compute",
+  "Browser",
+  "TestTabs",
 ];
 function hiveReducer(s: State, a: Action) {
   return reducer(s, a);

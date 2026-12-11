@@ -12,5 +12,6 @@ function AuthPage() {
   // /auth/callback is a child route in the generated tree — let it render.
   const pathname = useRouterState({ select: (state) => state.location.pathname });
   if (pathname.startsWith("/auth/callback")) return <Outlet />;
-  return <AuthSectionOne onSignedIn={() => void navigate({ to: "/", search: { tab: "Chat" } })} />;
+  const inviteToken = typeof window === "undefined" ? undefined : new URLSearchParams(window.location.search).get("invite") || undefined;
+  return <AuthSectionOne inviteToken={inviteToken} onSignedIn={() => void navigate({ to: "/", search: { tab: "Chat" } })} />;
 }

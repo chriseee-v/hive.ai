@@ -7,25 +7,38 @@ holds a push credential - a device token is an opaque id only.
 """
 from __future__ import annotations
 
+import contextvars
 from datetime import datetime, timedelta
 from typing import Any
 
 from . import store
 from .store import new_id, now_iso
 
+_tenant_ctx: contextvars.ContextVar[str] = contextvars.ContextVar("devices_tenant", default="")
+
+def set_tenant(tenant_id: str = "") -> contextvars.Token:
+    return _tenant_ctx.set((tenant_id or "").strip().lower())
+
+def reset_tenant(token: contextvars.Token) -> None:
+    _tenant_ctx.reset(token)
+
+def _tfile(name: str) -> str:
+    tid = "".join(ch for ch in (_tenant_ctx.get() or "").lower() if ch.isalnum() or ch in "@._-")
+    return f"{name.rsplit('.',1)[0]}.{tid}.json" if tid else name
+
 MAX_RINGS = 100
 
 
 def _load_alarms() -> list[dict[str, Any]]:
-    return store.read_json("alarms.json", [])
+    return store.read_json(_tfile("alarms.json"), [])
 
 
 def _load_devices() -> list[dict[str, Any]]:
-    return store.read_json("devices.json", [])
+    return store.read_json(_tfile("devices.json"), [])
 
 
 def _notifications() -> list[dict[str, Any]]:
-    return store.read_json("notifications.json", [])
+    return store.read_json(_tfile("notifications.json"), [])
 
 
 def _parse_time(value: Any) -> tuple[int, int]:
@@ -110,9 +123,9 @@ def _fire_due(alarms: list[dict[str, Any]], at: datetime) -> None:
         last = _last_ring(alarm)
         if candidate is None or (last is not None and last >= candidate) or (created is not None and candidate < created):
             continue
-        rings = store.read_json("rings.json", [])
+        rings = store.read_json(_tfile("rings.json"), [])
         rings.insert(0, {"id": new_id(), "alarm_id": alarm.get("id"), "label": alarm.get("label"), "at": now_iso(), "ack": False})
-        store.write_json("rings.json", rings[:MAX_RINGS])
+        store.write_json(_tfile("rings.json"), rings[:MAX_RINGS])
         notifications = _notifications()
         notifications.insert(0, {
             "id": new_id(),
@@ -123,11 +136,11 @@ def _fire_due(alarms: list[dict[str, Any]], at: datetime) -> None:
             "read": False,
             "at": now_iso(),
         })
-        store.write_json("notifications.json", notifications[:200])
+        store.write_json(_tfile("notifications.json"), notifications[:200])
         alarms[index] = {**alarm, "last_ring": candidate.isoformat(), "snooze_until": None}
         changed = True
     if changed:
-        store.write_json("alarms.json", alarms)
+        store.write_json(_tfile("alarms.json"), alarms)
 
 
 def view() -> dict[str, Any]:
@@ -160,7 +173,7 @@ def view() -> dict[str, Any]:
         "devices": device_rows,
         "notifications": notifications[:50],
         "unread": sum(1 for item in notifications if not item.get("read")),
-        "rings": store.read_json("rings.json", [])[:20],
+        "rings": store.read_json(_tfile("rings.json"), [])[:20],
         "server_time": at.isoformat(),
     }
 
@@ -193,12 +206,12 @@ def apply(body: dict[str, Any]) -> dict[str, Any]:
             alarms[alarms.index(existing)] = clean
         else:
             alarms.append(clean)
-        store.write_json("alarms.json", alarms)
+        store.write_json(_tfile("alarms.json"), alarms)
         return {"alarm": clean}
 
     if op == "alarm.delete":
         identifier = str(body.get("id") or "")
-        store.write_json("alarms.json", [item for item in alarms if item.get("id") != identifier])
+        store.write_json(_tfile("alarms.json"), [item for item in alarms if item.get("id") != identifier])
         return {"deleted": identifier}
 
     if op == "alarm.toggle":
@@ -206,7 +219,7 @@ def apply(body: dict[str, Any]) -> dict[str, Any]:
         for index, item in enumerate(alarms):
             if item.get("id") == identifier:
                 alarms[index] = {**item, "enabled": bool(body.get("enabled", not item.get("enabled", True)))}
-                store.write_json("alarms.json", alarms)
+                store.write_json(_tfile("alarms.json"), alarms)
                 return {"alarm": alarms[index]}
         raise ValueError("Alarm was not found")
 
@@ -215,14 +228,14 @@ def apply(body: dict[str, Any]) -> dict[str, Any]:
         for index, item in enumerate(alarms):
             if item.get("id") != identifier:
                 continue
-            rings = store.read_json("rings.json", [])
+            rings = store.read_json(_tfile("rings.json"), [])
             rings.insert(0, {"id": new_id(), "alarm_id": identifier, "label": item.get("label"), "at": now_iso(), "ack": op == "alarm.snooze"})
-            store.write_json("rings.json", rings[:MAX_RINGS])
+            store.write_json(_tfile("rings.json"), rings[:MAX_RINGS])
             if op == "alarm.snooze":
                 minutes = max(1, min(int(body.get("minutes") or 9), 240))
                 snoozed = {**item, "snooze_until": (datetime.now() + timedelta(minutes=minutes)).isoformat()}
                 alarms[index] = snoozed
-                store.write_json("alarms.json", alarms)
+                store.write_json(_tfile("alarms.json"), alarms)
                 return {"alarm": snoozed, "ring": rings[0]}
             return {"alarm": item, "ring": rings[0]}
         raise ValueError("Alarm was not found")
@@ -246,12 +259,12 @@ def apply(body: dict[str, Any]) -> dict[str, Any]:
             devices[devices.index(existing)] = record
         else:
             devices.append(record)
-        store.write_json("devices.json", devices)
+        store.write_json(_tfile("devices.json"), devices)
         return {"device": record}
 
     if op == "device.delete":
         identifier = str(body.get("id") or "")
-        store.write_json("devices.json", [item for item in _load_devices() if item.get("id") != identifier])
+        store.write_json(_tfile("devices.json"), [item for item in _load_devices() if item.get("id") != identifier])
         return {"deleted": identifier}
 
     if op == "notification.add":
@@ -265,7 +278,7 @@ def apply(body: dict[str, Any]) -> dict[str, Any]:
             "read": False,
             "at": now_iso(),
         }
-        store.write_json("notifications.json", [item] + notifications[:199])
+        store.write_json(_tfile("notifications.json"), [item] + notifications[:199])
         return {"notification": item}
 
     if op in {"notification.read", "notification.read_all"}:
@@ -275,7 +288,7 @@ def apply(body: dict[str, Any]) -> dict[str, Any]:
             notifications = [{**item, "read": True} for item in notifications]
         else:
             notifications = [{**item, "read": True} if item.get("id") == identifier else item for item in notifications]
-        store.write_json("notifications.json", notifications)
+        store.write_json(_tfile("notifications.json"), notifications)
         return {"ok": True}
 
     raise ValueError("Unknown devices action")

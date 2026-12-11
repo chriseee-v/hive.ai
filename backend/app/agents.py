@@ -11,6 +11,7 @@ from typing import Any
 
 from .errors import WorkerError
 from .orchestrator import OllamaClient, ProxyClient
+from . import store
 
 
 # ── Handy Offline STT Integration ──
@@ -249,6 +250,54 @@ class HybridWorker:
 
 
 
+def _read_t3_items(thread_id: str, limit: int = 120) -> list[dict[str, Any]]:
+    """Read a T3 thread's turn items (read-only) for the Hivedeck trace.
+
+    T3 stores reasoning, command executions and tool calls in its SQLite
+    state; the CLI only prints messages, so we read the projection directly.
+    """
+    import sqlite3
+
+    db = os.getenv("COMMAND_CENTRE_T3_DB", str(Path.home() / ".t3" / "userdata" / "statev2.sqlite"))
+    if not Path(db).is_file():
+        return []
+    con = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=5)
+    try:
+        rows = con.execute(
+            "select type, status, payload_json from orchestration_v2_projection_turn_items "
+            "where thread_id=? and type in ('reasoning','command_execution','dynamic_tool') "
+            "order by ordinal desc limit ?",
+            (thread_id, limit),
+        ).fetchall()
+    finally:
+        con.close()
+    items: list[dict[str, Any]] = []
+    for typ, status, payload in reversed(rows):
+        try:
+            p = json.loads(payload)
+        except Exception:
+            continue
+        if typ == "reasoning":
+            text = str(p.get("text") or "").strip()
+            if text:
+                items.append({"kind": "reasoning", "title": "Reasoning", "detail": text[:1800]})
+        elif typ == "command_execution":
+            cmd = str(p.get("input") or "").strip()
+            output = str(p.get("output") or "").strip()
+            if cmd:
+                detail = f"$ {cmd}" + (f"\n\n{output}" if output else "")
+                items.append({"kind": "tool", "title": f"Command: {cmd[:60]}", "detail": detail[:2200]})
+        elif typ == "dynamic_tool":
+            name = str(p.get("toolName") or "tool")
+            args = p.get("input")
+            output = p.get("output")
+            detail = json.dumps(args, ensure_ascii=False)[:1200] if args is not None else ""
+            if output:
+                detail += "\n\nOutput:\n" + str(output)[:800]
+            items.append({"kind": "tool", "title": name, "detail": detail.strip()[:2000]})
+    return items
+
+
 class OpenCodeWorker:
     """Runs a task as a real T3 Code / OpenCode agent on this host.
 
@@ -256,12 +305,15 @@ class OpenCodeWorker:
     into the Hivedeck task log.
     """
 
-    def __init__(self):
+    def __init__(self, agent_id: str = "", agent_name: str = "", instructions: str = ""):
         self.enabled = os.getenv("COMMAND_CENTRE_OPENCODE_ENABLED", "true").lower() == "true"
         self.binary = os.getenv("COMMAND_CENTRE_T3_BIN", "/home/ubuntu/.local/bin/t3").strip()
         self.workspace = os.getenv("COMMAND_CENTRE_OPENCODE_WORKSPACE", "/home/ubuntu/hivedeck-agent-workspace").strip()
         self.model = os.getenv("COMMAND_CENTRE_OPENCODE_MODEL", "opencode/iceman-free").strip()
         self.timeout = int(os.getenv("COMMAND_CENTRE_OPENCODE_TIMEOUT", "600"))
+        self.agent_id = agent_id
+        self.agent_name = agent_name or "Hivedeck agent"
+        self.instructions = (instructions or "").strip()
 
     async def run(self, prompt: str):
         if not self.enabled:
@@ -280,18 +332,34 @@ class OpenCodeWorker:
         except Exception:
             pass
 
-        yield "[thinking] Interpreting the task and selecting tools..."
-        yield "[thinking] Model: " + self.model + " · workspace: " + self.workspace
-        yield "[thinking] Task brief: " + prompt[:400].replace("\n", " ")
-        try:
-            result = await asyncio.to_thread(
-                subprocess.run,
-                [self.binary, "thread", "start", self.workspace, prompt,
-                 "--wait", "--json", "--provider", "opencode", "--model", self.model],
+        threads = store.read_json("t3_agent_threads.json", {}) or {}
+        thread_id = str(threads.get(self.agent_id, "") or "") if self.agent_id else ""
+
+        def _start_cmd() -> list[str]:
+            seed = prompt
+            if self.instructions:
+                seed = f"You are {self.agent_name}. Follow these instructions:\n{self.instructions}\n\nTask:\n{prompt}"
+            return [self.binary, "thread", "start", self.workspace, seed,
+                    "--title", self.agent_name, "--wait", "--json",
+                    "--provider", "opencode", "--model", self.model]
+
+        async def _run(cmd: list[str]):
+            return await asyncio.to_thread(
+                subprocess.run, cmd,
                 capture_output=True, text=True, timeout=self.timeout,
             )
-        except Exception as exc:
-            raise WorkerError(f"OpenCode task failed: {exc}") from exc
+
+        if thread_id:
+            yield f"[thinking] Continuing T3 thread for {self.agent_name} ({thread_id})."
+            result = await _run([self.binary, "thread", "send", thread_id, prompt, "--wait", "--json"])
+            if result.returncode != 0 and "not found" in ((result.stderr or "") + (result.stdout or "")).lower():
+                # The stored thread no longer exists in T3; start a fresh one.
+                yield f"[thinking] Previous T3 thread is gone; starting a new one for {self.agent_name}..."
+                thread_id = ""
+                result = await _run(_start_cmd())
+        else:
+            yield f"[thinking] Starting a named T3 thread for {self.agent_name}..."
+            result = await _run(_start_cmd())
 
         if result.returncode != 0:
             raise WorkerError((result.stderr or result.stdout or "OpenCode task failed").strip()[:500])
@@ -299,8 +367,21 @@ class OpenCodeWorker:
         try:
             data = json.loads(text)
             reply = data.get("reply") or ""
+            new_thread = str(data.get("thread_id") or data.get("id") or data.get("threadId") or "")
         except ValueError:
-            reply = text
+            reply, new_thread = text, ""
+        if new_thread and self.agent_id:
+            threads[self.agent_id] = new_thread
+            store.write_json("t3_agent_threads.json", threads)
+        # Systematic tracing: read the real T3 turn items (reasoning, commands,
+        # tool calls with inputs and outputs) so the UI shows what happened.
+        trace_thread = new_thread or thread_id
+        if trace_thread:
+            try:
+                for item in await asyncio.to_thread(_read_t3_items, trace_thread):
+                    yield "[trace] " + json.dumps(item, ensure_ascii=False)
+            except Exception:
+                pass
         if reply:
-            yield "[thinking] Agent finished; summarizing outcome."
+            yield "[thinking] T3 Code finished; summarizing outcome."
             yield str(reply)[:12000]
