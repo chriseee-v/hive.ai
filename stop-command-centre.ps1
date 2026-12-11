@@ -2,16 +2,16 @@ $ErrorActionPreference = 'SilentlyContinue'
 $root = (Resolve-Path $PSScriptRoot).Path
 $runDir = Join-Path $root '.run'
 
-function Stop-Tree([int]$pid, [string]$label) {
-    if (-not (Get-Process -Id $pid -ErrorAction SilentlyContinue)) { return }
-    Write-Host "Stopping $label [$pid]" -ForegroundColor Yellow
-    & taskkill.exe /PID $pid /T 2>$null | Out-Null
+function Stop-Tree([int]$processId, [string]$label) {
+    if (-not (Get-Process -Id $processId -ErrorAction SilentlyContinue)) { return }
+    Write-Host "Stopping $label [$processId]" -ForegroundColor Yellow
+    & taskkill.exe /PID $processId /T 2>$null | Out-Null
     for ($i = 0; $i -lt 12; $i++) {
-        if (-not (Get-Process -Id $pid -ErrorAction SilentlyContinue)) { return }
+        if (-not (Get-Process -Id $processId -ErrorAction SilentlyContinue)) { return }
         Start-Sleep -Milliseconds 250
     }
-    Write-Host "Forcing remaining process tree [$pid]" -ForegroundColor DarkYellow
-    & taskkill.exe /PID $pid /T /F 2>$null | Out-Null
+    Write-Host "Forcing remaining process tree [$processId]" -ForegroundColor DarkYellow
+    & taskkill.exe /PID $processId /T /F 2>$null | Out-Null
 }
 
 function Clear-Port {
