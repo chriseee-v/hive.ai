@@ -258,6 +258,14 @@ class HybridWorker:
 
 
 
+_BEARER_RE = re.compile(r"(Bearer\s+)[A-Za-z0-9_\-\.]{12,}")
+
+
+def _redact_bearer(text: str) -> str:
+    """Never render delegation/API bearer tokens in traces or timelines."""
+    return _BEARER_RE.sub(r"\1•••", str(text or ""))
+
+
 def _t3_item_to_trace(typ: str, payload: str) -> dict[str, Any] | None:
     """Convert one stored T3 turn item to a Hivedeck trace node (or None)."""
     try:
@@ -271,10 +279,10 @@ def _t3_item_to_trace(typ: str, payload: str) -> dict[str, Any] | None:
         half = len(text) // 2
         if half > 40 and text[:half].strip() == text[half:].strip():
             text = text[:half].strip()
-        return {"kind": "reasoning", "title": "Reasoning", "detail": text[:1800]}
+        return {"kind": "reasoning", "title": "Reasoning", "detail": _redact_bearer(text)[:1800]}
     if typ == "command_execution":
-        cmd = str(p.get("input") or "").strip()
-        output = str(p.get("output") or "").strip()
+        cmd = _redact_bearer(str(p.get("input") or "").strip())
+        output = _redact_bearer(str(p.get("output") or "").strip())
         if not cmd:
             return None
         detail = f"$ {cmd}" + (f"\n\n{output}" if output else "")
@@ -286,7 +294,7 @@ def _t3_item_to_trace(typ: str, payload: str) -> dict[str, Any] | None:
         detail = json.dumps(args, ensure_ascii=False)[:1200] if args is not None else ""
         if output:
             detail += "\n\nOutput:\n" + str(output)[:800]
-        return {"kind": "tool", "title": name, "detail": detail.strip()[:2000]}
+        return {"kind": "tool", "title": _redact_bearer(name), "detail": _redact_bearer(detail.strip())[:2000]}
     if typ == "file_change":
         fname = str(p.get("fileName") or p.get("title") or "file")
         return {"kind": "tool", "title": f"Edited {fname}", "detail": str(p.get("newStr") or "")[:800]}
@@ -604,13 +612,20 @@ def _t3_thread_timeline(thread_id: str, limit_turns: int = 8) -> dict[str, Any]:
                 # The worker seeds run 1 with instructions + "\n\nTask:\n<task>".
                 if run_no == min(runs) and "\n\nTask:\n" in text:
                     text = text.split("\n\nTask:\n", 1)[1].strip()
+                # The execution prompt appends a backend system note (task id,
+                # delegation token, MCP guidance) and injected brain context
+                # after the user's own words — display only the user's words.
+                for marker in ("\n\n[system] Your Hivedeck task id is", "\n[system] Your Hivedeck task id is"):
+                    if marker in text:
+                        text = text.split(marker, 1)[0].strip()
+                        break
                 role = "user" if str(p.get("createdBy") or "") == "user" or run_no == min(runs) else "system"
-                turn["messages"].append({"role": role, "text": text[:12000]})
+                turn["messages"].append({"role": role, "text": _redact_bearer(text)[:12000]})
                 continue
             if typ == "assistant_message":
                 text = str(p.get("text") or "").strip()
                 if text:
-                    turn["messages"].append({"role": "assistant", "text": text[:20000]})
+                    turn["messages"].append({"role": "assistant", "text": _redact_bearer(text)[:20000]})
                 continue
             node = _t3_item_to_trace(typ, str(r["payload_json"] or ""))
             if node:

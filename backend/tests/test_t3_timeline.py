@@ -46,7 +46,7 @@ def t3db(tmp_path, monkeypatch):
     )
     items = [
         ("mcp:t1", "user_message", "completed", 1000001,
-         {"text": "You are Social Media Postmaker. Follow these instructions:\n\nTask:\nMake a carousel", "createdBy": "agent"}),
+         {"text": "You are Social Media Postmaker. Follow these instructions:\n\nTask:\nMake a carousel\n\n[system] Your Hivedeck task id is abc. Authorization: Bearer deadbeefdeadbeefdeadbeefdeadbeef\n\nSecond Brain reusable outcomes:\n- injected stuff", "createdBy": "agent"}),
         ("mcp:t1", "reasoning", "completed", 1000002, {"text": "planning"}),
         ("mcp:t1", "command_execution", "completed", 1000003, {"input": "ls outputs", "output": "carousel.html"}),
         ("mcp:t1", "assistant_message", "completed", 1000004, {"text": "## Instagram Carousel\nSlide 1..."}),
