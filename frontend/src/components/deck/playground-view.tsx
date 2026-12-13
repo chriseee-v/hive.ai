@@ -275,7 +275,8 @@ export function PlaygroundView({ onBuild, onDispatch, paused = false, stoppingAl
   const [envId, setEnvId] = useState("");
   const [isOwner, setIsOwner] = useState(false);
   const [pairingUrl, setPairingUrl] = useState("");
-  const [embeddedThread, setEmbeddedThread] = useState<{ thread_id: string; title: string } | null>(null);
+  const [focusedThread, setFocusedThread] = useState<{ thread_id: string; title: string } | null>(null);
+  const [focusedTimeline, setFocusedTimeline] = useState<any>(null);
   const t3Origin = typeof window !== "undefined" ? `${window.location.protocol}//${window.location.hostname}:3776` : "https://deck.hivedeck.online:3776";
   const threadUrl = (tid: string) => {
     const path = `/threads/${envId}/${encodeURIComponent(tid)}`;
@@ -301,7 +302,7 @@ export function PlaygroundView({ onBuild, onDispatch, paused = false, stoppingAl
   };
   const pickAgent = (id: string) => {
     setSelected(id);
-    setEmbeddedThread(null);
+    setFocusedThread(null);
     try { localStorage.setItem(LAST_AGENT_KEY, id); } catch {}
   };
 
@@ -515,8 +516,8 @@ export function PlaygroundView({ onBuild, onDispatch, paused = false, stoppingAl
   }, []);
 
   // Live T3 threads (any thread running in T3, not just this agent's):
-  // polled from T3's projection tables via the backend, owner-scoped by
-  // workspace. Clicking one opens the exact T3 thread view embedded.
+  // polled from T3's projection tables via the backend, scoped by
+  // workspace. Clicking one wraps that thread in the deck's own UI.
   useEffect(() => {
     let alive = true;
     void j("GET", "/api/me").then((d) => { if (alive && d?.is_owner) setIsOwner(true); }).catch(() => {});
@@ -553,6 +554,23 @@ export function PlaygroundView({ onBuild, onDispatch, paused = false, stoppingAl
     void tick();
     return () => { alive = false; if (timer) window.clearTimeout(timer); };
   }, []);
+
+  // Focused live-thread view: the deck wraps that T3 thread's timeline in
+  // its own UI (no T3 iframe embed), refreshed while it is running.
+  useEffect(() => {
+    if (!focusedThread) { setFocusedTimeline(null); return; }
+    let alive = true;
+    let timer: number | undefined;
+    const tid = focusedThread.thread_id;
+    const tick = async () => {
+      const d = await j("GET", `/api/t3/threads/${encodeURIComponent(tid)}/timeline?limit_turns=20`).catch(() => null);
+      if (!alive) return;
+      if (d) setFocusedTimeline(d);
+      timer = window.setTimeout(tick, d?.active ? 1200 : 3500);
+    };
+    void tick();
+    return () => { alive = false; if (timer) window.clearTimeout(timer); };
+  }, [focusedThread?.thread_id]);
 
   // Autosave after every change so a refresh never loses a chat.
   useEffect(() => {
@@ -771,8 +789,7 @@ export function PlaygroundView({ onBuild, onDispatch, paused = false, stoppingAl
                   type="button"
                   title={t.thread_id}
                   onClick={() => {
-                    if (!isOwner) { setError("Embedded T3 thread view is owner-only"); return; }
-                    setEmbeddedThread({ thread_id: t.thread_id, title: t.title });
+                    setFocusedThread({ thread_id: t.thread_id, title: t.title });
                   }}
                   className="mb-1 flex w-full items-center gap-2 rounded-md border border-border bg-background/40 px-2 py-1.5 text-left hover:border-primary/40"
                 >
@@ -837,29 +854,31 @@ export function PlaygroundView({ onBuild, onDispatch, paused = false, stoppingAl
             </div>
           </div>
           <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-auto p-4">
-            {embeddedThread ? (
+            {focusedThread ? (
               <div className="flex min-h-0 flex-1 flex-col">
                 <div className="flex shrink-0 items-center gap-2 border-b border-border px-2 py-2">
-                  <Mascot agentId={mascotFor(embeddedThread.title)} size={18} />
-                  <span className="min-w-0 flex-1 truncate text-xs font-medium">{embeddedThread.title}</span>
+                  <Mascot agentId={mascotFor(focusedThread.title)} size={18} />
+                  <span className="min-w-0 flex-1 truncate text-xs font-medium">{focusedThread.title}</span>
                   <span className="font-mono text-[9px] uppercase tracking-widest text-muted-foreground">T3 thread</span>
                   <a
-                    href={threadUrl(embeddedThread.thread_id)}
+                    href={threadUrl(focusedThread.thread_id)}
                     target="_blank"
                     rel="noreferrer"
                     className="rounded-md border border-border px-2 py-1 text-[10px] text-muted-foreground hover:text-foreground"
                   >
                     Open in T3 ↗
                   </a>
-                  <Button variant="outline" size="sm" onClick={() => setEmbeddedThread(null)}>Close</Button>
+                  <Button variant="outline" size="sm" onClick={() => setFocusedThread(null)}>Close</Button>
                 </div>
-                <iframe
-                  key={embeddedThread.thread_id}
-                  title={`T3 thread ${embeddedThread.title}`}
-                  src={threadUrl(embeddedThread.thread_id)}
-                  className="min-h-0 w-full flex-1 border-0 bg-background"
-                  allow="clipboard-read; clipboard-write; microphone"
-                />
+                {focusedTimeline?.exists && Array.isArray(focusedTimeline.turns) && focusedTimeline.turns.length ? (
+                  <div className="min-h-0 flex-1 overflow-auto p-3">
+                    <T3TimelineView timeline={focusedTimeline} agentName={focusedThread.title} currentAgentId={focusedThread.thread_id} agents={visibleAgents} traceView={traceView} />
+                  </div>
+                ) : (
+                  <div className="grid flex-1 place-items-center p-4 text-center text-xs text-muted-foreground">
+                    {focusedTimeline ? "This T3 thread has no messages yet." : "Loading T3 thread…"}
+                  </div>
+                )}
               </div>
             ) : t3Timeline?.exists && Array.isArray(t3Timeline.turns) && t3Timeline.turns.length ? (
               <T3TimelineView timeline={t3Timeline} agentName={agent?.name} currentAgentId={selected} agents={visibleAgents} traceView={traceView} />
