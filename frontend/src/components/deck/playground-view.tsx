@@ -293,6 +293,7 @@ export function PlaygroundView({ onBuild, onDispatch, paused = false, stoppingAl
   const [focusedRetry, setFocusedRetry] = useState(0);
   const [focusedLineage, setFocusedLineage] = useState<any>(null);
   const [focusedPane, setFocusedPane] = useState<"timeline" | "browser">("timeline");
+  const [agentPane, setAgentPane] = useState<"chat" | "browser">("chat");
   const [skillsList, setSkillsList] = useState<any[]>([]);
   const t3Origin = typeof window !== "undefined" ? `${window.location.protocol}//${window.location.hostname}:3776` : "https://deck.hivedeck.online:3776";
   const threadUrl = (tid: string) => {
@@ -891,6 +892,21 @@ export function PlaygroundView({ onBuild, onDispatch, paused = false, stoppingAl
               {isBuilt && (cfg?.enabled
                 ? <span className="rounded-full border border-border px-2 py-1 font-mono text-[10px] text-muted-foreground">Enabled</span>
                 : <Button variant="outline" size="sm" disabled={!agent} onClick={async () => { try { await j("PATCH", `/api/agents/${selected}/settings`, { enabled: true }); await load(); } catch (e: any) { setError(e?.message || "Could not enable agent"); } }}>Enable agent</Button>)}
+              {!focusedThread && (
+                <div className="flex overflow-hidden rounded-md border border-border" role="group" aria-label="Agent pane">
+                  {(["chat", "browser"] as const).map((v) => (
+                    <button
+                      key={v}
+                      type="button"
+                      onClick={() => setAgentPane(v)}
+                      aria-pressed={agentPane === v}
+                      className={`px-2 py-1.5 font-mono text-[10px] uppercase tracking-widest ${agentPane === v ? "bg-primary/15 text-foreground" : "text-muted-foreground hover:bg-background/60"}`}
+                    >
+                      {v === "chat" ? "Chat" : "Browser"}
+                    </button>
+                  ))}
+                </div>
+              )}
               <div className="flex overflow-hidden rounded-md border border-border" role="group" aria-label="Trace view">
                 {(["list", "gantt"] as const).map((v) => (
                   <button
@@ -1017,6 +1033,8 @@ export function PlaygroundView({ onBuild, onDispatch, paused = false, stoppingAl
                   </div>
                 )}
               </div>
+            ) : agentPane === "browser" ? (
+              <div className="min-h-0 flex-1 overflow-hidden"><BrowserView /></div>
             ) : t3Timeline?.exists && Array.isArray(t3Timeline.turns) && t3Timeline.turns.length ? (
               <T3TimelineView timeline={t3Timeline} agentName={agent?.name} currentAgentId={selected} agents={visibleAgents} traceView={traceView} onOpenThread={(tid, title) => setFocusedThread({ thread_id: tid, title })} />
             ) : (
