@@ -461,7 +461,7 @@ export function PlaygroundView({ onBuild }: { onBuild?: () => void }) {
     let alive = true;
     let timer: number | undefined;
     const tick = async () => {
-      const d = await j("GET", `/api/agents/${selected}/t3-thread?limit_turns=8`).catch(() => null);
+      const d = await j("GET", `/api/agents/${selected}/t3-thread?limit_turns=20`).catch(() => null);
       if (!alive) return;
       if (d && d.exists) setT3Timeline(d);
       else if (d && !d.exists) setT3Timeline(null);
@@ -637,10 +637,27 @@ export function PlaygroundView({ onBuild }: { onBuild?: () => void }) {
   const convRows = useMemo(() => {
     const ids = new Set<string>([...conversations.map((c) => c.agent_id), ...(selected ? [selected] : [])]);
     for (const id of deletedIds) ids.delete(id);
+    // When the selected agent's conversation is rendered from its live T3
+    // timeline, derive the sidebar summary from that timeline too — the
+    // local snapshot may be empty/stale while T3 holds the real history.
+    const timelineSummary = (() => {
+      if (!selected || !t3Timeline?.exists) return null;
+      const all: any[] = (t3Timeline.turns || []).flatMap((t: any) => t.messages || []);
+      if (!all.length) return null;
+      const lastAssistant = [...all].reverse().find((m: any) => m.role === "assistant");
+      const lastText = String(lastAssistant?.text || all[all.length - 1]?.text || "").replace(/\s+/g, " ").slice(0, 120);
+      return { count: all.length, last_text: lastText };
+    })();
     return [...ids]
-      .map((id) => ({ agent_id: id, agent: agents.find((a) => a.id === id), conv: convByAgent.get(id) }))
+      .map((id) => {
+        const conv = convByAgent.get(id);
+        const effectiveConv = id === selected && timelineSummary
+          ? { ...(conv || { agent_id: id, count: 0, updated_at: "", last_text: "" }), count: timelineSummary.count, last_text: timelineSummary.last_text }
+          : conv;
+        return { agent_id: id, agent: agents.find((a) => a.id === id), conv: effectiveConv };
+      })
       .sort((a, b) => String(b.conv?.updated_at || "").localeCompare(String(a.conv?.updated_at || "")));
-  }, [conversations, agents, selected, deletedIds]);
+  }, [conversations, agents, selected, deletedIds, t3Timeline]);
 
   return (
     <>
