@@ -58,7 +58,9 @@ export function T3ChatPanel() {
       const task = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(task?.detail || "Could not start the Windows action");
       setLocalPrompt("");
-      const deadline = Date.now() + 180000;
+      // 1-hour safety bound instead of the old 3-minute cap: agent actions
+      // with native subagents legitimately run far longer than 3 minutes.
+      const deadline = Date.now() + 3600000;
       let current = task;
       while (
         Date.now() < deadline &&

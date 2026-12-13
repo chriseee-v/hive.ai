@@ -249,6 +249,48 @@ export function PlaygroundView({ onBuild }: { onBuild?: () => void }) {
     return () => { alive = false; };
   }, [selected]);
 
+  // Reattach to a still-running task for the selected agent (page reload or
+  // navigation) instead of showing a stale snapshot while T3 runs invisibly.
+  useEffect(() => {
+    if (!selected || busyRef.current || activePollRef.current) return;
+    let alive = true;
+    void (async () => {
+      try {
+        const data = await j("GET", "/api/tasks").catch(() => null);
+        const list: any[] = Array.isArray(data) ? data : [];
+        const active = list
+          .filter((t) => t.agent_id === selected && ACTIVE_TASK_STATUSES.includes(String(t.status)))
+          .sort((a, b) => String(b.created_at || "").localeCompare(String(a.created_at || "")))[0];
+        if (!active || !alive || busyRef.current || activePollRef.current) return;
+        activePollRef.current = active.id;
+        setBusy(true);
+        setError("");
+        const agentName = agents.find((a) => a.id === selected)?.name || selected;
+        const agentKind = agents.find((a) => a.id === selected)?.kind || "opencode";
+        const promptText = String(active.prompt || "");
+        if (messagesAgentRef.current !== selected) {
+          commitMessages([{ role: "user", text: promptText }], selected);
+        }
+        setTraceLabel(`${agentKind} • ${agentName} • working...`);
+        const ev0 = await j("GET", `/api/tasks/${active.id}/events`).catch(() => null);
+        if (ev0 && Array.isArray(ev0.events)) updateTrace(mapEvents(ev0.events, promptText, agentName));
+        const current = await pollTaskToCompletion(active.id, promptText, agentName);
+        if (!alive) return;
+        setTraceLabel(`${agentKind} • ${agentName} • ${String(current?.status || "done")}`);
+        const reply = taskReplyText(current);
+        commitMessages([...messagesRef.current, { role: "assistant", text: String(reply || "Done."), trace: traceRef.current }], selected);
+        try { await j("POST", "/api/playground/conversations", { agent_id: selected, messages: messagesRef.current }); } catch {}
+        void loadConversations();
+      } catch {
+        // Resume is best-effort; the restored conversation stays as-is.
+      } finally {
+        activePollRef.current = "";
+        if (alive) setBusy(false);
+      }
+    })();
+    return () => { alive = false; };
+  }, [selected]);
+
   // Autosave after every change so a refresh never loses a chat.
   useEffect(() => {
     if (!selected || busyRef.current || messagesAgentRef.current !== selected || !messages.length) return;
@@ -299,6 +341,40 @@ export function PlaygroundView({ onBuild }: { onBuild?: () => void }) {
     catch (e: any) { setError(e?.message || "Could not change model"); }
   };
 
+  const activePollRef = useRef<string>("");
+  const ACTIVE_TASK_STATUSES = ["routing", "queued", "running", "awaiting_approval"];
+
+  // Poll a Hivedeck task until it reaches a terminal state. No short
+  // deadline: native subagent pipelines legitimately run 15+ minutes in T3
+  // (the previous 3-minute cap abandoned them mid-run in this UI while T3
+  // kept going invisibly). A 1-hour safety bound remains; the backend
+  // worker timeout governs real runs.
+  const pollTaskToCompletion = async (taskId: string, promptText: string, agentName: string) => {
+    const deadline = Date.now() + 3600000;
+    let current: any = { status: "running" };
+    try { current = await j("GET", `/api/tasks/${taskId}`); } catch { /* keep polling */ }
+    while (Date.now() < deadline && ACTIVE_TASK_STATUSES.includes(String(current?.status))) {
+      await new Promise((r) => window.setTimeout(r, 1000));
+      const [next, ev] = await Promise.all([
+        j("GET", `/api/tasks/${taskId}`).catch(() => current),
+        j("GET", `/api/tasks/${taskId}/events`).catch(() => null),
+      ]);
+      current = next || current;
+      if (ev && Array.isArray(ev.events)) updateTrace(mapEvents(ev.events, promptText, agentName));
+      if (current.status === "awaiting_approval") break;
+    }
+    const ev = await j("GET", `/api/tasks/${taskId}/events`).catch(() => null);
+    if (ev && Array.isArray(ev.events)) updateTrace(mapEvents(ev.events, promptText, agentName));
+    return current;
+  };
+
+  const taskReplyText = (current: any) => {
+    if (current?.status === "completed") return typeof current.result === "string" && current.result ? current.result : "Completed.";
+    if (current?.status === "awaiting_approval") return "This action is waiting for approval in Review.";
+    if (ACTIVE_TASK_STATUSES.includes(String(current?.status))) return "This task is still running in T3. Reopen this agent's chat to reattach to the live run.";
+    return current?.error || `Task ${current?.status || "finished"}.`;
+  };
+
   const send = async () => {
     const text = prompt.trim();
     if (!text || !agent || busy) return;
@@ -309,32 +385,17 @@ export function PlaygroundView({ onBuild }: { onBuild?: () => void }) {
     setTraceLabel(`${agent.kind || "opencode"} • ${agent.name} • working...`);
     try {
       const task = await j("POST", "/api/orchestrate", { prompt: text, agent_id: agent.id, ...(currentModel ? { model: currentModel } : {}) });
-      const deadline = Date.now() + 180000;
-      let current = task;
-      while (Date.now() < deadline && ["routing", "queued", "running", "awaiting_approval"].includes(String(current?.status))) {
-        await new Promise((r) => window.setTimeout(r, 1000));
-        const [next, ev] = await Promise.all([
-          j("GET", `/api/tasks/${task.id}`),
-          j("GET", `/api/tasks/${task.id}/events`).catch(() => null),
-        ]);
-        current = next;
-        if (ev && Array.isArray(ev.events)) updateTrace(mapEvents(ev.events, text, agent.name));
-        if (next.status === "awaiting_approval") break;
-      }
-      const ev = await j("GET", `/api/tasks/${task.id}/events`).catch(() => null);
-      if (ev && Array.isArray(ev.events)) updateTrace(mapEvents(ev.events, text, agent.name));
+      activePollRef.current = task.id;
+      const current = await pollTaskToCompletion(task.id, text, agent.name);
       setTraceLabel(`${agent.kind || "opencode"} • ${agent.name} • ${String(current?.status || "done")}`);
-      const reply = current?.status === "completed"
-        ? (typeof current.result === "string" ? current.result : "Completed.")
-        : current?.status === "awaiting_approval"
-          ? "This action is waiting for approval in Review."
-          : current?.error || `Task ${current?.status || "finished"}.`;
+      const reply = taskReplyText(current);
       commitMessages([...messagesRef.current, { role: "assistant", text: String(reply || "Done."), trace: traceRef.current }], agent.id);
     } catch (e: any) {
       const msg = e?.message || "Agent run failed";
       setError(msg);
       commitMessages([...messagesRef.current, { role: "assistant", text: msg, trace: traceRef.current }], agent.id);
     } finally {
+      activePollRef.current = "";
       setBusy(false);
       try { await savePlaygroundChat(agent.id, agent.name, messagesRef.current); } catch {}
       try { await j("POST", "/api/playground/conversations", { agent_id: agent.id, messages: messagesRef.current }); } catch {}

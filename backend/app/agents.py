@@ -339,6 +339,61 @@ def _read_t3_items_since(since_rowid: int, limit: int = 100) -> tuple[list[dict[
     return items, last
 
 
+_SUBAGENT_TERMINAL = {"completed", "failed", "cancelled", "canceled", "error"}
+
+
+def _t3_active_subagents(thread_id: str) -> list[dict[str, Any]]:
+    """Still-running native subagents (direct + descendants) of a T3 thread.
+
+    T3 records delegations in ``orchestration_v2_projection_subagents``
+    (thread_id -> child_thread_id, status). The parent CLI can return while
+    a delegated child keeps running server-side; this lets the worker drain
+    those traces instead of finishing blind.
+    """
+    db = _t3_db_path()
+    if not thread_id or not Path(db).is_file():
+        return []
+    import sqlite3
+
+    active: list[dict[str, Any]] = []
+    seen: set[str] = {thread_id}
+    frontier = [thread_id]
+    con = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=5)
+    try:
+        for _depth in range(3):
+            if not frontier:
+                break
+            placeholders = ",".join("?" for _ in frontier)
+            rows = con.execute(
+                "SELECT child_thread_id, status FROM orchestration_v2_projection_subagents "
+                f"WHERE thread_id IN ({placeholders})",
+                frontier,
+            ).fetchall()
+            frontier = []
+            for child_id, status in rows:
+                child_id = str(child_id or "")
+                if not child_id or child_id in seen:
+                    continue
+                seen.add(child_id)
+                frontier.append(child_id)
+                if str(status or "").lower() not in _SUBAGENT_TERMINAL:
+                    title = ""
+                    try:
+                        trow = con.execute(
+                            "SELECT title FROM orchestration_v2_projection_threads WHERE thread_id = ?",
+                            (child_id,),
+                        ).fetchone()
+                        title = str(trow[0] or "") if trow else ""
+                    except Exception:
+                        title = ""
+                    active.append({"child_thread_id": child_id, "status": str(status or ""), "title": title})
+    except Exception:
+        return active
+    finally:
+        con.close()
+    return active
+
+
 def _read_t3_items(thread_id: str, limit: int = 120) -> list[dict[str, Any]]:
     """Read a T3 thread's turn items (read-only) for the Hivedeck trace.
 
@@ -394,7 +449,11 @@ class OpenCodeWorker:
         self.binary = os.getenv("COMMAND_CENTRE_T3_BIN", "/home/ubuntu/.local/bin/t3").strip()
         base = os.getenv("COMMAND_CENTRE_OPENCODE_WORKSPACE", "/home/ubuntu/hivedeck-agent-workspace").strip()
         self.model = (str(model or "").strip() or os.getenv("COMMAND_CENTRE_OPENCODE_MODEL", "opencode/iceman-free").strip())
-        self.timeout = int(os.getenv("COMMAND_CENTRE_OPENCODE_TIMEOUT", "600"))
+        # Native subagent pipelines legitimately run far longer than 10 min
+        # (a single delegated research child took ~13 min); the old 600s cap
+        # killed the parent CLI while T3 kept running invisibly. 30 min
+        # default, env still overrides.
+        self.timeout = int(os.getenv("COMMAND_CENTRE_OPENCODE_TIMEOUT", "1800"))
         self.agent_id = agent_id
         self.agent_name = agent_name or "Hivedeck agent"
         self.instructions = (instructions or "").strip()
@@ -548,6 +607,48 @@ class OpenCodeWorker:
         # Systematic tracing: read the real T3 turn items (reasoning, commands,
         # tool calls with inputs and outputs) so the UI shows what happened.
         trace_thread = new_thread or thread_id
+        # Drain native subagents: the parent CLI can return while delegated
+        # children are still running in T3. Keep surfacing their traces (and
+        # keep this Hivedeck task "running") until they settle, capped by
+        # COMMAND_CENTRE_OPENCODE_DRAIN_TIMEOUT (default 600s).
+        if trace_thread:
+            try:
+                active_subs = await asyncio.to_thread(_t3_active_subagents, trace_thread)
+            except Exception:
+                active_subs = []
+            if active_subs:
+                drain_seconds = int(os.getenv("COMMAND_CENTRE_OPENCODE_DRAIN_TIMEOUT", "600"))
+                loop = asyncio.get_running_loop()
+                drain_deadline = loop.time() + max(0, drain_seconds)
+                since = await asyncio.to_thread(_max_t3_item_rowid)
+                announced: set[str] = set()
+                seen_traces: set[str] = set()
+                while loop.time() < drain_deadline:
+                    for sub in active_subs:
+                        cid = str(sub.get("child_thread_id") or "")
+                        if cid and cid not in announced:
+                            announced.add(cid)
+                            label = str(sub.get("title") or cid[:40])
+                            yield f"[thinking] Subagent still running in T3: {label} ({sub.get('status') or 'running'}) — waiting for it to finish."
+                    try:
+                        fresh, since = await asyncio.to_thread(_read_t3_items_since, since)
+                    except Exception:
+                        fresh = []
+                    for item in fresh:
+                        tkey = f"{item.get('kind')}|{str(item.get('detail') or '')[:200]}"
+                        if tkey in seen_traces:
+                            continue
+                        seen_traces.add(tkey)
+                        yield "[trace] " + json.dumps(item, ensure_ascii=False)
+                    await asyncio.sleep(3)
+                    try:
+                        active_subs = await asyncio.to_thread(_t3_active_subagents, trace_thread)
+                    except Exception:
+                        active_subs = []
+                    if not active_subs:
+                        break
+                if active_subs:
+                    yield "[thinking] A T3 subagent is still running after the drain window; finishing this task without its final result (it keeps running in T3)."
         if trace_thread:
             try:
                 for item in await asyncio.to_thread(_read_t3_items, trace_thread):
