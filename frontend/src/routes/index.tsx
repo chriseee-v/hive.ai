@@ -403,8 +403,8 @@ function DeckPane({ paneTab }: { paneTab: Tab }) {
       )}
       {tab === "Swarm" && (
         <div
-          className="flex min-h-0 flex-col overflow-hidden"
-          style={{ transform: "scale(0.6)", transformOrigin: "top left", width: "166.667%", height: "166.667%" }}
+          className="flex min-h-0 flex-none flex-col overflow-hidden"
+          style={{ transform: "scale(0.8)", transformOrigin: "top left", width: "125%", height: "125%" }}
         >
           <div className="flex shrink-0 items-center gap-1 border-b border-border px-2 py-1.5" role="tablist" aria-label="Swarm views">
             {([["playground", "Playground"], ["roundtable", "Roundtable"]] as const).map(([value, label]) => (
