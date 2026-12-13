@@ -83,7 +83,7 @@ def is_plausible_entity(name: str) -> bool:
     cleaned = _clean_phrase(str(name or ""))
     if not cleaned or len(cleaned) < 2 or len(cleaned) > 60:
         return False
-    if any(ch in cleaned for ch in "*#<>[]{}()=\\/|`~^:"):
+    if any(ch in cleaned for ch in "*#<>[]{}=\\/|`~^:"):
         return False
     if "->" in cleaned or "http" in cleaned.lower():
         return False

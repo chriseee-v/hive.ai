@@ -42,6 +42,8 @@ def test_transcript_fragments_are_not_entities():
     assert not is_plausible_entity("voice command: Can you tell me more")
     assert is_plausible_entity("Hivedeck")
     assert is_plausible_entity("Note & Report Maker")
+    assert is_plausible_entity("Sentinel (Security)")
+    assert is_plausible_entity("OpenCode (T3 Code)")
 
 
 def test_outcome_topic_is_a_short_clean_slug():
