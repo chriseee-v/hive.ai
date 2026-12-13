@@ -251,41 +251,99 @@ export function PlaygroundView({ onBuild }: { onBuild?: () => void }) {
 
   // Reattach to a still-running task for the selected agent (page reload or
   // navigation) instead of showing a stale snapshot while T3 runs invisibly.
+  // Also repairs conversations saved by the old 3-minute polling cap, whose
+  // last assistant message is the literal placeholder "Task running." even
+  // though the backend task later finished (or was restart-interrupted).
   useEffect(() => {
     if (!selected || busyRef.current || activePollRef.current) return;
     let alive = true;
+    const PLACEHOLDER = /^Task (running|queued|routing)\.?$/i;
     void (async () => {
+      let engaged = false;
       try {
-        const data = await j("GET", "/api/tasks").catch(() => null);
-        const list: any[] = Array.isArray(data) ? data : [];
-        const active = list
-          .filter((t) => t.agent_id === selected && ACTIVE_TASK_STATUSES.includes(String(t.status)))
-          .sort((a, b) => String(b.created_at || "").localeCompare(String(a.created_at || "")))[0];
-        if (!active || !alive || busyRef.current || activePollRef.current) return;
-        activePollRef.current = active.id;
-        setBusy(true);
-        setError("");
         const agentName = agents.find((a) => a.id === selected)?.name || selected;
         const agentKind = agents.find((a) => a.id === selected)?.kind || "opencode";
-        const promptText = String(active.prompt || "");
-        if (messagesAgentRef.current !== selected) {
-          commitMessages([{ role: "user", text: promptText }], selected);
-        }
-        setTraceLabel(`${agentKind} • ${agentName} • working...`);
-        const ev0 = await j("GET", `/api/tasks/${active.id}/events`).catch(() => null);
-        if (ev0 && Array.isArray(ev0.events)) updateTrace(mapEvents(ev0.events, promptText, agentName));
-        const current = await pollTaskToCompletion(active.id, promptText, agentName);
+        const data = await j("GET", `/api/tasks?agent_id=${encodeURIComponent(selected)}`).catch(() => null);
+        const list: any[] = Array.isArray(data) ? data : [];
+        const byNewest = (a: any, b: any) => String(b.created_at || "").localeCompare(String(a.created_at || ""));
+        const active = list.filter((t) => ACTIVE_TASK_STATUSES.includes(String(t.status))).sort(byNewest)[0];
         if (!alive) return;
-        setTraceLabel(`${agentKind} • ${agentName} • ${String(current?.status || "done")}`);
-        const reply = taskReplyText(current);
-        commitMessages([...messagesRef.current, { role: "assistant", text: String(reply || "Done."), trace: traceRef.current }], selected);
-        try { await j("POST", "/api/playground/conversations", { agent_id: selected, messages: messagesRef.current }); } catch {}
+        if (active) {
+          if (busyRef.current || activePollRef.current) return;
+          engaged = true;
+          activePollRef.current = active.id;
+          setBusy(true);
+          setError("");
+          const promptText = String(active.prompt || "");
+          if (messagesAgentRef.current !== selected) {
+            commitMessages([{ role: "user", text: promptText }], selected);
+          }
+          setTraceLabel(`${agentKind} • ${agentName} • working...`);
+          const ev0 = await j("GET", `/api/tasks/${active.id}/events`).catch(() => null);
+          if (ev0 && Array.isArray(ev0.events)) updateTrace(mapEvents(ev0.events, promptText, agentName));
+          const current = await pollTaskToCompletion(active.id, promptText, agentName);
+          if (!alive) return;
+          setTraceLabel(`${agentKind} • ${agentName} • ${String(current?.status || "done")}`);
+          const reply = String(taskReplyText(current) || "Done.");
+          const rowsNow = messagesRef.current;
+          const lastNow = rowsNow[rowsNow.length - 1];
+          const assistantMsg: Msg = { role: "assistant", text: reply, trace: traceRef.current };
+          if (lastNow?.role === "assistant" && PLACEHOLDER.test(String(lastNow.text || "").trim())) {
+            commitMessages([...rowsNow.slice(0, -1), assistantMsg], selected);
+          } else {
+            commitMessages([...rowsNow, assistantMsg], selected);
+          }
+          try { await j("POST", "/api/playground/conversations", { agent_id: selected, messages: messagesRef.current }); } catch {}
+          void loadConversations();
+          return;
+        }
+        // No active task: repair a saved placeholder reply, if present.
+        let rows: Msg[] = messageCache.get(selected) || [];
+        if (!rows.length) {
+          const loaded = await loadPlaygroundChat(selected, agentName).catch(() => null);
+          if (Array.isArray(loaded) && loaded.length) rows = loaded;
+        }
+        if (!rows.length && !alive) return;
+        if (!rows.length) {
+          try {
+            const d = await j("GET", `/api/playground/conversations?agent_id=${encodeURIComponent(selected)}`);
+            if (Array.isArray(d?.messages) && d.messages.length) rows = d.messages;
+          } catch { /* keep cache rows */ }
+        }
+        if (!alive || !rows.length || busyRef.current || activePollRef.current) return;
+        const lastIdx = rows.length - 1;
+        const last = rows[lastIdx];
+        if (!last || last.role !== "assistant" || !PLACEHOLDER.test(String(last.text || "").trim())) return;
+        const prevUser = [...rows.slice(0, lastIdx)].reverse().find((m) => m.role === "user");
+        const promptText = String(prevUser?.text || "").trim();
+        if (!promptText) return;
+        const task = list.filter((t) => String(t.prompt || "").trim() === promptText).sort(byNewest)[0];
+        if (!task) return;
+        engaged = true;
+        activePollRef.current = task.id;
+        setBusy(true);
+        const detail = await j("GET", `/api/tasks/${task.id}`).catch(() => task);
+        const ev = await j("GET", `/api/tasks/${task.id}/events`).catch(() => null);
+        if (!alive) return;
+        const status = String(detail?.status || task.status || "");
+        let text: string;
+        if (status === "completed" && typeof detail?.result === "string" && detail.result.trim()) text = detail.result;
+        else if (status === "cancelled" && String(detail?.error || "").includes("Backend restarted")) text = "This run was interrupted by a backend restart before its result was saved here. The full trace recorded for the run is below.";
+        else if (status === "cancelled") text = "This task was cancelled before it finished.";
+        else if (status === "failed" || status === "rejected") text = String(detail?.error || `Task ${status}.`);
+        else return;
+        const repairedTrace = ev && Array.isArray(ev.events) ? mapEvents(ev.events, promptText, agentName) : last.trace || [];
+        const repaired = rows.map((m, i) => (i === lastIdx ? { ...m, text, trace: repairedTrace } : m));
+        commitMessages(repaired, selected);
+        updateTrace(repaired[lastIdx]?.trace || []);
+        setTraceLabel(`${agentKind} • ${agentName} • ${status}`);
+        try { await j("POST", "/api/playground/conversations", { agent_id: selected, messages: repaired }); } catch {}
         void loadConversations();
       } catch {
-        // Resume is best-effort; the restored conversation stays as-is.
+        // Resume/repair is best-effort; the restored conversation stays as-is.
       } finally {
         activePollRef.current = "";
-        if (alive) setBusy(false);
+        if (engaged && alive) setBusy(false);
       }
     })();
     return () => { alive = false; };

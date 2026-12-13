@@ -61,7 +61,7 @@ from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect, Body
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 
-from .agents import CodexWorker, DemoWorker, HandySTT, HybridWorker, LangSearchWorker, OllamaWorker, OpenCodeWorker, ProxyWorker, SecurityWorker, WorkerError, handy_stt
+from .agents import CodexWorker, DemoWorker, HandySTT, HybridWorker, LangSearchWorker, OllamaWorker, OpenCodeWorker, ProxyWorker, SecurityWorker, WorkerError, _t3_final_reply, _t3_threads_by_title, handy_stt
 from .models import Agent, AgentState, ApprovalDecision, Event, Task, TaskCreate
 from .orchestrator import LocalOrchestrator, OllamaClient, is_coding_request, is_docker_request, is_security_request, is_web_request, is_windows_request
 from .local_tools import ToolProposal, catalog as local_tool_catalog, execute as execute_local_tool, requires_approval, requires_major_deletion_approval
@@ -3182,7 +3182,91 @@ async def list_tasks(request: Request, agent_id: str | None = None):
     """Return recent tasks for the current tenant."""
     u = current_user(request)
     rows = [task for task in tasks.values() if (agent_id is None or task.agent_id == agent_id) and (u["is_owner"] or task.tenant_id == u["tenant_id"])]
+    for task in rows:
+        await _recover_restart_interrupted_reply(task)
     return sorted(rows, key=lambda task: task.created_at, reverse=True)[:100]
+
+
+_RESTART_INTERRUPTION = "Backend restarted while this task was running."
+
+
+async def _recover_restart_interrupted_reply(task: Task) -> None:
+    """Backfill the result of a restart-interrupted OpenCode task from T3.
+
+    When the backend restarts mid-run, lifespan recovery marks the task
+    cancelled with an empty result, but the T3 run continues server-side
+    and produces its final reply. On read, recover that reply (once),
+    flip the task to completed, persist it, and record the outcome in the
+    brain like a normal completion. User-cancelled tasks are untouched.
+    """
+    if (task.result or "").strip() or task.error != _RESTART_INTERRUPTION:
+        return
+    agent = agents.get(task.agent_id)
+    if not agent or agent.kind != "opencode":
+        return
+    try:
+        threads = await asyncio.to_thread(store.read_json, "t3_agent_threads.json", {}) or {}
+    except Exception:
+        return
+    if not isinstance(threads, dict):
+        return
+    exact_key = f"{task.tenant_id or 'local'}|{task.owner_email or 'shared'}|{task.agent_id}"
+    candidates: list[str] = []
+    if threads.get(exact_key):
+        candidates.append(str(threads[exact_key]))
+    for key, tid in threads.items():
+        parts = str(key).split("|")
+        if len(parts) == 3 and parts[2] == task.agent_id and parts[0] == (task.tenant_id or "local") and str(tid) not in candidates:
+            candidates.append(str(tid))
+    # Fallback: an interrupted run never wrote its mapping (the worker stores
+    # it only after the CLI returns). Its T3 thread still exists under the
+    # agent's name, created around the task's start time.
+    try:
+        from datetime import datetime, timedelta, timezone
+
+        def _parse_iso(value: object) -> datetime | None:
+            try:
+                parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+                return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+            except Exception:
+                return None
+
+        start = task.created_at if isinstance(task.created_at, datetime) else _parse_iso(task.created_at)
+        if start is not None:
+            titled = await asyncio.to_thread(_t3_threads_by_title, agent.name)
+            for tid, created in titled:
+                created_dt = _parse_iso(created)
+                if created_dt is None:
+                    continue
+                if start - timedelta(minutes=2) <= created_dt <= start + timedelta(hours=1) and tid not in candidates:
+                    candidates.append(tid)
+    except Exception:
+        pass
+    for tid in candidates:
+        try:
+            reply = await asyncio.to_thread(_t3_final_reply, tid)
+        except Exception:
+            reply = ""
+        if not reply:
+            continue
+        task.result = reply
+        task.status = "completed"
+        task.error = ""
+        try:
+            await asyncio.to_thread(task_persistence.save_task, snapshot(task))
+        except Exception:
+            pass
+        try:
+            await asyncio.to_thread(
+                second_brain.remember,
+                f"Completed task: {task.prompt[:300]} -> {reply[:3500]}",
+                "task_outcome", "task", ["task", task.agent_id], task.tenant_id,
+            )
+            await asyncio.to_thread(brain_vector.record_outcome, task.prompt, reply, agent.name, task.tenant_id)
+        except Exception:
+            pass
+        logger.info("[%s] recovered final reply from T3 thread after backend restart", task.id)
+        return
 
 
 @app.get("/api/tasks/{task_id}", response_model=Task)
@@ -3193,6 +3277,7 @@ async def get_task(task_id: str, request: Request):
     task = tasks[task_id]
     if not u["is_owner"] and task.tenant_id != u["tenant_id"]:
         raise HTTPException(404, "Unknown task")
+    await _recover_restart_interrupted_reply(task)
     return task
 
 

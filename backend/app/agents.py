@@ -394,6 +394,78 @@ def _t3_active_subagents(thread_id: str) -> list[dict[str, Any]]:
     return active
 
 
+def _t3_final_reply(thread_id: str) -> str:
+    """Latest substantial assistant reply stored for a T3 thread (or "").
+
+    Recovery path: when the Hivedeck backend restarts mid-run, the task is
+    marked cancelled with an empty result while the T3 run keeps going
+    server-side and eventually produces its final assistant message. The
+    last long-form assistant text is that reply (shorter trailing progress
+    notes like "Step 3/4 delegated..." are skipped when a long one exists).
+    """
+    db = _t3_db_path()
+    if not thread_id or not Path(db).is_file():
+        return ""
+    import sqlite3
+
+    con = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=5)
+    try:
+        rows = con.execute(
+            "SELECT payload_json FROM orchestration_v2_projection_turn_items "
+            "WHERE thread_id = ? AND type = 'assistant_message' ORDER BY ordinal ASC",
+            (thread_id,),
+        ).fetchall()
+    except Exception:
+        return ""
+    finally:
+        con.close()
+    texts: list[str] = []
+    for (payload,) in rows:
+        try:
+            text = str(json.loads(payload).get("text") or "").strip()
+        except Exception:
+            continue
+        if text:
+            texts.append(text)
+    if not texts:
+        return ""
+    # Skip progress notes ("Step 3/4 delegated...") and trailing follow-up
+    # corrections ("Added the verified public link...") when a real final
+    # answer exists — a follow-up can be longer than the answer itself.
+    progress = re.compile(r"^(step\s*\d|started|added|updated|working|delegated|waiting)\b", re.I)
+    finals = [t for t in texts if not progress.match(t.lstrip())]
+    pool = finals or texts
+    long_texts = [t for t in pool if len(t) >= 400]
+    return (long_texts[-1] if long_texts else pool[-1])[:12000]
+
+
+def _t3_threads_by_title(title: str, limit: int = 5) -> list[tuple[str, str]]:
+    """Recent T3 threads with this exact title: [(thread_id, created_at), ...].
+
+    Fallback lookup for restart-interrupted runs: the worker only persists
+    its thread mapping after the CLI returns, so an interrupted run has no
+    mapping — but its thread exists in T3 under the agent's name (the worker
+    starts threads with --title <agent name>), created around task start.
+    """
+    db = _t3_db_path()
+    if not title or not Path(db).is_file():
+        return []
+    import sqlite3
+
+    con = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=5)
+    try:
+        rows = con.execute(
+            "SELECT thread_id, created_at FROM orchestration_v2_projection_threads "
+            "WHERE title = ? ORDER BY created_at DESC LIMIT ?",
+            (title, max(1, min(int(limit), 20))),
+        ).fetchall()
+        return [(str(tid), str(created or "")) for tid, created in rows]
+    except Exception:
+        return []
+    finally:
+        con.close()
+
+
 def _read_t3_items(thread_id: str, limit: int = 120) -> list[dict[str, Any]]:
     """Read a T3 thread's turn items (read-only) for the Hivedeck trace.
 
