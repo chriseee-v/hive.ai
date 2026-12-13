@@ -545,7 +545,12 @@ async def execute(task_id: str) -> None:
                 "(do NOT use hub port 8787 or look for passwords/tokens on disk; "
                 "shell env vars from the launcher do not reach your shell). "
                 "If you delegate by POSTing /api/orchestrate, include \"parent_task_id\": "
-                f"\"{task.id}\" in the body so the spawned agent links back to this thread."
+                f"\"{task.id}\" in the body so the spawned agent links back to this thread. "
+                "Delegating is not finishing: after delegating, poll "
+                "GET /api/tasks/{child_id} every ~10s until the child completes "
+                "(pipeline agents can take 10-20 min) and include the child's actual "
+                "result in your final reply — do not end your turn with only a "
+                "delegation notice unless the child is still running after polling."
             )
         # Ask the brain first: reuse a similar completed task instead of
         # repeating every step from scratch.
