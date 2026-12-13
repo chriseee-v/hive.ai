@@ -42,6 +42,7 @@ def t3db(tmp_path, monkeypatch):
             ('run:thread:mcp%3At1:ordinal:2', 'mcp:t1', 2, 'interrupted', '2026-12-13T01:54:47Z', '2026-12-13T01:55:47Z'),
             ('run:thread:mcp%3At1:ordinal:3', 'mcp:t1', 3, 'running', '2026-12-13T02:01:53Z', '');
         INSERT INTO orchestration_v2_projection_messages VALUES ('mcp:t1');
+        INSERT INTO orchestration_v2_projection_messages VALUES ('thread:child1');
         """
     )
     items = [
@@ -112,12 +113,16 @@ def test_rotation_marker_hides_previous_thread(t3db, monkeypatch):
         agents_mod.store, "read_json",
         lambda name, default=None: data.get(name, default if default is not None else {}),
     )
-    # Thread was created 01:19:55, marker is 02:00 -> previous conversation, hidden.
-    assert agents_mod._t3_thread_for_agent(
-        "built-1", "Social Media Postmaker", "tenant@example.com", "tenant@example.com") == ""
-    data["t3_agent_threads_rotated.json"]["tenant@example.com|built-1"] = "2026-12-13T01:00:00+00:00"
+    # Legacy timestamp marker: thread created 01:19:55 < marker 02:00, but its
+    # latest run is RUNNING, so it must never be hidden mid-flight.
     assert agents_mod._t3_thread_for_agent(
         "built-1", "Social Media Postmaker", "tenant@example.com", "tenant@example.com") == "mcp:t1"
+    # Structured marker hiding this exact thread: hidden (previous conversation).
+    data["t3_agent_threads_rotated.json"]["tenant@example.com|built-1"] = {
+        "at": "2026-12-13T02:00:00+00:00", "hide": ["mcp:t1"],
+    }
+    assert agents_mod._t3_thread_for_agent(
+        "built-1", "Social Media Postmaker", "tenant@example.com", "tenant@example.com") == ""
 
 
 def test_rotate_t3_thread_deletes_mapping_and_stamps_marker(monkeypatch):
@@ -139,6 +144,7 @@ def test_rotate_t3_thread_deletes_mapping_and_stamps_marker(monkeypatch):
         agents_mod.store, "write_json",
         lambda name, value: backing.__setitem__(name, dict(value)),
     )
+    monkeypatch.setattr(agents_mod, "_t3_thread_for_agent", lambda *a, **k: "mcp:old")
     deleted = agents_mod._rotate_t3_thread("built-1", "tenant@example.com")
     assert deleted == 2
     assert backing["t3_agent_threads.json"] == {
@@ -146,7 +152,20 @@ def test_rotate_t3_thread_deletes_mapping_and_stamps_marker(monkeypatch):
         "other@example.com|shared|built-1": "mcp:other-tenant",
     }
     assert backing["t3_agent_thread_runs.json"] == {}
-    assert "tenant@example.com|built-1" in backing["t3_agent_threads_rotated.json"]
+    marker = backing["t3_agent_threads_rotated.json"]["tenant@example.com|built-1"]
+    assert marker["hide"] == ["mcp:old"]
+
+
+def test_threads_list_active_first_and_tenant_scoped(t3db, monkeypatch):
+    monkeypatch.setenv("COMMAND_CENTRE_OPENCODE_WORKSPACE", "/ws")
+    owner_view = agents_mod._t3_threads_list("anyone@example.com", True)
+    ids = [t["thread_id"] for t in owner_view["threads"]]
+    assert ids[0] == "mcp:t1"  # running run -> active first
+    assert "thread:child1" in ids
+    tenant_view = agents_mod._t3_threads_list("tenant", False)
+    assert {t["thread_id"] for t in tenant_view["threads"]} >= {"mcp:t1", "thread:child1"}
+    other_view = agents_mod._t3_threads_list("other@example.com", False)
+    assert other_view["threads"] == []
 
 
 def test_artifact_ticket_mint_consume_one_use(tmp_path, monkeypatch):

@@ -6,6 +6,7 @@ import type { TraceNode } from "@/components/ui/ai-thinking-and-tool-calls";
 import { Markdown } from "@/components/ui/markdown";
 import { OrbComposer } from "@/components/ui/orb-composer";
 import { commandCentreApi } from "@/lib/command-centre-api";
+import { identityHeaders } from "@/lib/identity";
 import { captureVoice } from "@/lib/voice-capture";
 import { Mascot } from "@/components/ui/mascot";
 import { TraceGantt, type TimedTraceNode } from "@/components/deck/trace-gantt";
@@ -270,6 +271,19 @@ export function PlaygroundView({ onBuild, onDispatch, paused = false, stoppingAl
   const [traceLabel, setTraceLabel] = useState("");
   const [traceView, setTraceView] = useState<"list" | "gantt">("list");
   const [t3Timeline, setT3Timeline] = useState<any>(null);
+  const [liveThreads, setLiveThreads] = useState<any[]>([]);
+  const [envId, setEnvId] = useState("");
+  const [isOwner, setIsOwner] = useState(false);
+  const [pairingUrl, setPairingUrl] = useState("");
+  const [embeddedThread, setEmbeddedThread] = useState<{ thread_id: string; title: string } | null>(null);
+  const t3Origin = typeof window !== "undefined" ? `${window.location.protocol}//${window.location.hostname}:3776` : "https://deck.hivedeck.online:3776";
+  const threadUrl = (tid: string) => {
+    const path = `/threads/${envId}/${encodeURIComponent(tid)}`;
+    try {
+      if (pairingUrl) { const u = new URL(pairingUrl); u.pathname = path; return u.toString(); }
+    } catch { /* fall through to origin-relative */ }
+    return `${t3Origin}${path}`;
+  };
   const [micBusy, setMicBusy] = useState(false);
   const [deletedIds, setDeletedIds] = useState<Set<string>>(new Set());
   const [micNote, setMicNote] = useState("");
@@ -287,6 +301,7 @@ export function PlaygroundView({ onBuild, onDispatch, paused = false, stoppingAl
   };
   const pickAgent = (id: string) => {
     setSelected(id);
+    setEmbeddedThread(null);
     try { localStorage.setItem(LAST_AGENT_KEY, id); } catch {}
   };
 
@@ -499,6 +514,46 @@ export function PlaygroundView({ onBuild, onDispatch, paused = false, stoppingAl
     return () => window.removeEventListener("hivedeck:preview-html", handler);
   }, []);
 
+  // Live T3 threads (any thread running in T3, not just this agent's):
+  // polled from T3's projection tables via the backend, owner-scoped by
+  // workspace. Clicking one opens the exact T3 thread view embedded.
+  useEffect(() => {
+    let alive = true;
+    void j("GET", "/api/me").then((d) => { if (alive && d?.is_owner) setIsOwner(true); }).catch(() => {});
+    return () => { alive = false; };
+  }, []);
+
+  useEffect(() => {
+    if (!isOwner) return;
+    let alive = true;
+    void (async () => {
+      try {
+        const headers = await identityHeaders();
+        const r = await fetch(`${t3Origin}/__pairing-url`, { headers });
+        const d = r.ok ? await r.json() : null;
+        if (alive && d?.pairing_url) setPairingUrl(String(d.pairing_url));
+      } catch { /* origin-relative deep links still work after pairing via UI */ }
+    })();
+    return () => { alive = false; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isOwner]);
+
+  useEffect(() => {
+    let alive = true;
+    let timer: number | undefined;
+    const tick = async () => {
+      const d = await j("GET", "/api/t3/threads?limit=30").catch(() => null);
+      if (!alive) return;
+      if (d && Array.isArray(d.threads)) {
+        setLiveThreads(d.threads);
+        if (d.environment_id) setEnvId(String(d.environment_id));
+      }
+      timer = window.setTimeout(tick, 3000);
+    };
+    void tick();
+    return () => { alive = false; if (timer) window.clearTimeout(timer); };
+  }, []);
+
   // Autosave after every change so a refresh never loses a chat.
   useEffect(() => {
     if (!selected || busyRef.current || messagesAgentRef.current !== selected || !messages.length) return;
@@ -704,6 +759,34 @@ export function PlaygroundView({ onBuild, onDispatch, paused = false, stoppingAl
               </div>
             ))}
           </div>
+          <div className="shrink-0 border-t border-border p-2" style={{ maxHeight: "38%" }}>
+            <div className="truncate px-1 pb-1 font-mono text-[10px] tracking-widest text-muted-foreground">
+              LIVE IN T3 ({liveThreads.filter((t) => t.active).length} running)
+            </div>
+            <div className="overflow-y-auto" style={{ maxHeight: "calc(100% - 22px)" }}>
+              {liveThreads.length === 0 && <div className="px-1 text-[10px] text-muted-foreground">No T3 threads yet</div>}
+              {liveThreads.map((t) => (
+                <button
+                  key={t.thread_id}
+                  type="button"
+                  title={t.thread_id}
+                  onClick={() => {
+                    if (!isOwner) { setError("Embedded T3 thread view is owner-only"); return; }
+                    setEmbeddedThread({ thread_id: t.thread_id, title: t.title });
+                  }}
+                  className="mb-1 flex w-full items-center gap-2 rounded-md border border-border bg-background/40 px-2 py-1.5 text-left hover:border-primary/40"
+                >
+                  <span className={`h-2 w-2 shrink-0 rounded-full ${t.active ? "animate-pulse bg-green-400" : "bg-muted-foreground/40"}`} />
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate text-xs">{t.title}</span>
+                    <span className="block truncate font-mono text-[9px] text-muted-foreground">
+                      {t.latest_status || "idle"} · {t.msg_count} msgs{t.subagents_active ? ` · ${t.subagents_active} sub` : ""} · {t.updated_at ? new Date(t.updated_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : ""}
+                    </span>
+                  </span>
+                </button>
+              ))}
+            </div>
+          </div>
         </div>
 
         {/* CENTER: chat */}
@@ -754,7 +837,31 @@ export function PlaygroundView({ onBuild, onDispatch, paused = false, stoppingAl
             </div>
           </div>
           <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-auto p-4">
-            {t3Timeline?.exists && Array.isArray(t3Timeline.turns) && t3Timeline.turns.length ? (
+            {embeddedThread ? (
+              <div className="flex min-h-0 flex-1 flex-col">
+                <div className="flex shrink-0 items-center gap-2 border-b border-border px-2 py-2">
+                  <Mascot agentId={mascotFor(embeddedThread.title)} size={18} />
+                  <span className="min-w-0 flex-1 truncate text-xs font-medium">{embeddedThread.title}</span>
+                  <span className="font-mono text-[9px] uppercase tracking-widest text-muted-foreground">T3 thread</span>
+                  <a
+                    href={threadUrl(embeddedThread.thread_id)}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="rounded-md border border-border px-2 py-1 text-[10px] text-muted-foreground hover:text-foreground"
+                  >
+                    Open in T3 ↗
+                  </a>
+                  <Button variant="outline" size="sm" onClick={() => setEmbeddedThread(null)}>Close</Button>
+                </div>
+                <iframe
+                  key={embeddedThread.thread_id}
+                  title={`T3 thread ${embeddedThread.title}`}
+                  src={threadUrl(embeddedThread.thread_id)}
+                  className="min-h-0 w-full flex-1 border-0 bg-background"
+                  allow="clipboard-read; clipboard-write; microphone"
+                />
+              </div>
+            ) : t3Timeline?.exists && Array.isArray(t3Timeline.turns) && t3Timeline.turns.length ? (
               <T3TimelineView timeline={t3Timeline} agentName={agent?.name} currentAgentId={selected} agents={visibleAgents} traceView={traceView} />
             ) : (
               <>

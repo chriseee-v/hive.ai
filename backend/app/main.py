@@ -61,7 +61,7 @@ from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect, Body
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 
-from .agents import CodexWorker, DemoWorker, HandySTT, HybridWorker, LangSearchWorker, OllamaWorker, OpenCodeWorker, ProxyWorker, SecurityWorker, WorkerError, _rotate_t3_thread, _t3_final_reply, _t3_thread_timeline_for_agent, _t3_threads_by_title, handy_stt
+from .agents import CodexWorker, DemoWorker, HandySTT, HybridWorker, LangSearchWorker, OllamaWorker, OpenCodeWorker, ProxyWorker, SecurityWorker, WorkerError, _rotate_t3_thread, _t3_final_reply, _t3_thread_timeline, _t3_thread_timeline_for_agent, _t3_thread_workspace, _t3_threads_by_title, _t3_threads_list, handy_stt
 from .models import Agent, AgentState, ApprovalDecision, Event, Task, TaskCreate
 from .orchestrator import LocalOrchestrator, OllamaClient, is_coding_request, is_docker_request, is_security_request, is_web_request, is_windows_request
 from .local_tools import ToolProposal, catalog as local_tool_catalog, execute as execute_local_tool, requires_approval, requires_major_deletion_approval
@@ -3870,10 +3870,48 @@ async def agent_t3_thread_rotate(agent_id: str, request: Request):
     if spec.get("built") and not u["is_owner"] and spec.get("tenant_id", "") != u["tenant_id"]:
         raise HTTPException(404, "Unknown agent")
     tenant_id = u["tenant_id"]
+    owner_email = str(u.get("email") or "")
     if u["is_owner"] and spec.get("tenant_id"):
         tenant_id = str(spec.get("tenant_id"))
-    deleted = await asyncio.to_thread(_rotate_t3_thread, agent_id, tenant_id)
+        owner_email = str(spec.get("owner_email") or owner_email)
+    deleted = await asyncio.to_thread(_rotate_t3_thread, agent_id, tenant_id, agent.name, owner_email)
     return {"ok": True, "rotated": deleted, "agent_id": agent_id}
+
+
+@app.get("/api/t3/threads")
+async def t3_threads_list(request: Request, limit: int = 60):
+    """Live + recent T3 threads in the caller's agent workspace (Swarm sync)."""
+    u = current_user(request)
+    return await asyncio.to_thread(_t3_threads_list, u["tenant_id"], bool(u["is_owner"]), limit)
+
+
+@app.get("/api/t3/threads/{thread_id}/timeline")
+async def t3_thread_timeline(thread_id: str, request: Request, limit_turns: int = 8):
+    """Timeline for one T3 thread by id (tenant-workspace scoped)."""
+    u = current_user(request)
+    workspace = await asyncio.to_thread(_t3_thread_workspace, thread_id)
+    if not workspace:
+        raise HTTPException(404, "Unknown T3 thread")
+    if not u["is_owner"]:
+        from .agents import _safe_segment
+
+        base = Path(os.getenv("COMMAND_CENTRE_OPENCODE_WORKSPACE", "/home/ubuntu/hivedeck-agent-workspace").strip())
+        try:
+            rel = Path(workspace).resolve().relative_to(base.resolve())
+        except ValueError:
+            raise HTTPException(404, "Unknown T3 thread") from None
+        if not rel.parts or rel.parts[0] != _safe_segment(u["tenant_id"] or "local"):
+            raise HTTPException(404, "Unknown T3 thread")
+    timeline = await asyncio.to_thread(_t3_thread_timeline, thread_id, limit_turns)
+    for turn in timeline.get("turns", []):
+        for sub in turn.get("subagents", []):
+            if sub.get("thread_id"):
+                try:
+                    sub["final_text"] = await asyncio.to_thread(_t3_final_reply, str(sub["thread_id"]))
+                    sub["final_text"] = str(sub["final_text"] or "")[:6000]
+                except Exception:
+                    sub["final_text"] = ""
+    return timeline
 
 
 @app.post("/api/artifacts/file-url")

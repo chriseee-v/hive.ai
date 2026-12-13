@@ -508,17 +508,27 @@ def _t3_thread_for_agent(agent_id: str, agent_name: str, tenant_id: str, owner_e
                 candidates.append(str(val))
         for key, val in threads.items():
             parts = str(key).split("|")
-            if len(parts) == 3 and parts[0] == (tenant_id or "local") and parts[2] == agent_id and str(val) not in candidates:
+            if len(parts) >= 3 and parts[0] == (tenant_id or "local") and parts[2] == agent_id and str(val) not in candidates:
                 candidates.append(str(val))
-    # Rotation marker: threads created at/before it belong to a previous
-    # conversation and must not be rediscovered by the title fallback.
+    # Rotation marker: the thread that was current at rotation time belongs
+    # to the previous conversation and must not be rediscovered by the title
+    # fallback. New format hides specific thread ids; legacy format is a
+    # timestamp (threads created at/before it are hidden — unless currently
+    # running, since a live run must never become invisible mid-flight).
+    marker_raw: Any = None
+    hide_ids: set[str] = set()
     marker_iso = ""
     try:
         rotated = store.read_json("t3_agent_threads_rotated.json", {}) or {}
         if isinstance(rotated, dict):
-            marker_iso = str(rotated.get(f"{tenant_id or 'local'}|{agent_id}") or "")
+            marker_raw = rotated.get(f"{tenant_id or 'local'}|{agent_id}")
     except Exception:
-        marker_iso = ""
+        marker_raw = None
+    if isinstance(marker_raw, dict):
+        hide_ids = {str(x) for x in (marker_raw.get("hide") or [])}
+        marker_iso = str(marker_raw.get("at") or "")
+    elif marker_raw:
+        marker_iso = str(marker_raw)
 
     def _after_marker(created: str) -> bool:
         if not marker_iso:
@@ -530,6 +540,25 @@ def _t3_thread_for_agent(agent_id: str, agent_name: str, tenant_id: str, owner_e
             return _p(created) > _p(marker_iso)
         except Exception:
             return str(created or "") > marker_iso
+
+    def _is_hidden(tid: str, created: str, con) -> bool:
+        if tid in hide_ids:
+            return True
+        if marker_iso and hide_ids:
+            return False  # structured marker: hide list is authoritative
+        if marker_iso and not _after_marker(created):
+            # Legacy timestamp marker: a currently-running thread stays visible.
+            try:
+                row = con.execute(
+                    "SELECT status FROM orchestration_v2_projection_runs WHERE thread_id = ? ORDER BY ordinal DESC LIMIT 1",
+                    (tid,),
+                ).fetchone()
+                if row and str(row[0] or "").lower() == "running":
+                    return False
+            except Exception:
+                pass
+            return True
+        return False
 
     base = os.getenv("COMMAND_CENTRE_OPENCODE_WORKSPACE", "/home/ubuntu/hivedeck-agent-workspace").strip()
     workspaces = {str(Path(base) / tenant_seg / seg) for seg in user_segs}
@@ -555,10 +584,10 @@ def _t3_thread_for_agent(agent_id: str, agent_name: str, tenant_id: str, owner_e
                 (agent_name,),
             ).fetchall()
             for tid, root, created in rows:
-                if str(root or "") in workspaces and str(tid) not in candidates and _after_marker(str(created or "")) and _has_messages(str(tid)):
+                if str(root or "") in workspaces and str(tid) not in candidates and not _is_hidden(str(tid), str(created or ""), con) and _has_messages(str(tid)):
                     return str(tid)
             for tid, _root_value, created in rows:
-                if str(tid) not in candidates and _after_marker(str(created or "")) and _has_messages(str(tid)):
+                if str(tid) not in candidates and not _is_hidden(str(tid), str(created or ""), con) and _has_messages(str(tid)):
                     return str(tid)
     except Exception:
         pass
@@ -567,22 +596,28 @@ def _t3_thread_for_agent(agent_id: str, agent_name: str, tenant_id: str, owner_e
     return candidates[0] if candidates else ""
 
 
-def _rotate_t3_thread(agent_id: str, tenant_id: str) -> int:
+def _rotate_t3_thread(agent_id: str, tenant_id: str, agent_name: str = "", owner_email: str = "") -> int:
     """Start the agent's next conversation on a fresh T3 thread.
 
-    Deletes the persisted thread mapping (and run counter) for this
-    tenant+agent and stamps a rotation marker so the resolver's
-    title/workspace fallback cannot resurrect the previous thread. The
-    next worker run creates a brand-new T3 thread. Returns mappings deleted.
+    Resolves the current thread first (so the marker hides exactly that
+    thread, never a just-started or still-running newer one), deletes the
+    persisted thread mapping and run counter for this tenant+agent, and
+    stamps a structured rotation marker. The next worker run creates a
+    brand-new T3 thread. Returns mappings deleted.
     """
     tenant = tenant_id or "local"
+    current_tid = ""
+    try:
+        current_tid = _t3_thread_for_agent(agent_id, agent_name, tenant, owner_email)
+    except Exception:
+        current_tid = ""
     deleted = 0
     try:
         threads = store.read_json("t3_agent_threads.json", {}) or {}
         if isinstance(threads, dict):
             for key in list(threads):
                 parts = str(key).split("|")
-                if len(parts) == 3 and parts[0] == tenant and parts[2] == agent_id:
+                if len(parts) >= 3 and parts[0] == tenant and parts[2] == agent_id:
                     threads.pop(key, None)
                     deleted += 1
             if deleted:
@@ -595,7 +630,7 @@ def _rotate_t3_thread(agent_id: str, tenant_id: str) -> int:
             changed = False
             for key in list(runs):
                 parts = str(key).split("|")
-                if len(parts) == 3 and parts[0] == tenant and parts[2] == agent_id:
+                if len(parts) >= 3 and parts[0] == tenant and parts[2] == agent_id:
                     runs.pop(key, None)
                     changed = True
             if changed:
@@ -606,7 +641,14 @@ def _rotate_t3_thread(agent_id: str, tenant_id: str) -> int:
         rotated = store.read_json("t3_agent_threads_rotated.json", {}) or {}
         if not isinstance(rotated, dict):
             rotated = {}
-        rotated[f"{tenant}|{agent_id}"] = datetime.now(timezone.utc).isoformat()
+        key = f"{tenant}|{agent_id}"
+        previous = rotated.get(key)
+        hide: set[str] = set()
+        if isinstance(previous, dict):
+            hide = {str(x) for x in (previous.get("hide") or [])}
+        if current_tid:
+            hide.add(str(current_tid))
+        rotated[key] = {"at": datetime.now(timezone.utc).isoformat(), "hide": sorted(hide)}
         store.write_json("t3_agent_threads_rotated.json", rotated)
     except Exception:
         pass
@@ -773,6 +815,107 @@ def _t3_thread_timeline_for_agent(agent_id: str, agent_name: str, tenant_id: str
                 except Exception:
                     sub["final_text"] = ""
     return timeline
+
+
+def _t3_environment_id() -> str:
+    """The local T3 server's environment id (for /threads/<env>/<thread> links)."""
+    try:
+        text = (Path.home() / ".t3" / "userdata" / "environment-id").read_text(encoding="utf-8", errors="ignore")
+        return text.strip().split()[0] if text.strip() else ""
+    except Exception:
+        return ""
+
+
+def _t3_thread_workspace(thread_id: str) -> str:
+    db = _t3_db_path()
+    if not thread_id or not Path(db).is_file():
+        return ""
+    import sqlite3
+
+    con = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=5)
+    try:
+        row = con.execute(
+            "SELECT p.workspace_root FROM orchestration_v2_projection_threads t "
+            "LEFT JOIN projection_projects p ON p.project_id = t.project_id WHERE t.thread_id = ?",
+            (thread_id,),
+        ).fetchone()
+        return str(row[0] or "") if row else ""
+    except Exception:
+        return ""
+    finally:
+        con.close()
+
+
+def _t3_threads_list(tenant_id: str, is_owner: bool, limit: int = 60) -> dict[str, Any]:
+    """Live/recent T3 threads in the agent workspace, tenant-scoped.
+
+    Mirrors T3's own sidebar model from its projection tables: latest run
+    status per thread plus active native subagents. Only threads under the
+    agent-workspace base (and, for non-owners, this tenant's segment) are
+    visible — T3 threads from other projects/workspaces never leak in.
+    """
+    db = _t3_db_path()
+    empty: dict[str, Any] = {"environment_id": _t3_environment_id(), "threads": []}
+    if not Path(db).is_file():
+        return empty
+    import sqlite3
+
+    base = Path(os.getenv("COMMAND_CENTRE_OPENCODE_WORKSPACE", "/home/ubuntu/hivedeck-agent-workspace").strip())
+    tenant_seg = _safe_segment(tenant_id or "local")
+    con = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=5)
+    con.row_factory = sqlite3.Row
+    try:
+        rows = con.execute(
+            "SELECT t.thread_id, t.title, t.created_at, t.updated_at, p.workspace_root, "
+            "(SELECT status FROM orchestration_v2_projection_runs r WHERE r.thread_id = t.thread_id ORDER BY ordinal DESC LIMIT 1) AS latest_status, "
+            "(SELECT COUNT(*) FROM orchestration_v2_projection_messages m WHERE m.thread_id = t.thread_id) AS msg_count "
+            "FROM orchestration_v2_projection_threads t "
+            "LEFT JOIN projection_projects p ON p.project_id = t.project_id "
+            "ORDER BY t.updated_at DESC LIMIT 300"
+        ).fetchall()
+        terminal = ",".join("?" for _ in _SUBAGENT_TERMINAL)
+        out: list[dict[str, Any]] = []
+        for r in rows:
+            title = str(r["title"] or "")
+            if not title or title == "Deleted thread":
+                continue
+            root = str(r["workspace_root"] or "")
+            if not root:
+                continue
+            try:
+                rel = Path(root).relative_to(base)
+            except ValueError:
+                continue
+            if not is_owner and (not rel.parts or rel.parts[0] != tenant_seg):
+                continue
+            msg_count = int(r["msg_count"] or 0)
+            if msg_count == 0:
+                continue
+            tid = str(r["thread_id"] or "")
+            latest = str(r["latest_status"] or "")
+            try:
+                sub_active = con.execute(
+                    f"SELECT COUNT(*) FROM orchestration_v2_projection_subagents "
+                    f"WHERE thread_id = ? AND lower(status) NOT IN ({terminal})",
+                    (tid, *_SUBAGENT_TERMINAL),
+                ).fetchone()[0]
+            except Exception:
+                sub_active = 0
+            out.append({
+                "thread_id": tid, "title": title,
+                "workspace": root, "created_at": str(r["created_at"] or ""),
+                "updated_at": str(r["updated_at"] or ""), "latest_status": latest,
+                "active": latest == "running" or int(sub_active or 0) > 0,
+                "msg_count": msg_count, "subagents_active": int(sub_active or 0),
+            })
+        # Active first, then newest (stable two-pass sort).
+        out.sort(key=lambda x: x["updated_at"], reverse=True)
+        out.sort(key=lambda x: not x["active"])
+        return {"environment_id": _t3_environment_id(), "threads": out[: max(1, min(int(limit or 60), 200))]}
+    except Exception:
+        return empty
+    finally:
+        con.close()
 
 
 def _read_t3_items(thread_id: str, limit: int = 120) -> list[dict[str, Any]]:
