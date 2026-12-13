@@ -156,12 +156,16 @@ class Light:
             except Exception as exc:
                 print(f"  direct connect unusable ({exc}); scanning instead ...")
                 await self.disconnect()
-                devices = await scan(5.0, 5.0)
+                devices = await scan(8.0, 8.0)
                 found = next((d for d in devices if d["address"].lower() == self.address.lower()), None)
                 if found is None:
                     found = next((d for d in devices if d["likely"]), None)
                 if found is None:
-                    raise RuntimeError("controller not found")
+                    raise RuntimeError(
+                        f"controller not found - saved device {self.address} ({self.name}) "
+                        "is not advertising. Power-cycle the light strip, keep the phone "
+                        "app closed, and retry."
+                    )
                 self.device = found["device"]
                 self.address = found["address"]
                 self.name = found["name"] or self.name
