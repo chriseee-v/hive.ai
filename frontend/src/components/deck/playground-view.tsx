@@ -122,10 +122,52 @@ function MinimalTrace({ nodes, label, defaultOpen }: { nodes: TraceNode[]; label
   );
 }
 
+/** Map a subagent's T3 title back to a registered agent for its icon. */
+function subagentIconAgentId(title: string, agents: { id: string; name: string }[]): string {
+  const t = String(title || "").toLowerCase();
+  const byName = (frag: string) => agents.find((a) => a.name.toLowerCase().includes(frag))?.id || "";
+  if (/proofread/.test(t)) return byName("proofreader") || title;
+  if (/design|html|carousel/.test(t)) return byName("carousel") || title;
+  if (/research/.test(t)) return byName("researcher") || title;
+  if (/write|copy|voice/.test(t)) return byName("voice") || title;
+  if (/sentinel|security/.test(t)) return byName("sentinel") || title;
+  if (/orchestrat/.test(t)) return byName("orchestrator") || title;
+  const exact = agents.find((a) => t.includes(a.name.toLowerCase()) || a.name.toLowerCase().includes(t));
+  return exact?.id || title;
+}
+
+/** One called subagent in the conversation: its icon + name + status,
+ * output collapsed until expanded. */
+function SubagentEntry({ sub, iconAgentId }: { sub: any; iconAgentId: string }) {
+  const [open, setOpen] = useState(false);
+  const status = String(sub?.status || "");
+  const running = !["completed", "failed", "cancelled", "canceled"].includes(status.toLowerCase());
+  return (
+    <div className="max-w-[92%] border border-border/60 bg-background/40 p-2 text-[11px]">
+      <button
+        type="button"
+        className="flex w-full items-center gap-2 text-left"
+        onClick={() => setOpen((v) => !v)}
+        title={sub?.thread_id || ""}
+      >
+        <Mascot agentId={mascotFor(iconAgentId)} size={20} />
+        <span className="font-mono text-[10px] uppercase tracking-widest text-muted-foreground">
+          Subagent · {sub?.title || "Subagent"} · {status || "running"}
+        </span>
+        {sub?.final_text && <span className="ml-auto text-muted-foreground">{open ? "▾" : "▸"}</span>}
+      </button>
+      {running && !sub?.final_text && <div className="mt-1 text-muted-foreground">Running in T3…</div>}
+      {open && sub?.final_text && (
+        <div className="mt-1 max-h-56 overflow-auto"><Markdown text={sub.final_text} /></div>
+      )}
+    </div>
+  );
+}
+
 /** Renders an agent's T3 thread timeline (all runs, subagents, activity)
  * exactly as T3 holds it — the Swarm conversation's source of truth for
  * OpenCode agents, synced live while any run is active in T3. */
-function T3TimelineView({ timeline, agentName, traceView }: { timeline: any; agentName?: string; traceView: "list" | "gantt" }) {
+function T3TimelineView({ timeline, agentName, currentAgentId, agents, traceView }: { timeline: any; agentName?: string; currentAgentId?: string; agents: { id: string; name: string }[]; traceView: "list" | "gantt" }) {
   const turns: any[] = timeline?.turns || [];
   return (
     <>
@@ -149,7 +191,10 @@ function T3TimelineView({ timeline, agentName, traceView }: { timeline: any; age
                 <div key={i} className="px-1 text-center font-mono text-[10px] text-muted-foreground" title={m.text}>{String(m.text).split("\n")[0].slice(0, 160)}</div>
               ) : (
                 <div key={i} className="max-w-[92%] px-1 py-1">
-                  <div className="mb-0.5 font-mono text-[10px] uppercase tracking-widest text-muted-foreground">{agentName || "Agent"}</div>
+                  <div className="mb-0.5 flex items-center gap-1.5">
+                    <Mascot agentId={mascotFor(currentAgentId || agentName || "Agent")} size={16} />
+                    <span className="font-mono text-[10px] uppercase tracking-widest text-muted-foreground">{agentName || "Agent"}</span>
+                  </div>
                   <Markdown text={m.text} />
                 </div>
               ),
@@ -160,14 +205,7 @@ function T3TimelineView({ timeline, agentName, traceView }: { timeline: any; age
               </div>
             )}
             {(turn.subagents || []).map((s: any, i: number) => (
-              <div key={i} className="max-w-[92%] border border-border/60 bg-background/40 p-2 text-[11px]">
-                <div className="font-mono text-[10px] uppercase tracking-widest text-muted-foreground">Subagent · {s.title} · {s.status}</div>
-                {s.final_text ? (
-                  <div className="mt-1 max-h-56 overflow-auto"><Markdown text={s.final_text} /></div>
-                ) : (
-                  <div className="mt-1 text-muted-foreground">Running in T3…</div>
-                )}
-              </div>
+              <SubagentEntry key={i} sub={s} iconAgentId={subagentIconAgentId(String(s.title || ""), agents)} />
             ))}
             {turn.interrupted && <div className="text-center font-mono text-[10px] text-muted-foreground">Run interrupted · Stopped by user</div>}
             {turn.status === "running" && (
@@ -668,32 +706,18 @@ export function PlaygroundView({ onBuild }: { onBuild?: () => void }) {
               <Button variant="outline" size="sm" onClick={newConversation} disabled={!agent}>New conversation</Button>
             </div>
           </div>
-          {/* Agent roster strip: one mascot icon per agent, click to switch. */}
-          <div className="flex shrink-0 items-center gap-1 overflow-x-auto border-b border-border px-3 py-2" aria-label="Agents">
-            {visibleAgents.map((a) => (
-              <button
-                key={a.id}
-                type="button"
-                onClick={() => pickAgent(a.id)}
-                title={`${a.name} · ${a.kind}`}
-                aria-pressed={a.id === selected}
-                className={`flex shrink-0 flex-col items-center gap-1 rounded-md border px-2 py-1.5 ${a.id === selected ? "border-primary/60 bg-primary/10" : "border-transparent hover:border-border hover:bg-background/60"}`}
-              >
-                <Mascot agentId={mascotFor(a.id)} size={26} />
-                <span className="max-w-[76px] truncate text-[9px] text-muted-foreground">{a.name}</span>
-              </button>
-            ))}
-            {visibleAgents.length === 0 && <span className="text-[11px] text-muted-foreground">Loading agents…</span>}
-          </div>
           <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-auto p-4">
             {t3Timeline?.exists && Array.isArray(t3Timeline.turns) && t3Timeline.turns.length ? (
-              <T3TimelineView timeline={t3Timeline} agentName={agent?.name} traceView={traceView} />
+              <T3TimelineView timeline={t3Timeline} agentName={agent?.name} currentAgentId={selected} agents={visibleAgents} traceView={traceView} />
             ) : (
               <>
             {!messages.length && <div className="grid flex-1 place-items-center text-center text-sm text-muted-foreground"><div><Bot className="mx-auto mb-3 h-10 w-10 opacity-40" /><p>Speak or type to start a conversation with {agent?.name || "your agent"}.</p></div></div>}
             {messages.map((m, i) => (
               <div key={i} className={`max-w-[92%] px-1 py-1 text-xs ${m.role === "user" ? "ml-auto text-right" : ""}`}>
-                <div className="mb-0.5 font-mono text-[10px] uppercase tracking-widest text-muted-foreground">{m.role === "user" ? "You" : agent?.name || "Agent"}</div>
+                <div className={`mb-0.5 flex items-center gap-1.5 font-mono text-[10px] uppercase tracking-widest text-muted-foreground ${m.role === "user" ? "justify-end" : ""}`}>
+                  {m.role !== "user" && <Mascot agentId={mascotFor(selected || agent?.name || "Agent")} size={16} />}
+                  <span>{m.role === "user" ? "You" : agent?.name || "Agent"}</span>
+                </div>
                 {m.role === "assistant" ? <Markdown text={m.text} /> : <div className="whitespace-pre-wrap">{m.text}</div>}
                 {m.role === "assistant" && Array.isArray(m.trace) && m.trace.length > 0 && (
                   <div className="mt-1 text-left">
