@@ -61,7 +61,7 @@ from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect, Body
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 
-from .agents import CodexWorker, DemoWorker, HandySTT, HybridWorker, LangSearchWorker, OllamaWorker, OpenCodeWorker, ProxyWorker, SecurityWorker, WorkerError, _rotate_t3_thread, _t3_final_reply, _t3_thread_timeline, _t3_thread_timeline_for_agent, _t3_thread_workspace, _t3_threads_by_title, _t3_threads_list, handy_stt
+from .agents import CodexWorker, DemoWorker, HandySTT, HybridWorker, LangSearchWorker, OllamaWorker, OpenCodeWorker, ProxyWorker, SecurityWorker, WorkerError, _load_skill_content, _rotate_t3_thread, _t3_final_reply, _t3_skills_list, _t3_thread_lineage, _t3_thread_timeline, _t3_thread_timeline_for_agent, _t3_thread_workspace, _t3_threads_by_title, _t3_threads_list, handy_stt
 from .models import Agent, AgentState, ApprovalDecision, Event, Task, TaskCreate
 from .orchestrator import LocalOrchestrator, OllamaClient, is_coding_request, is_docker_request, is_security_request, is_web_request, is_windows_request
 from .local_tools import ToolProposal, catalog as local_tool_catalog, execute as execute_local_tool, requires_approval, requires_major_deletion_approval
@@ -604,6 +604,21 @@ async def execute(task_id: str) -> None:
                 ctx_text = ctx_text[idx:] if idx >= 0 else ""
             if ctx_text.strip():
                 injected.append(ctx_text[:2500])
+        # Skills mentioned in the prompt ($name or /skill:name, T3-style
+        # composer tokens) are loaded now and appended as volatile suffix
+        # context — only names that match a discovered skill actually load.
+        try:
+            skill_names: list[str] = []
+            for m in re.finditer(r"\$([A-Za-z0-9][A-Za-z0-9_\-]*)|/skill:([A-Za-z0-9_\-]+)", task.prompt or ""):
+                nm = (m.group(1) or m.group(2) or "").lower()
+                if nm and nm not in skill_names:
+                    skill_names.append(nm)
+            for nm in skill_names[:3]:
+                skill_body = await asyncio.to_thread(_load_skill_content, nm, task.tenant_id, task.owner_email)
+                if skill_body:
+                    injected.append(f"Loaded skill ${nm}:\n{skill_body[:6000]}")
+        except Exception:
+            pass
         if injected:
             execution_prompt += "\n\n" + "\n\n".join(injected)
         if brain_ctx or agent_roster:
@@ -3912,6 +3927,46 @@ async def t3_thread_timeline(thread_id: str, request: Request, limit_turns: int 
                 except Exception:
                     sub["final_text"] = ""
     return timeline
+
+
+@app.get("/api/t3/threads/{thread_id}/lineage")
+async def t3_thread_lineage(thread_id: str, request: Request):
+    """Parent/child lineage of one T3 thread (tenant-workspace scoped)."""
+    u = current_user(request)
+    workspace = await asyncio.to_thread(_t3_thread_workspace, thread_id)
+    if not workspace:
+        raise HTTPException(404, "Unknown T3 thread")
+    if not u["is_owner"]:
+        from .agents import _safe_segment
+
+        base = Path(os.getenv("COMMAND_CENTRE_OPENCODE_WORKSPACE", "/home/ubuntu/hivedeck-agent-workspace").strip())
+        try:
+            rel = Path(workspace).resolve().relative_to(base.resolve())
+        except ValueError:
+            raise HTTPException(404, "Unknown T3 thread") from None
+        if not rel.parts or rel.parts[0] != _safe_segment(u["tenant_id"] or "local"):
+            raise HTTPException(404, "Unknown T3 thread")
+    return await asyncio.to_thread(_t3_thread_lineage, thread_id)
+
+
+@app.get("/api/skills")
+async def list_skills(request: Request, agent_id: str = ""):
+    """Skills discoverable by this tenant's agents (workspace + global)."""
+    u = current_user(request)
+    tenant_id = u["tenant_id"]
+    owner_email = str(u.get("email") or "")
+    if agent_id:
+        agent = agents.get(agent_id)
+        if not agent:
+            raise HTTPException(404, "Unknown agent")
+        spec = _AGENT_SPECS.get(agent_id, {})
+        if spec.get("built") and not u["is_owner"] and spec.get("tenant_id", "") != u["tenant_id"]:
+            raise HTTPException(404, "Unknown agent")
+        if u["is_owner"] and spec.get("tenant_id"):
+            tenant_id = str(spec.get("tenant_id"))
+            owner_email = str(spec.get("owner_email") or owner_email)
+    skills = await asyncio.to_thread(_t3_skills_list, tenant_id, owner_email)
+    return {"skills": skills}
 
 
 @app.post("/api/artifacts/file-url")

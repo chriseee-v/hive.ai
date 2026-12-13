@@ -918,6 +918,193 @@ def _t3_threads_list(tenant_id: str, is_owner: bool, limit: int = 60) -> dict[st
         con.close()
 
 
+def _skill_frontmatter(text: str) -> tuple[str, str]:
+    """(name, description) from a SKILL.md frontmatter block, '' when absent."""
+    name = ""
+    description = ""
+    lines = str(text or "").splitlines()
+    if lines and lines[0].strip() == "---":
+        for line in lines[1:]:
+            if line.strip() == "---":
+                break
+            if ":" in line:
+                key, value = line.split(":", 1)
+                value = value.strip().strip('"').strip("'")
+                if key.strip().lower() == "name" and not name:
+                    name = value
+                elif key.strip().lower() == "description" and not description:
+                    description = value
+    return name, description
+
+
+def _skill_roots(tenant_id: str, owner_email: str) -> list[tuple[Path, str]]:
+    """(skills_dir, scope) in priority order: agent workspace first, then global."""
+    base = Path(os.getenv("COMMAND_CENTRE_OPENCODE_WORKSPACE", "/home/ubuntu/hivedeck-agent-workspace").strip())
+    tenant_seg = _safe_segment(tenant_id or "local")
+    roots: list[tuple[Path, str]] = []
+    seen: set[Path] = set()
+    for seg in (_safe_segment(owner_email or "shared"), "shared"):
+        root = base / tenant_seg / seg / ".opencode" / "skills"
+        if root not in seen:
+            seen.add(root)
+            roots.append((root, "workspace"))
+    global_root = Path.home() / ".config" / "opencode" / "skills"
+    if global_root not in seen:
+        roots.append((global_root, "global"))
+    return roots
+
+
+def _t3_skills_list(tenant_id: str, owner_email: str) -> list[dict[str, Any]]:
+    """Skills discoverable by this tenant's agents (workspace + global).
+
+    Mirrors OpenCode/T3 skill discovery: <root>/<slug>/SKILL.md with
+    name/description frontmatter. Workspace skills shadow global ones.
+    """
+    out: list[dict[str, Any]] = []
+    seen_names: set[str] = set()
+    for root, scope in _skill_roots(tenant_id, owner_email):
+        if not root.is_dir():
+            continue
+        for skill_file in sorted(root.glob("*/SKILL.md")):
+            try:
+                text = skill_file.read_text(encoding="utf-8", errors="ignore")[:3000]
+            except Exception:
+                continue
+            name, description = _skill_frontmatter(text)
+            name = name or skill_file.parent.name
+            key = name.lower()
+            if not name or key in seen_names:
+                continue
+            seen_names.add(key)
+            if not description:
+                body = [ln.strip() for ln in text.splitlines() if ln.strip() and not ln.strip().startswith("---")]
+                description = body[0][:160] if body else ""
+            out.append({"name": name, "description": description[:300], "scope": scope})
+    out.sort(key=lambda s: s["name"].lower())
+    return out
+
+
+def _load_skill_content(name: str, tenant_id: str, owner_email: str) -> str:
+    """SKILL.md body for a mentioned skill name ($token / /skill:name), or ''."""
+    wanted = str(name or "").strip().lower()
+    if not wanted:
+        return ""
+    for root, _scope in _skill_roots(tenant_id, owner_email):
+        if not root.is_dir():
+            continue
+        for skill_file in sorted(root.glob("*/SKILL.md")):
+            try:
+                text = skill_file.read_text(encoding="utf-8", errors="ignore")
+            except Exception:
+                continue
+            fm_name, _desc = _skill_frontmatter(text[:3000])
+            if (fm_name or skill_file.parent.name).lower() != wanted and skill_file.parent.name.lower() != wanted:
+                continue
+            lines = text.splitlines()
+            if lines and lines[0].strip() == "---":
+                for i, line in enumerate(lines[1:], start=1):
+                    if line.strip() == "---":
+                        text = "\n".join(lines[i + 1:])
+                        break
+            return text.strip()[:6000]
+    return ""
+
+
+def _t3_thread_lineage(thread_id: str) -> dict[str, Any]:
+    """Ancestors + descendants of a T3 thread from the subagents relation table.
+
+    Mirrors T3's thread-relationships model: each delegated subagent is a
+    child thread linked to its parent thread/run, recursively.
+    """
+    empty: dict[str, Any] = {"exists": False, "thread_id": thread_id, "title": "", "ancestors": [], "descendants": []}
+    db = _t3_db_path()
+    if not thread_id or not Path(db).is_file():
+        return empty
+    import sqlite3
+
+    con = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=5)
+    con.row_factory = sqlite3.Row
+    try:
+        def _title(tid: str) -> str:
+            try:
+                row = con.execute(
+                    "SELECT title FROM orchestration_v2_projection_threads WHERE thread_id = ?", (tid,)
+                ).fetchone()
+                return str(row[0] or "") if row else ""
+            except Exception:
+                return ""
+
+        def _latest_status(tid: str) -> str:
+            try:
+                row = con.execute(
+                    "SELECT status FROM orchestration_v2_projection_runs WHERE thread_id = ? ORDER BY ordinal DESC LIMIT 1",
+                    (tid,),
+                ).fetchone()
+                return str(row[0] or "") if row else ""
+            except Exception:
+                return ""
+
+        root_title = _title(thread_id)
+        if not root_title:
+            return empty
+        # Ancestors: walk child -> parent links upward.
+        ancestors: list[dict[str, Any]] = []
+        seen_up = {thread_id}
+        cursor = thread_id
+        for _ in range(6):
+            try:
+                row = con.execute(
+                    "SELECT thread_id FROM orchestration_v2_projection_subagents WHERE child_thread_id = ? LIMIT 1",
+                    (cursor,),
+                ).fetchone()
+            except Exception:
+                row = None
+            if not row:
+                break
+            parent = str(row[0] or "")
+            if not parent or parent in seen_up:
+                break
+            seen_up.add(parent)
+            ancestors.append({"thread_id": parent, "title": _title(parent) or parent[:40], "status": _latest_status(parent)})
+            cursor = parent
+        ancestors.reverse()
+        # Descendants: BFS down parent -> child links.
+        descendants: list[dict[str, Any]] = []
+        seen_down = {thread_id}
+        frontier: list[tuple[str, int]] = [(thread_id, 0)]
+        while frontier:
+            parent_id, depth = frontier.pop(0)
+            if depth >= 4:
+                continue
+            try:
+                rows = con.execute(
+                    "SELECT child_thread_id, status FROM orchestration_v2_projection_subagents "
+                    "WHERE thread_id = ? ORDER BY started_at ASC",
+                    (parent_id,),
+                ).fetchall()
+            except Exception:
+                rows = []
+            for child_id, status in rows:
+                child_id = str(child_id or "")
+                if not child_id or child_id in seen_down:
+                    continue
+                seen_down.add(child_id)
+                descendants.append({
+                    "thread_id": child_id, "title": _title(child_id) or child_id[:40],
+                    "status": str(status or _latest_status(child_id)), "depth": depth + 1, "parent_id": parent_id,
+                })
+                frontier.append((child_id, depth + 1))
+        return {
+            "exists": True, "thread_id": thread_id, "title": root_title,
+            "status": _latest_status(thread_id),
+            "ancestors": ancestors, "descendants": descendants,
+        }
+    except Exception:
+        return empty
+    finally:
+        con.close()
+
+
 def _read_t3_items(thread_id: str, limit: int = 120) -> list[dict[str, Any]]:
     """Read a T3 thread's turn items (read-only) for the Hivedeck trace.
 

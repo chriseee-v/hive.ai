@@ -9,6 +9,7 @@ import { commandCentreApi } from "@/lib/command-centre-api";
 import { identityHeaders } from "@/lib/identity";
 import { captureVoice } from "@/lib/voice-capture";
 import { Mascot } from "@/components/ui/mascot";
+import { BrowserView } from "@/components/deck/browser-view";
 import { TraceGantt, type TimedTraceNode } from "@/components/deck/trace-gantt";
 import { AGENTS as CREW } from "@/lib/mascot-agents";
 import { deletePlaygroundChat, loadPlaygroundChat, savePlaygroundChat } from "@/lib/playground-persistence";
@@ -139,24 +140,35 @@ function subagentIconAgentId(title: string, agents: { id: string; name: string }
 
 /** One called subagent in the conversation: its icon + name + status,
  * output collapsed until expanded. */
-function SubagentEntry({ sub, iconAgentId }: { sub: any; iconAgentId: string }) {
+function SubagentEntry({ sub, iconAgentId, onOpenThread }: { sub: any; iconAgentId: string; onOpenThread?: (threadId: string, title: string) => void }) {
   const [open, setOpen] = useState(false);
   const status = String(sub?.status || "");
   const running = !["completed", "failed", "cancelled", "canceled"].includes(status.toLowerCase());
   return (
     <div className="max-w-[92%] border border-border/60 bg-background/40 p-2 text-[11px]">
-      <button
-        type="button"
-        className="flex w-full items-center gap-2 text-left"
-        onClick={() => setOpen((v) => !v)}
-        title={sub?.thread_id || ""}
-      >
-        <Mascot agentId={mascotFor(iconAgentId)} size={20} />
-        <span className="font-mono text-[10px] uppercase tracking-widest text-muted-foreground">
-          Subagent · {sub?.title || "Subagent"} · {status || "running"}
-        </span>
-        {sub?.final_text && <span className="ml-auto text-muted-foreground">{open ? "▾" : "▸"}</span>}
-      </button>
+      <div className="flex items-center gap-2">
+        <button
+          type="button"
+          className="flex min-w-0 flex-1 items-center gap-2 text-left"
+          onClick={() => setOpen((v) => !v)}
+          title={sub?.thread_id || ""}
+        >
+          <Mascot agentId={mascotFor(iconAgentId)} size={20} />
+          <span className="truncate font-mono text-[10px] uppercase tracking-widest text-muted-foreground">
+            Subagent · {sub?.title || "Subagent"} · {status || "running"}
+          </span>
+          {sub?.final_text && <span className="ml-auto text-muted-foreground">{open ? "▾" : "▸"}</span>}
+        </button>
+        {sub?.thread_id && onOpenThread && (
+          <button
+            type="button"
+            className="shrink-0 rounded-md border border-border px-1.5 py-0.5 font-mono text-[9px] text-muted-foreground hover:text-foreground"
+            onClick={() => onOpenThread(String(sub.thread_id), String(sub.title || "Subagent"))}
+          >
+            Open ↗
+          </button>
+        )}
+      </div>
       {running && !sub?.final_text && <div className="mt-1 text-muted-foreground">Running in T3…</div>}
       {open && sub?.final_text && (
         <div className="mt-1 max-h-56 overflow-auto"><Markdown text={sub.final_text} /></div>
@@ -168,7 +180,7 @@ function SubagentEntry({ sub, iconAgentId }: { sub: any; iconAgentId: string }) 
 /** Renders an agent's T3 thread timeline (all runs, subagents, activity)
  * exactly as T3 holds it — the Swarm conversation's source of truth for
  * OpenCode agents, synced live while any run is active in T3. */
-function T3TimelineView({ timeline, agentName, currentAgentId, agents, traceView }: { timeline: any; agentName?: string; currentAgentId?: string; agents: { id: string; name: string }[]; traceView: "list" | "gantt" }) {
+function T3TimelineView({ timeline, agentName, currentAgentId, agents, traceView, onOpenThread }: { timeline: any; agentName?: string; currentAgentId?: string; agents: { id: string; name: string }[]; traceView: "list" | "gantt"; onOpenThread?: (threadId: string, title: string) => void }) {
   const turns: any[] = timeline?.turns || [];
   return (
     <>
@@ -206,7 +218,7 @@ function T3TimelineView({ timeline, agentName, currentAgentId, agents, traceView
               </div>
             )}
             {(turn.subagents || []).map((s: any, i: number) => (
-              <SubagentEntry key={i} sub={s} iconAgentId={subagentIconAgentId(String(s.title || ""), agents)} />
+              <SubagentEntry key={i} sub={s} iconAgentId={subagentIconAgentId(String(s.title || ""), agents)} onOpenThread={onOpenThread} />
             ))}
             {turn.interrupted && <div className="text-center font-mono text-[10px] text-muted-foreground">Run interrupted · Stopped by user</div>}
             {turn.status === "running" && (
@@ -277,6 +289,9 @@ export function PlaygroundView({ onBuild, onDispatch, paused = false, stoppingAl
   const [pairingUrl, setPairingUrl] = useState("");
   const [focusedThread, setFocusedThread] = useState<{ thread_id: string; title: string } | null>(null);
   const [focusedTimeline, setFocusedTimeline] = useState<any>(null);
+  const [focusedLineage, setFocusedLineage] = useState<any>(null);
+  const [focusedPane, setFocusedPane] = useState<"timeline" | "browser">("timeline");
+  const [skillsList, setSkillsList] = useState<any[]>([]);
   const t3Origin = typeof window !== "undefined" ? `${window.location.protocol}//${window.location.hostname}:3776` : "https://deck.hivedeck.online:3776";
   const threadUrl = (tid: string) => {
     const path = `/threads/${envId}/${encodeURIComponent(tid)}`;
@@ -558,7 +573,8 @@ export function PlaygroundView({ onBuild, onDispatch, paused = false, stoppingAl
   // Focused live-thread view: the deck wraps that T3 thread's timeline in
   // its own UI (no T3 iframe embed), refreshed while it is running.
   useEffect(() => {
-    if (!focusedThread) { setFocusedTimeline(null); return; }
+    if (!focusedThread) { setFocusedTimeline(null); setFocusedLineage(null); return; }
+    setFocusedPane("timeline");
     let alive = true;
     let timer: number | undefined;
     const tid = focusedThread.thread_id;
@@ -566,11 +582,58 @@ export function PlaygroundView({ onBuild, onDispatch, paused = false, stoppingAl
       const d = await j("GET", `/api/t3/threads/${encodeURIComponent(tid)}/timeline?limit_turns=20`).catch(() => null);
       if (!alive) return;
       if (d) setFocusedTimeline(d);
+      const lin = await j("GET", `/api/t3/threads/${encodeURIComponent(tid)}/lineage`).catch(() => null);
+      if (!alive) return;
+      if (lin) setFocusedLineage(lin);
       timer = window.setTimeout(tick, d?.active ? 1200 : 3500);
     };
     void tick();
     return () => { alive = false; if (timer) window.clearTimeout(timer); };
   }, [focusedThread?.thread_id]);
+
+  // Skills for the composer menus (T3-style: "/" slash menu + "$" skill token).
+  useEffect(() => {
+    if (!selected) return;
+    let alive = true;
+    void j("GET", `/api/skills?agent_id=${encodeURIComponent(selected)}`)
+      .then((d) => { if (alive && Array.isArray(d?.skills)) setSkillsList(d.skills); })
+      .catch(() => {});
+    return () => { alive = false; };
+  }, [selected]);
+
+  const promptTrigger = (() => {
+    const text = prompt;
+    const start = Math.max(text.lastIndexOf("\n"), text.lastIndexOf(" ")) + 1;
+    const tok = text.slice(start);
+    if (tok.startsWith("/")) return { kind: "slash" as const, query: tok.slice(1), start };
+    if (tok.startsWith("$")) return { kind: "skill" as const, query: tok.slice(1), start };
+    return null;
+  })();
+  const slashMenuItems: any[] = (() => {
+    if (!promptTrigger) return [];
+    const q = promptTrigger.query.toLowerCase();
+    if (promptTrigger.kind === "skill") {
+      return skillsList
+        .filter((s) => s.name.toLowerCase().includes(q))
+        .map((s) => ({ kind: "skill", name: s.name, description: s.description, scope: s.scope }));
+    }
+    const skillItems = skillsList
+      .filter((s) => q.startsWith("skill") || s.name.toLowerCase().includes(q) || `skill:${s.name}`.toLowerCase().includes(q))
+      .map((s) => ({ kind: "skill", name: s.name, description: s.description, scope: s.scope }));
+    if (q.startsWith("skill")) return skillItems;
+    const cmds = [
+      { kind: "cmd", id: "cmd:skills", label: "/skills", description: "Insert a skill" },
+      { kind: "cmd", id: "cmd:new", label: "/new", description: "New conversation" },
+    ].filter((c) => c.label.includes(q) || q === "");
+    return [...cmds, ...skillItems];
+  })();
+  const applyMenuItem = (item: any) => {
+    if (!promptTrigger) return;
+    const before = prompt.slice(0, promptTrigger.start);
+    if (item.kind === "cmd" && item.id === "cmd:skills") { setPrompt(`${before}$`); return; }
+    if (item.kind === "cmd" && item.id === "cmd:new") { setPrompt(""); newConversation(); return; }
+    setPrompt(`${before}$${item.name} `);
+  };
 
   // Autosave after every change so a refresh never loses a chat.
   useEffect(() => {
@@ -657,6 +720,13 @@ export function PlaygroundView({ onBuild, onDispatch, paused = false, stoppingAl
   };
 
   const send = async () => {
+    // Slash-menu shortcuts (T3-style): "/skills" opens the skill picker
+    // by converting the token to a "$" skill trigger; "/new" rotates.
+    if (promptTrigger?.kind === "slash") {
+      const q = promptTrigger.query.toLowerCase();
+      if (q.startsWith("skill")) { setPrompt(`${prompt.slice(0, promptTrigger.start)}$`); return; }
+      if (q === "new") { setPrompt(""); newConversation(); return; }
+    }
     const text = prompt.trim();
     if (!text || !agent || busy) return;
     setDeletedIds((prev) => { const next = new Set(prev); next.delete(agent.id); return next; });
@@ -860,6 +930,19 @@ export function PlaygroundView({ onBuild, onDispatch, paused = false, stoppingAl
                   <Mascot agentId={mascotFor(focusedThread.title)} size={18} />
                   <span className="min-w-0 flex-1 truncate text-xs font-medium">{focusedThread.title}</span>
                   <span className="font-mono text-[9px] uppercase tracking-widest text-muted-foreground">T3 thread</span>
+                  <div className="flex overflow-hidden rounded-md border border-border" role="group" aria-label="Focused thread pane">
+                    {(["timeline", "browser"] as const).map((v) => (
+                      <button
+                        key={v}
+                        type="button"
+                        onClick={() => setFocusedPane(v)}
+                        aria-pressed={focusedPane === v}
+                        className={`px-2 py-1.5 font-mono text-[10px] uppercase tracking-widest ${focusedPane === v ? "bg-primary/15 text-foreground" : "text-muted-foreground hover:bg-background/60"}`}
+                      >
+                        {v === "timeline" ? "Chat" : "Browser"}
+                      </button>
+                    ))}
+                  </div>
                   <a
                     href={threadUrl(focusedThread.thread_id)}
                     target="_blank"
@@ -870,9 +953,48 @@ export function PlaygroundView({ onBuild, onDispatch, paused = false, stoppingAl
                   </a>
                   <Button variant="outline" size="sm" onClick={() => setFocusedThread(null)}>Close</Button>
                 </div>
-                {focusedTimeline?.exists && Array.isArray(focusedTimeline.turns) && focusedTimeline.turns.length ? (
+                {focusedLineage && ((focusedLineage.ancestors || []).length > 0 || (focusedLineage.descendants || []).length > 0) && (
+                  <div className="shrink-0 border-b border-border px-3 py-2">
+                    <div className="font-mono text-[9px] uppercase tracking-widest text-muted-foreground">Lineage</div>
+                    <div className="mt-1 flex flex-wrap items-center gap-1">
+                      {[...(focusedLineage.ancestors || []), { thread_id: focusedThread.thread_id, title: focusedThread.title, status: focusedTimeline?.active ? "running" : "current" }].map((n: any, i: number, arr: any[]) => (
+                        <span key={n.thread_id} className="flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => setFocusedThread({ thread_id: n.thread_id, title: n.title })}
+                            className={`flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] ${i === arr.length - 1 ? "border-primary/60 bg-primary/10 text-foreground" : "border-border text-muted-foreground hover:text-foreground"}`}
+                          >
+                            <Mascot agentId={mascotFor(n.title)} size={12} />
+                            <span className="max-w-[160px] truncate">{n.title}</span>
+                          </button>
+                          {i < arr.length - 1 && <span className="text-muted-foreground">→</span>}
+                        </span>
+                      ))}
+                    </div>
+                    {(focusedLineage.descendants || []).length > 0 && (
+                      <div className="mt-1 space-y-0.5">
+                        {focusedLineage.descendants.map((d: any) => (
+                          <button
+                            key={d.thread_id}
+                            type="button"
+                            onClick={() => setFocusedThread({ thread_id: d.thread_id, title: d.title })}
+                            style={{ marginLeft: `${(d.depth || 1) * 14}px` }}
+                            className="flex items-center gap-1.5 text-[11px] text-muted-foreground hover:text-foreground"
+                          >
+                            <Mascot agentId={mascotFor(d.title)} size={14} />
+                            <span className="max-w-[220px] truncate">{d.title}</span>
+                            <span className="font-mono text-[9px]">{d.status}</span>
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+                {focusedPane === "browser" ? (
+                  <div className="min-h-0 flex-1 overflow-hidden"><BrowserView /></div>
+                ) : focusedTimeline?.exists && Array.isArray(focusedTimeline.turns) && focusedTimeline.turns.length ? (
                   <div className="min-h-0 flex-1 overflow-auto p-3">
-                    <T3TimelineView timeline={focusedTimeline} agentName={focusedThread.title} currentAgentId={focusedThread.thread_id} agents={visibleAgents} traceView={traceView} />
+                    <T3TimelineView timeline={focusedTimeline} agentName={focusedThread.title} currentAgentId={focusedThread.thread_id} agents={visibleAgents} traceView={traceView} onOpenThread={(tid, title) => setFocusedThread({ thread_id: tid, title })} />
                   </div>
                 ) : (
                   <div className="grid flex-1 place-items-center p-4 text-center text-xs text-muted-foreground">
@@ -881,7 +1003,7 @@ export function PlaygroundView({ onBuild, onDispatch, paused = false, stoppingAl
                 )}
               </div>
             ) : t3Timeline?.exists && Array.isArray(t3Timeline.turns) && t3Timeline.turns.length ? (
-              <T3TimelineView timeline={t3Timeline} agentName={agent?.name} currentAgentId={selected} agents={visibleAgents} traceView={traceView} />
+              <T3TimelineView timeline={t3Timeline} agentName={agent?.name} currentAgentId={selected} agents={visibleAgents} traceView={traceView} onOpenThread={(tid, title) => setFocusedThread({ thread_id: tid, title })} />
             ) : (
               <>
             {!messages.length && <div className="grid flex-1 place-items-center text-center text-sm text-muted-foreground"><div><Bot className="mx-auto mb-3 h-10 w-10 opacity-40" /><p>Speak or type to start a conversation with {agent?.name || "your agent"}.</p></div></div>}
@@ -910,7 +1032,23 @@ export function PlaygroundView({ onBuild, onDispatch, paused = false, stoppingAl
             )}
             {error && <div className="border border-destructive/30 bg-destructive/5 p-2 text-xs text-destructive">{error}</div>}
           </div>
-          <div className="border-t border-border p-3">
+          <div className="relative border-t border-border p-3">
+            {promptTrigger && slashMenuItems.length > 0 && (
+              <div className="absolute inset-x-3 bottom-full z-20 mb-2 max-h-64 overflow-auto rounded-xl border border-border bg-card shadow-xl">
+                {slashMenuItems.map((it: any) => (
+                  <button
+                    key={it.id || it.name}
+                    type="button"
+                    onClick={() => applyMenuItem(it)}
+                    className="flex w-full items-center gap-2 px-3 py-2 text-left hover:bg-primary/10"
+                  >
+                    <span className="font-mono text-[11px] text-foreground">{it.kind === "skill" ? `$${it.name}` : it.label}</span>
+                    <span className="min-w-0 flex-1 truncate text-[11px] text-muted-foreground">{it.description}</span>
+                    {it.scope && <span className="font-mono text-[9px] text-muted-foreground">{it.scope}</span>}
+                  </button>
+                ))}
+              </div>
+            )}
             <OrbComposer
               agents={visibleAgents.map((a) => ({ id: a.id, name: configs[a.id]?.name || a.name }))}
               agentId={selected}

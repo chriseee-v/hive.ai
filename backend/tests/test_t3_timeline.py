@@ -201,3 +201,45 @@ def test_artifact_path_rejects_other_tenant_and_non_html(tmp_path, monkeypatch):
         browser_control.validate_artifact_path("tenant@example.com", False, "relative/path.html")
     # Owner may preview any tenant workspace (existing owner-bypass pattern).
     assert browser_control.validate_artifact_path("owner@example.com", True, str(other)).name == "x.html"
+
+
+def test_skills_list_workspace_shadows_global_and_loads_body(tmp_path, monkeypatch):
+    ws = tmp_path / "ws"
+    home = tmp_path / "home"
+    alpha_ws = ws / "tenant" / "shared" / ".opencode" / "skills" / "alpha"
+    alpha_ws.mkdir(parents=True)
+    (alpha_ws / "SKILL.md").write_text(
+        "---\nname: alpha\ndescription: Workspace alpha skill\n---\n\nAlpha body instructions.\n", encoding="utf-8")
+    alpha_global = home / ".config" / "opencode" / "skills" / "alpha"
+    alpha_global.mkdir(parents=True)
+    (alpha_global / "SKILL.md").write_text(
+        "---\nname: alpha\ndescription: Global alpha skill\n---\n\nGlobal body.\n", encoding="utf-8")
+    beta_global = home / ".config" / "opencode" / "skills" / "beta"
+    beta_global.mkdir(parents=True)
+    (beta_global / "SKILL.md").write_text(
+        "---\nname: beta\ndescription: Global beta skill\n---\n\nBeta body.\n", encoding="utf-8")
+    monkeypatch.setenv("COMMAND_CENTRE_OPENCODE_WORKSPACE", str(ws))
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+
+    skills = agents_mod._t3_skills_list("tenant", "shared")
+    by_name = {s["name"]: s for s in skills}
+    assert by_name["alpha"]["scope"] == "workspace"
+    assert by_name["alpha"]["description"] == "Workspace alpha skill"
+    assert by_name["beta"]["scope"] == "global"
+    body = agents_mod._load_skill_content("alpha", "tenant", "shared")
+    assert "Alpha body instructions." in body
+    assert "Global body." not in body
+    assert agents_mod._load_skill_content("does-not-exist", "tenant", "shared") == ""
+
+
+def test_thread_lineage_ancestors_and_descendants(t3db):
+    root = agents_mod._t3_thread_lineage("mcp:t1")
+    assert root["exists"] is True
+    assert root["ancestors"] == []
+    assert [(d["thread_id"], d["depth"]) for d in root["descendants"]] == [("thread:child1", 1)]
+
+    child = agents_mod._t3_thread_lineage("thread:child1")
+    assert child["exists"] is True
+    assert [a["thread_id"] for a in child["ancestors"]] == ["mcp:t1"]
+    assert child["descendants"] == []
