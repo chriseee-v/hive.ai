@@ -29,6 +29,35 @@ _STOP = {
     "have", "from", "into", "just", "like", "make", "can", "does", "are", "was", "were",
     "will", "would", "should", "tell", "give", "need", "using", "use", "how", "when",
 }
+# Extra imperative/filler words stripped when deriving a short outcome topic,
+# so prompts like "can u tell me how many agents are there" become the clean
+# topic "agents" instead of a raw sentence fragment.
+_TOPIC_STOP = _STOP | {
+    "u", "me", "my", "we", "our", "there", "many", "much", "more", "voice",
+    "command", "exactly", "reply", "test", "steps", "step", "first", "then",
+    "keep", "short", "call", "check", "inspect", "list", "show", "explain",
+    "describe", "create", "write", "send", "get", "got", "see", "look", "sentinal",
+    "sentinel", "task", "completed", "complete", "result", "do", "did",
+    "done", "ok", "okay", "bearer", "token", "authorization", "any", "these",
+    "those", "this", "that", "there", "here", "just", "like",
+}
+
+
+def _outcome_topic(prompt: str) -> str:
+    """Short clean topic slug (max 4 words) for a completed-task graph edge.
+
+    Derived from prompt keywords only — never from the result transcript and
+    never a raw sentence. Returns "" when no meaningful topic remains, in
+    which case no graph edge is minted for the outcome.
+    """
+    kept: list[str] = []
+    for word in re.findall(r"[a-z0-9]+", str(prompt or "").lower()):
+        if word in _TOPIC_STOP or len(word) <= 2 or len(word) > 24 or word.isdigit():
+            continue
+        if word not in kept:
+            kept.append(word)
+    topic = " ".join(kept[:4]).strip()[:48].strip()
+    return topic if len(topic) >= 3 else ""
 
 _EMBED_LOCK = threading.Lock()
 _EMBEDDER: Any = None
@@ -237,34 +266,29 @@ def search(query: str, tenant: str | None = None, limit: int = 5, min_score: flo
 
 
 def _kg_outcome_capture(prompt: str, result: str, agent: str, tenant: str | None) -> None:
-    """Mirror a completed task into the tenant knowledge graph (best effort)."""
+    """Mirror a completed task into the tenant knowledge graph (best effort).
+
+    Deliberately does NOT extract entities/relations from the raw prompt or
+    result transcript: that minted junk nodes ("Creates Markdown", "Bearer",
+    truncated sentences) with transcript text stuffed into the edge fact.
+    The full prompt/result live in this outcome store (searchable, reusable);
+    the graph gets exactly one clean edge — agent --completed_task--> topic —
+    where topic is a short keyword slug of the prompt. Real knowledge
+    relations ("X uses Y") belong to the trusted-facts/candidates path.
+    """
     try:
         from . import knowledge_graph
-        from .memory_extract import extract_candidates
 
         knowledge_graph.use_tenant(tenant)
-        # Learn from both the request and what actually worked in the result.
-        proposals = extract_candidates(
-            f"{prompt or ''}. {str(result or '')[:1500]}",
-            knowledge_graph.all_entity_names(),
-        )
-        entities = [c for c in proposals if c.get("kind") == "entity" and len(str(c.get("name") or "").split()) >= 2]
-        relations = [c for c in proposals if c.get("kind") == "relation"]
+        entities: list[dict[str, Any]] = []
+        relations: list[dict[str, Any]] = []
         if agent:
             entities.append({"name": agent, "type": "agent"})
-            # Topic = first extracted entity, else a short slug of the prompt's
-            # key words — never the raw prompt sentence as an entity name.
-            topic = ""
-            for rel in relations:
-                topic = str(rel.get("to") or "")
-                break
-            if not topic:
-                words = [w for w in re.findall(r"[a-z0-9]+", str(prompt or "").lower()) if w not in _STOP and len(w) > 2]
-                topic = " ".join(words[:4])
-            if topic:
+            topic = _outcome_topic(prompt)
+            if topic and topic.lower() != str(agent).lower():
                 relations.append({
                     "from": agent, "to": topic, "relation": "completed_task",
-                    "fact": f"{agent} completed: {str(prompt or '')[:120]} -> {str(result or '')[:300]}",
+                    "fact": f"{agent} completed a task about {topic}",
                 })
         knowledge_graph.remember_knowledge(None, entities, relations)
     except Exception:

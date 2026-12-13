@@ -60,6 +60,47 @@ _LOWER_RELATION_LABEL = {
 }
 
 
+# Leading tokens that mark a verb phrase / sentence fragment, not an entity
+# ("Creates Markdown notes...", "Reply exactly..."). Junk tokens anywhere in
+# a phrase (auth artefacts from transcripts) also disqualify it.
+_VERB_LEAD = {
+    "creates", "create", "created", "makes", "make", "lists", "list", "shows",
+    "show", "tells", "tell", "explains", "explain", "describes", "describe",
+    "writes", "write", "checks", "check", "inspects", "inspect", "replies",
+    "reply", "uses", "using", "runs", "run", "gives", "give", "calls", "call",
+    "sends", "send", "gets", "get", "sees", "see", "looks", "look",
+}
+_JUNK_TOKENS = {"bearer", "authorization", "token", "exactly", "completed"}
+
+
+def is_plausible_entity(name: str) -> bool:
+    """True when a name looks like a knowledge entity, not a transcript fragment.
+
+    Rejects verb phrases ("Creates Markdown"), auth artefacts ("Bearer ..."),
+    log-line fragments (containing ':' or '->'), markdown/URL/hex noise, and
+    over-long phrases. Used by extraction and as a storage-layer guard.
+    """
+    cleaned = _clean_phrase(str(name or ""))
+    if not cleaned or len(cleaned) < 2 or len(cleaned) > 60:
+        return False
+    if any(ch in cleaned for ch in "*#<>[]{}()=\\/|`~^:"):
+        return False
+    if "->" in cleaned or "http" in cleaned.lower():
+        return False
+    if re.search(r"[0-9a-f]{16,}", cleaned.lower()):
+        return False
+    tokens = re.findall(r"[a-z0-9]+", cleaned.lower())
+    if not tokens or len(tokens) > 6:
+        return False
+    if tokens[0] in _VERB_LEAD or tokens[0] in _JUNK_TOKENS:
+        return False
+    if any(tok in _JUNK_TOKENS for tok in tokens):
+        return False
+    if all(tok in _STOP_WORDS for tok in tokens):
+        return False
+    return True
+
+
 def _clean_phrase(phrase: str) -> str:
     tokens = re.split(r"\s+", phrase.strip(" .,:;!?()[]{}\"'"))
     while tokens and tokens[0].lower() in _STOP_WORDS:
@@ -75,6 +116,9 @@ def _clean_phrase(phrase: str) -> str:
 def _known_spans(sentence: str, known: list[str]) -> list[tuple[int, int, str]]:
     spans: list[tuple[int, int, str]] = []
     for name in known:
+        # A junk name already in the graph must not legitimise itself by matching.
+        if not is_plausible_entity(name):
+            continue
         for match in re.finditer(r"(?<![\w])" + re.escape(name) + r"(?![\w])", sentence, re.I):
             spans.append((match.start(), match.end(), name))
     return spans
@@ -88,7 +132,7 @@ def _spans(sentence: str, known: list[str]) -> list[tuple[int, int, str]]:
             continue
         raw = match.group(1)
         cleaned = _clean_phrase(raw)
-        if not cleaned:
+        if not cleaned or not is_plausible_entity(cleaned):
             continue
         spans.append((match.start(), match.end(), cleaned))
     unique = {(start, end): (start, end, name) for start, end, name in spans}
@@ -127,6 +171,8 @@ def extract_candidates(content: str, known_entities: list[str] | tuple[str, ...]
             left = _clean_phrase(match.group("left"))
             right = _clean_phrase(match.group("right"))
             if not left or not right or left.lower() == right.lower():
+                continue
+            if not is_plausible_entity(left) or not is_plausible_entity(right):
                 continue
             verb_text = re.sub(r"\s+", " ", match.group(0).lower())
             label = next((v for k, v in _LOWER_RELATION_LABEL.items() if k in verb_text), "related_to")

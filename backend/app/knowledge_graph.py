@@ -368,13 +368,15 @@ def context_for(query: str, limit: int = 6) -> list[dict[str, Any]]:
 
 def remember_knowledge(memory_id: int | None, entities: list[dict[str, Any]] | None = None, relations: list[dict[str, Any]] | None = None) -> dict[str, int]:
     """Store explicit structured knowledge that arrived with a memory."""
+    from .memory_extract import is_plausible_entity
+
     stored_entities = 0
     stored_relations = 0
     for entity in entities or []:
         if not isinstance(entity, dict):
             continue
         name = str(entity.get("name") or entity.get("key") or "").strip()
-        if not name:
+        if not name or not is_plausible_entity(name):
             continue
         upsert_entity(
             name,
@@ -388,6 +390,8 @@ def remember_knowledge(memory_id: int | None, entities: list[dict[str, Any]] | N
         source = relation.get("from") or relation.get("source")
         target = relation.get("to") or relation.get("target")
         if not source or not target:
+            continue
+        if not is_plausible_entity(str(source)) or not is_plausible_entity(str(target)):
             continue
         upsert_relation(
             str(source),

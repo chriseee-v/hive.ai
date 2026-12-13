@@ -132,3 +132,33 @@ def test_status_reports_graph_counts():
     assert status["graph"]["entities"] == 2
     assert status["graph"]["relations"] == 1
     assert "cognee" not in str(status).lower()
+
+
+def test_outcome_capture_mints_one_clean_topic_edge():
+    # Regression (brain graph polluted by transcript fragments): outcome
+    # capture must not extract entities from the raw prompt/result. It mints
+    # exactly one short agent --completed_task--> topic edge with a clean fact.
+    from app import brain_vector
+
+    brain_vector._kg_outcome_capture(
+        "can u tell me how many agents are there?",
+        "**Brain (first):** Queried hivedeck_brain_query ... Authorization: Bearer abcdef0123456789",
+        "Orchestrator",
+        None,
+    )
+    brain_vector._kg_outcome_capture(
+        "Reply with exactly: CHILD OK",
+        "CHILD OK",
+        "Note & Report Maker",
+        None,
+    )
+    view = knowledge_graph.inspect(limit=50)
+    names = {entity["name"] for entity in view["entities"]}
+    assert "Bearer" not in names
+    assert not any(name.startswith("Creates") for name in names)
+    edges = [r for r in view["relations"] if r["relation"] == "completed_task"]
+    assert {(r["from_name"], r["to_name"]) for r in edges} == {
+        ("Orchestrator", "agents"),
+        ("Note & Report Maker", "child"),
+    }
+    assert all(len(r["fact"]) < 80 and "Bearer" not in r["fact"] for r in edges)
