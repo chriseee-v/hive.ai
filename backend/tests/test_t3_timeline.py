@@ -243,3 +243,22 @@ def test_thread_lineage_ancestors_and_descendants(t3db):
     assert child["exists"] is True
     assert [a["thread_id"] for a in child["ancestors"]] == ["mcp:t1"]
     assert child["descendants"] == []
+
+
+def test_canonical_thread_id_rebuilds_encoded_separators(t3db):
+    # Delegated-task thread ids store literal %3A separators; through the
+    # browser/proxy they can arrive with separators decoded to ':'.
+    import sqlite3 as _sq
+
+    stored = "thread:delegated-task:command%3Amcp%3Au1%3Adelegate-task%3Au2"
+    con = _sq.connect(str(t3db))
+    con.execute(
+        "INSERT INTO orchestration_v2_projection_threads VALUES (?, 'Design carousel HTML', '2026-12-13T01:45:52Z', '2026-12-13T01:45:52Z', 'p1')",
+        (stored,),
+    )
+    con.commit()
+    con.close()
+    decoded = "thread:delegated-task:command:mcp:u1:delegate-task:u2"
+    assert agents_mod._t3_canonical_thread_id(decoded) == stored
+    assert agents_mod._t3_canonical_thread_id(stored) == stored
+    assert agents_mod._t3_canonical_thread_id("mcp:t1") == "mcp:t1"

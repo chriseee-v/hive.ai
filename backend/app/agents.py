@@ -826,7 +826,53 @@ def _t3_environment_id() -> str:
         return ""
 
 
+def _t3_canonical_thread_id(thread_id: str) -> str:
+    """Resolve a URL-decoded thread id to the exact id stored in T3.
+
+    Delegated-task thread ids embed literal ``%3A`` separators in the DB
+    (``thread:delegated-task:command%3Amcp%3A<uuid>%3Adelegate-task%3A…``).
+    Through browser encodeURIComponent + proxy routing they can arrive with
+    those separators decoded to plain ``:`` — rebuild the stored form by
+    re-encoding every colon after the first and matching against the table.
+    """
+    tid = str(thread_id or "")
+    if not tid:
+        return tid
+    candidates = [tid]
+    if ":" in tid:
+        head, rest = tid.split(":", 1)
+        variant_all = head + ":" + rest.replace(":", "%3A")
+        if variant_all not in candidates:
+            candidates.append(variant_all)
+        # Delegated-task ids keep the first two separators literal and encode
+        # the rest: thread:delegated-task:command%3Amcp%3A<uuid>%3A...
+        parts = tid.split(":")
+        if len(parts) >= 3:
+            variant_delegated = ":".join(parts[:2]) + ":" + "%3A".join(parts[2:])
+            if variant_delegated not in candidates:
+                candidates.append(variant_delegated)
+    db = _t3_db_path()
+    if not Path(db).is_file():
+        return tid
+    import sqlite3
+
+    con = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=5)
+    try:
+        for cand in candidates:
+            row = con.execute(
+                "SELECT 1 FROM orchestration_v2_projection_threads WHERE thread_id = ? LIMIT 1", (cand,)
+            ).fetchone()
+            if row:
+                return cand
+    except Exception:
+        pass
+    finally:
+        con.close()
+    return tid
+
+
 def _t3_thread_workspace(thread_id: str) -> str:
+    thread_id = _t3_canonical_thread_id(thread_id)
     db = _t3_db_path()
     if not thread_id or not Path(db).is_file():
         return ""

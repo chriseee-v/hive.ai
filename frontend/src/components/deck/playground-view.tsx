@@ -289,6 +289,8 @@ export function PlaygroundView({ onBuild, onDispatch, paused = false, stoppingAl
   const [pairingUrl, setPairingUrl] = useState("");
   const [focusedThread, setFocusedThread] = useState<{ thread_id: string; title: string } | null>(null);
   const [focusedTimeline, setFocusedTimeline] = useState<any>(null);
+  const [focusedLoadFailed, setFocusedLoadFailed] = useState(false);
+  const [focusedRetry, setFocusedRetry] = useState(0);
   const [focusedLineage, setFocusedLineage] = useState<any>(null);
   const [focusedPane, setFocusedPane] = useState<"timeline" | "browser">("timeline");
   const [skillsList, setSkillsList] = useState<any[]>([]);
@@ -581,7 +583,8 @@ export function PlaygroundView({ onBuild, onDispatch, paused = false, stoppingAl
     const tick = async () => {
       const d = await j("GET", `/api/t3/threads/${encodeURIComponent(tid)}/timeline?limit_turns=20`).catch(() => null);
       if (!alive) return;
-      if (d) setFocusedTimeline(d);
+      if (d) { setFocusedTimeline(d); setFocusedLoadFailed(false); }
+      else setFocusedLoadFailed(true);
       const lin = await j("GET", `/api/t3/threads/${encodeURIComponent(tid)}/lineage`).catch(() => null);
       if (!alive) return;
       if (lin) setFocusedLineage(lin);
@@ -589,7 +592,7 @@ export function PlaygroundView({ onBuild, onDispatch, paused = false, stoppingAl
     };
     void tick();
     return () => { alive = false; if (timer) window.clearTimeout(timer); };
-  }, [focusedThread?.thread_id]);
+  }, [focusedThread?.thread_id, focusedRetry]);
 
   // Skills for the composer menus (T3-style: "/" slash menu + "$" skill token).
   useEffect(() => {
@@ -998,7 +1001,19 @@ export function PlaygroundView({ onBuild, onDispatch, paused = false, stoppingAl
                   </div>
                 ) : (
                   <div className="grid flex-1 place-items-center p-4 text-center text-xs text-muted-foreground">
-                    {focusedTimeline ? "This T3 thread has no messages yet." : "Loading T3 thread…"}
+                    {focusedLoadFailed ? (
+                      <div>
+                        <div>Couldn’t load this T3 thread — it may have been deleted in T3, or the request failed.</div>
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          className="mt-2"
+                          onClick={() => { setFocusedLoadFailed(false); setFocusedTimeline(null); setFocusedRetry((n) => n + 1); }}
+                        >
+                          Retry
+                        </Button>
+                      </div>
+                    ) : focusedTimeline ? "This T3 thread has no messages yet." : "Loading T3 thread…"}
                   </div>
                 )}
               </div>

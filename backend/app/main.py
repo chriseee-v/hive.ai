@@ -61,7 +61,7 @@ from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect, Body
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 
-from .agents import CodexWorker, DemoWorker, HandySTT, HybridWorker, LangSearchWorker, OllamaWorker, OpenCodeWorker, ProxyWorker, SecurityWorker, WorkerError, _load_skill_content, _rotate_t3_thread, _t3_final_reply, _t3_skills_list, _t3_thread_lineage, _t3_thread_timeline, _t3_thread_timeline_for_agent, _t3_thread_workspace, _t3_threads_by_title, _t3_threads_list, handy_stt
+from .agents import CodexWorker, DemoWorker, HandySTT, HybridWorker, LangSearchWorker, OllamaWorker, OpenCodeWorker, ProxyWorker, SecurityWorker, WorkerError, _load_skill_content, _rotate_t3_thread, _t3_canonical_thread_id, _t3_final_reply, _t3_skills_list, _t3_thread_lineage, _t3_thread_timeline, _t3_thread_timeline_for_agent, _t3_thread_workspace, _t3_threads_by_title, _t3_threads_list, handy_stt
 from .models import Agent, AgentState, ApprovalDecision, Event, Task, TaskCreate
 from .orchestrator import LocalOrchestrator, OllamaClient, is_coding_request, is_docker_request, is_security_request, is_web_request, is_windows_request
 from .local_tools import ToolProposal, catalog as local_tool_catalog, execute as execute_local_tool, requires_approval, requires_major_deletion_approval
@@ -3904,6 +3904,7 @@ async def t3_threads_list(request: Request, limit: int = 60):
 async def t3_thread_timeline(thread_id: str, request: Request, limit_turns: int = 8):
     """Timeline for one T3 thread by id (tenant-workspace scoped)."""
     u = current_user(request)
+    thread_id = await asyncio.to_thread(_t3_canonical_thread_id, thread_id)
     workspace = await asyncio.to_thread(_t3_thread_workspace, thread_id)
     if not workspace:
         raise HTTPException(404, "Unknown T3 thread")
@@ -3933,6 +3934,7 @@ async def t3_thread_timeline(thread_id: str, request: Request, limit_turns: int 
 async def t3_thread_lineage(thread_id: str, request: Request):
     """Parent/child lineage of one T3 thread (tenant-workspace scoped)."""
     u = current_user(request)
+    thread_id = await asyncio.to_thread(_t3_canonical_thread_id, thread_id)
     workspace = await asyncio.to_thread(_t3_thread_workspace, thread_id)
     if not workspace:
         raise HTTPException(404, "Unknown T3 thread")
