@@ -191,9 +191,14 @@ export function ConsoleShell({
     TestTabs: { kicker: "TEST", title: "Test tabs", stats: [] },
   };
   const m = meta[tab];
+  // Tabs whose content is a fixed-height app surface (internal scrolling
+  // only, no page scroll). Chat-like tabs also drop the page padding/header.
+  const chatLike = tab === "Chat" || tab === "Automations" || tab === "Brain";
+  const containedTab = chatLike || tab === "Swarm" || tab === "Browser";
   const content = (
       <div className={cn("@container flex min-w-0 flex-col px-4 py-6 lg:px-7",
-        (tab === "Chat" || tab === "Automations" || tab === "Brain") && "min-h-0 flex-1 overflow-hidden p-0")}>
+        containedTab && "min-h-0 flex-1 overflow-hidden",
+        chatLike && "p-0")}>
         {tab !== "Chat" && tab !== "Inbox" && tab !== "Automations" && tab !== "Brain" && (
           <section className="flex flex-wrap items-end justify-between gap-6 border-b border-border pb-6">
             <div className="min-w-0">
@@ -209,14 +214,14 @@ export function ConsoleShell({
           </section>
         )}
         <main className={cn("flex min-h-0 w-full flex-1 flex-col gap-4",
-          (tab === "Chat" || tab === "Automations" || tab === "Brain") ? "overflow-hidden" : "mt-5")}>{children}</main>
+          containedTab ? "overflow-hidden" : "mt-5")}>{children}</main>
       </div>
   );
   if (embedded) {
-    if (tab === "Chat" || tab === "Automations" || tab === "Brain") {
+    if (containedTab) {
       return <div className="flex h-dvh min-h-0 flex-col overflow-hidden bg-background">{content}</div>;
     }
     return content;
   }
-  return <DashboardFrame active={tab} contained={tab === "Chat" || tab === "Automations" || tab === "Brain"} actions={{ onDispatch, onStopAll }}>{content}</DashboardFrame>;
+  return <DashboardFrame active={tab} contained={containedTab} actions={{ onDispatch, onStopAll }}>{content}</DashboardFrame>;
 }
