@@ -393,19 +393,19 @@ function DeckPane({ paneTab }: { paneTab: Tab }) {
       dockerStatus={dockerStatus}
       backendAgents={backendAgents}
     >
-      {tab !== "Chat" && tab !== "Inbox" && tab !== "Automations" && tab !== "Brain" && (
+      {tab !== "Chat" && tab !== "Inbox" && tab !== "Automations" && tab !== "Brain" && tab !== "Swarm" && (
         <div className="flex justify-end gap-2">
           <Button className="h-11" onClick={() => setDispatchOpen(true)}><Plus />Dispatch task</Button>
-          {tab === "Swarm" && (
-            <Button variant="secondary" className="h-11" title="Build a new agent" onClick={() => setBuildOpen(true)}><Bot />Build agent</Button>
-          )}
           <Button variant="secondary" size="icon" title={swarmPaused ? "Resume all tasks" : "Pause all running tasks"} aria-label={swarmPaused ? "Resume all tasks" : "Pause all running tasks"} onClick={() => void toggleSwarmPause()} disabled={stoppingAll} className="flex h-11 w-11 items-center justify-center rounded-md">
             {stoppingAll ? <LoaderCircle className="animate-spin" /> : swarmPaused ? <Play /> : <Pause />}
           </Button>
         </div>
       )}
       {tab === "Swarm" && (
-        <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+        <div
+          className="flex min-h-0 flex-col overflow-hidden"
+          style={{ transform: "scale(0.6)", transformOrigin: "top left", width: "166.667%", height: "166.667%" }}
+        >
           <div className="flex shrink-0 items-center gap-1 border-b border-border px-2 py-1.5" role="tablist" aria-label="Swarm views">
             {([["playground", "Playground"], ["roundtable", "Roundtable"]] as const).map(([value, label]) => (
               <button
@@ -420,7 +420,15 @@ function DeckPane({ paneTab }: { paneTab: Tab }) {
               </button>
             ))}
           </div>
-          {swarmView === "playground" && <PlaygroundView onBuild={() => setBuildOpen(true)} />}
+          {swarmView === "playground" && (
+            <PlaygroundView
+              onBuild={() => setBuildOpen(true)}
+              onDispatch={() => setDispatchOpen(true)}
+              paused={swarmPaused}
+              stoppingAll={stoppingAll}
+              onTogglePause={() => void toggleSwarmPause()}
+            />
+          )}
           {swarmView === "roundtable" && <SwarmTerminal />}
         </div>
       )}

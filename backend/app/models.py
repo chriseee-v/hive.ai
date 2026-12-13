@@ -32,6 +32,7 @@ class TaskCreate(BaseModel):
     agent_id: str = "demo"
     model: str | None = None
     parent_task_id: str | None = None
+    conversation_id: str = ""
     approved: bool = False
     context: str = Field(default="", max_length=12000)
     thread_id: str | None = None

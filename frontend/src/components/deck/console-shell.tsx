@@ -199,7 +199,7 @@ export function ConsoleShell({
       <div className={cn("@container flex min-w-0 flex-col px-4 py-6 lg:px-7",
         containedTab && "min-h-0 flex-1 overflow-hidden",
         chatLike && "p-0")}>
-        {tab !== "Chat" && tab !== "Inbox" && tab !== "Automations" && tab !== "Brain" && (
+        {tab !== "Chat" && tab !== "Inbox" && tab !== "Automations" && tab !== "Brain" && tab !== "Swarm" && (
           <section className="flex flex-wrap items-end justify-between gap-6 border-b border-border pb-6">
             <div className="min-w-0">
               <div className="font-mono text-[10px] uppercase text-muted-foreground">{m.kicker}</div>

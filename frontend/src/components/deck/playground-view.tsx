@@ -1,6 +1,6 @@
 ﻿import { useEffect, useMemo, useRef, useState } from "react";
 import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Bot, Trash2, X } from "lucide-react";
+import { Bot, LoaderCircle, Pause, Play, Plus, Trash2, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import type { TraceNode } from "@/components/ui/ai-thinking-and-tool-calls";
 import { Markdown } from "@/components/ui/markdown";
@@ -220,7 +220,13 @@ function T3TimelineView({ timeline, agentName, currentAgentId, agents, traceView
   );
 }
 
-export function PlaygroundView({ onBuild }: { onBuild?: () => void }) {
+export function PlaygroundView({ onBuild, onDispatch, paused = false, stoppingAll = false, onTogglePause }: {
+  onBuild?: () => void;
+  onDispatch?: () => void;
+  paused?: boolean;
+  stoppingAll?: boolean;
+  onTogglePause?: () => void;
+}) {
   const queryClient = useQueryClient();
   const agentsQuery = useQuery<Agent[]>({
     queryKey: ["playground-agents"],
@@ -726,6 +732,25 @@ export function PlaygroundView({ onBuild }: { onBuild?: () => void }) {
                 ))}
               </div>
               <Button variant="outline" size="sm" onClick={newConversation} disabled={!agent}>New conversation</Button>
+              {onDispatch && (
+                <Button variant="outline" size="sm" onClick={onDispatch}><Plus size={14} />Dispatch</Button>
+              )}
+              {onBuild && (
+                <Button variant="outline" size="sm" onClick={onBuild} title="Build a new agent"><Bot size={14} />Build agent</Button>
+              )}
+              {onTogglePause && (
+                <Button
+                  variant="outline"
+                  size="icon"
+                  title={paused ? "Resume all tasks" : "Pause all running tasks"}
+                  aria-label={paused ? "Resume all tasks" : "Pause all running tasks"}
+                  onClick={onTogglePause}
+                  disabled={stoppingAll}
+                  className="flex h-8 w-8 items-center justify-center"
+                >
+                  {stoppingAll ? <LoaderCircle className="animate-spin" size={14} /> : paused ? <Play size={14} /> : <Pause size={14} />}
+                </Button>
+              )}
             </div>
           </div>
           <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-auto p-4">
