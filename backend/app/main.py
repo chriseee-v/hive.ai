@@ -59,9 +59,9 @@ if os.name == "nt" and hasattr(asyncio, "WindowsProactorEventLoopPolicy"):
 
 from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect, Body, Header, Request, UploadFile, File
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse, Response, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 
-from .agents import CodexWorker, DemoWorker, HandySTT, HybridWorker, LangSearchWorker, OllamaWorker, OpenCodeWorker, ProxyWorker, SecurityWorker, WorkerError, _t3_final_reply, _t3_threads_by_title, handy_stt
+from .agents import CodexWorker, DemoWorker, HandySTT, HybridWorker, LangSearchWorker, OllamaWorker, OpenCodeWorker, ProxyWorker, SecurityWorker, WorkerError, _t3_final_reply, _t3_thread_timeline_for_agent, _t3_threads_by_title, handy_stt
 from .models import Agent, AgentState, ApprovalDecision, Event, Task, TaskCreate
 from .orchestrator import LocalOrchestrator, OllamaClient, is_coding_request, is_docker_request, is_security_request, is_web_request, is_windows_request
 from .local_tools import ToolProposal, catalog as local_tool_catalog, execute as execute_local_tool, requires_approval, requires_major_deletion_approval
@@ -793,7 +793,7 @@ async def owner_guard(request: Request, call_next):
     # Default deny: every /api route requires a verified identity. Only the
     # account bootstrap and the state-bound OAuth callback / invite lookup are
     # reachable anonymously. This closes F-02 (unauthenticated sensitive data).
-    public_paths = {"/api/account/signup", "/api/account/login", "/api/mail/callback"}
+    public_paths = {"/api/account/signup", "/api/account/login", "/api/mail/callback", "/api/artifacts/file"}
     is_public = path in public_paths or (path.startswith("/api/invite/") and path != "/api/invite/create")
     if path.startswith("/api/") and not is_public and not u["authenticated"]:
         return JSONResponse({"detail": "Authentication required."}, status_code=401)
@@ -3824,6 +3824,60 @@ async def api_browser_reload(session_id: str, request: Request):
         return await browser_control.reload_page(session_id, u["tenant_id"])
     except WorkerError as exc:
         raise HTTPException(400, str(exc))
+
+
+# -- T3 thread timeline (Swarm sync) + HTML artifact preview ------------------
+@app.get("/api/agents/{agent_id}/t3-thread")
+async def agent_t3_thread(agent_id: str, request: Request, limit_turns: int = 8):
+    """Live T3 thread timeline for an agent (the Swarm conversation source).
+
+    Mirrors what the T3 UI shows for the same thread: every run's user and
+    assistant messages, activity trace, native subagents with final replies,
+    and run statuses — including turns started from the T3 side.
+    """
+    u = current_user(request)
+    agent = agents.get(agent_id)
+    if not agent:
+        raise HTTPException(404, "Unknown agent")
+    spec = _AGENT_SPECS.get(agent_id, {})
+    if spec.get("built") and not u["is_owner"] and spec.get("tenant_id", "") != u["tenant_id"]:
+        raise HTTPException(404, "Unknown agent")
+    if agent.kind != "opencode":
+        return {"exists": False, "thread_id": "", "turns": [], "active": False}
+    tenant_id = u["tenant_id"]
+    owner_email = str(u.get("email") or "")
+    if u["is_owner"] and spec.get("tenant_id"):
+        tenant_id = str(spec.get("tenant_id"))
+        owner_email = str(spec.get("owner_email") or owner_email)
+    return await asyncio.to_thread(
+        _t3_thread_timeline_for_agent, agent_id, agent.name, tenant_id, owner_email, limit_turns,
+    )
+
+
+@app.post("/api/artifacts/file-url")
+async def artifact_file_url(request: Request, body: dict[str, Any] = Body(default={})):
+    u = current_user(request)
+    try:
+        return browser_control.mint_file_ticket(u["tenant_id"], u["is_owner"], str(body.get("path") or ""))
+    except WorkerError as exc:
+        raise HTTPException(422, str(exc))
+
+
+@app.get("/api/artifacts/file")
+async def artifact_file(request: Request, ticket: str = ""):
+    """Serve an agent HTML artifact by one-use ticket (deck Browser fetch)."""
+    path = browser_control.consume_file_ticket(ticket)
+    if path is None:
+        raise HTTPException(404, "Preview link expired or already used")
+    return FileResponse(
+        path,
+        media_type="text/html; charset=utf-8",
+        headers={
+            "Content-Security-Policy": "sandbox allow-scripts",
+            "X-Content-Type-Options": "nosniff",
+            "Cache-Control": "no-store",
+        },
+    )
 
 # -- Machine monitoring & control (local + future remote machines) --
 

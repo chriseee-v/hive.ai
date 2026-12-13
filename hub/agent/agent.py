@@ -112,7 +112,7 @@ def _system_status() -> dict:
         "disk": {"total": disk.total, "used": disk.used, "percent": disk.percent},
         "capabilities": CAPABILITIES + (["mcp"] if _mcp_registered() else []),
         "mcp_registered": _mcp_registered(),
-        "agent_version": "2.0.0",
+        "agent_version": "2.1.0",
     }
     _status_cache.update(t=now, v=result)
     return result
@@ -171,17 +171,71 @@ async def _ps5(payload: dict, client: httpx.AsyncClient) -> dict:
 
 # --- browser control (local Playwright, no relay) ----------------------------
 _browser = {"pw": None, "browser": None, "context": None, "page": None}
+_pw_install = {"running": False, "done": False, "error": "", "tail": ""}
+
+
+def _playwright_present() -> bool:
+    import importlib.util
+
+    return importlib.util.find_spec("playwright") is not None
+
+
+def _pw_state() -> str:
+    if _pw_install["running"]:
+        return "installing"
+    if _playwright_present():
+        return "ok"
+    return "error" if _pw_install["error"] else "missing"
+
+
+def _run_pw_install() -> None:
+    _pw_install.update(running=True, error="")
+    try:
+        for cmd in (
+            [sys.executable, "-m", "pip", "install", "playwright"],
+            [sys.executable, "-m", "playwright", "install", "chromium"],
+        ):
+            result = subprocess.run(cmd, capture_output=True, text=True, timeout=1200)
+            _pw_install["tail"] = ((result.stdout or "") + (result.stderr or ""))[-1200:]
+            if result.returncode != 0:
+                _pw_install["error"] = f"install step failed (exit {result.returncode}): {' '.join(cmd[1:])}"
+                return
+        _pw_install["done"] = True
+        log("INFO", "Playwright + Chromium auto-installed")
+    except Exception as exc:
+        _pw_install["error"] = str(exc)[:300]
+        log("WARN", f"Playwright auto-install failed: {exc}")
+    finally:
+        _pw_install["running"] = False
+
+
+def _kick_pw_install() -> None:
+    """Start the one-time Playwright install in the background (idempotent)."""
+    if _pw_install["running"] or _playwright_present():
+        return
+    try:
+        asyncio.get_running_loop().create_task(asyncio.to_thread(_run_pw_install))
+    except RuntimeError:
+        pass
 
 
 async def _browser_ensure():
     if _browser["page"] is not None:
         return _browser["page"]
-    try:
-        from playwright.async_api import async_playwright
-    except Exception as exc:
-        raise RuntimeError("Playwright not installed on this PC. Run: pip install playwright && python -m playwright install chromium") from exc
+    if not _playwright_present():
+        _kick_pw_install()
+        raise RuntimeError("Playwright is being installed on this PC automatically (one-time setup, a few minutes). Try again shortly.")
+    from playwright.async_api import async_playwright
+
     pw = await async_playwright().start()
-    browser = await pw.chromium.launch(headless=True)
+    try:
+        browser = await pw.chromium.launch(headless=True)
+    except Exception as exc:
+        if "Executable doesn't exist" in str(exc) or "was downloaded" in str(exc):
+            await pw.stop()
+            _kick_pw_install()
+            raise RuntimeError("Playwright Chromium is being installed on this PC automatically (one-time setup). Try again shortly.") from exc
+        raise
     context = await browser.new_context(viewport={"width": 1280, "height": 800})
     page = await context.new_page()
     _browser.update({"pw": pw, "browser": browser, "context": context, "page": page})
@@ -193,7 +247,18 @@ async def _browser_action(payload: dict) -> dict:
     try:
         if op == "status":
             page = _browser["page"]
-            return {"active": bool(page), "url": page.url if page else "", "title": await page.title() if page else ""}
+            state = _pw_state()
+            if state == "missing":
+                # Opening the deck Browser on a machine without Playwright
+                # starts the one-time auto-install in the background.
+                _kick_pw_install()
+                state = _pw_state()
+            return {
+                "active": bool(page), "url": page.url if page else "",
+                "title": await page.title() if page else "",
+                "playwright": state, "playwright_log": _pw_install.get("tail", "")[-500:],
+                "playwright_error": _pw_install.get("error", ""),
+            }
         if op == "close":
             for k in ("context","browser"):
                 obj = _browser.get(k)
@@ -530,6 +595,8 @@ async def agent_loop() -> None:
             await asyncio.to_thread(_ensure_mcp_registered)
         except Exception as exc:
             log("WARN", f"MCP registration skipped: {exc}")
+        # Self-provision Playwright for the deck Browser (background, once).
+        _kick_pw_install()
         ws_url = HUB_URL.replace("https://", "wss://").replace("http://", "ws://") + f"/ws/agent?token={token}"
         backoff = RECONNECT_MIN
         while not _stop.is_set():
@@ -542,7 +609,7 @@ async def agent_loop() -> None:
                     await ws.send(json.dumps({
                         "type": "hello",
                         "capabilities": CAPABILITIES + (["mcp"] if _mcp_registered() else []),
-                        "name": DEVICE_NAME, "version": "2.0.0",
+                        "name": DEVICE_NAME, "version": "2.1.0",
                     }))
                     log("INFO", f"Connected to hub at {HUB_URL}")
 

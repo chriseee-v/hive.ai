@@ -20,9 +20,12 @@ async function j(method: string, path: string, body?: any) {
 
 export function BrowserView() {
   const [session, setSession] = useState<Session | null>(null);
-  const [url, setUrl] = useState("https://example.com");
+  const [initialUrl] = useState(() => (typeof window !== "undefined" ? new URLSearchParams(window.location.search).get("browser_url") || "" : ""));
+  const [url, setUrl] = useState(initialUrl || "https://example.com");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [pwState, setPwState] = useState("");
+  const startedRef = useRef(false);
   const [shot, setShot] = useState("");
   const imgRef = useRef<HTMLImageElement | null>(null);
   const timerRef = useRef<number | null>(null);
@@ -44,7 +47,33 @@ export function BrowserView() {
     }
   };
 
-  useEffect(() => { j("GET", "/api/browser/status").then((d) => { if (d?.session) { setSession(d.session); setUrl(d.session.url || "https://example.com"); void refresh(d.session.id); } }).catch(() => {}); }, []);
+  useEffect(() => { j("GET", "/api/browser/status").then((d) => { if (d?.playwright) setPwState(String(d.playwright)); if (d?.session) { setSession(d.session); setUrl((prev) => (prev === "https://example.com" && initialUrl ? prev : (d.session.url || prev))); void refresh(d.session.id); } }).catch(() => {}); }, []);
+
+  // Auto-open a preview URL handed over from Swarm (?browser_url=...), and
+  // poll Playwright setup state while the agent installs it on the PC.
+  useEffect(() => {
+    let alive = true;
+    let timer: number | undefined;
+    const tick = async () => {
+      if (!alive) return;
+      try {
+        const d = await j("GET", "/api/browser/status");
+        if (!alive) return;
+        const pw = d?.playwright ? String(d.playwright) : "";
+        if (pw) setPwState(pw);
+        if (initialUrl && !startedRef.current && (pw === "" || pw === "ok")) {
+          startedRef.current = true;
+          try { await startWithRef.current(initialUrl); } catch (e: any) { startedRef.current = false; setError(e?.message || "Could not open preview"); }
+          return;
+        }
+        if (!initialUrl && pw !== "missing" && pw !== "installing") return;
+      } catch { /* keep polling below */ }
+      if (alive) timer = window.setTimeout(tick, 3000);
+    };
+    timer = window.setTimeout(tick, initialUrl ? 300 : 3000);
+    return () => { alive = false; if (timer) window.clearTimeout(timer); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   useEffect(() => {
     if (!session?.id) return;
@@ -61,17 +90,22 @@ export function BrowserView() {
   const run = async (fn: () => Promise<void>) => { setBusy(true); setError(""); try { await fn(); } catch (e: any) { setError(e?.message || "Browser action failed"); } finally { setBusy(false); } };
   const fire = async (fn: () => Promise<void>) => { try { await fn(); } catch (e: any) { setError(e?.message || "Browser action failed"); } };
 
-  const startOrGo = () => run(async () => {
-    if (!session) {
-      const s = await j("POST", "/api/browser/session/start", { url });
+  const startWith = async (target: string) => {
+    if (!sessionRef.current) {
+      const s = await j("POST", "/api/browser/session/start", { url: target });
       setSession(s);
+      sessionRef.current = s;
       await refresh(s.id);
       return;
     }
-    const s = await j("POST", `/api/browser/session/${session.id}/navigate`, { url });
+    const s = await j("POST", `/api/browser/session/${sessionRef.current.id}/navigate`, { url: target });
     setSession(s);
-    await refresh(session.id);
-  });
+    await refresh(sessionRef.current.id);
+  };
+  const startWithRef = useRef(startWith);
+  startWithRef.current = startWith;
+
+  const startOrGo = () => run(async () => { await startWith(url); });
 
   const close = () => run(async () => { if (!session) return; await j("POST", `/api/browser/session/${session.id}/close`); setSession(null); setShot(""); });
   const nav = (dir: "back" | "forward" | "reload") => run(async () => { if (!session) return; const s = await j("POST", `/api/browser/session/${session.id}/${dir}`); setSession(s); await refresh(session.id); });
@@ -128,6 +162,9 @@ export function BrowserView() {
           <div className="font-mono text-[10px] text-muted-foreground">Click, scroll, type directly in the page</div>
         </div>
         {error && <p className="mt-2 text-xs text-destructive">{error}</p>}
+        {(pwState === "installing" || pwState === "missing") && (
+          <p className="mt-2 text-xs text-muted-foreground">Installing Playwright + Chromium on your PC (one-time automatic setup) — the Browser will be ready here in a few minutes…</p>
+        )}
       </div>
 
       <div className="min-h-0 flex-1 overflow-auto border border-border bg-background p-2 outline-none" tabIndex={0} onKeyDown={onKeyDown} onWheel={onWheel}>

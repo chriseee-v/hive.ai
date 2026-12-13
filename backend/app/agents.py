@@ -287,6 +287,12 @@ def _t3_item_to_trace(typ: str, payload: str) -> dict[str, Any] | None:
         if output:
             detail += "\n\nOutput:\n" + str(output)[:800]
         return {"kind": "tool", "title": name, "detail": detail.strip()[:2000]}
+    if typ == "file_change":
+        fname = str(p.get("fileName") or p.get("title") or "file")
+        return {"kind": "tool", "title": f"Edited {fname}", "detail": str(p.get("newStr") or "")[:800]}
+    if typ == "file_search":
+        label = str(p.get("query") or p.get("title") or "File search")
+        return {"kind": "tool", "title": f"File search: {label}"[:80], "detail": str(p.get("text") or "")[:800]}
     return None
 
 
@@ -321,7 +327,7 @@ def _read_t3_items_since(since_rowid: int, limit: int = 100) -> tuple[list[dict[
     try:
         rows = con.execute(
             "SELECT rowid, type, payload_json FROM orchestration_v2_projection_turn_items "
-            "WHERE rowid > ? AND type IN ('reasoning','command_execution','dynamic_tool') "
+            "WHERE rowid > ? AND type IN ('reasoning','command_execution','dynamic_tool','file_change','file_search') "
             "ORDER BY rowid ASC LIMIT ?",
             (since_rowid, limit),
         ).fetchall()
@@ -466,6 +472,226 @@ def _t3_threads_by_title(title: str, limit: int = 5) -> list[tuple[str, str]]:
         con.close()
 
 
+def _t3_thread_for_agent(agent_id: str, agent_name: str, tenant_id: str, owner_email: str) -> str:
+    """Resolve an agent's current T3 thread id (projection thread_id).
+
+    Order: persisted worker mapping (exact key, then same tenant+agent),
+    then title+workspace fallback (interrupted runs never wrote a mapping,
+    and mapped values may be app thread ids that hold no turn items — so
+    candidates are accepted only when they actually have messages).
+    """
+    db = _t3_db_path()
+    if not Path(db).is_file():
+        return ""
+    import sqlite3
+
+    tenant_seg = _safe_segment(tenant_id or "local")
+    user_segs = [_safe_segment(owner_email or "shared"), "shared"]
+    candidates: list[str] = []
+    try:
+        threads = store.read_json("t3_agent_threads.json", {}) or {}
+    except Exception:
+        threads = {}
+    if isinstance(threads, dict):
+        for seg in user_segs:
+            val = threads.get(f"{tenant_id or 'local'}|{seg}|{agent_id}")
+            if val and str(val) not in candidates:
+                candidates.append(str(val))
+        for key, val in threads.items():
+            parts = str(key).split("|")
+            if len(parts) == 3 and parts[0] == (tenant_id or "local") and parts[2] == agent_id and str(val) not in candidates:
+                candidates.append(str(val))
+    base = os.getenv("COMMAND_CENTRE_OPENCODE_WORKSPACE", "/home/ubuntu/hivedeck-agent-workspace").strip()
+    workspaces = {str(Path(base) / tenant_seg / seg) for seg in user_segs}
+    con = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=5)
+    try:
+        def _has_messages(tid: str) -> bool:
+            try:
+                row = con.execute(
+                    "SELECT 1 FROM orchestration_v2_projection_messages WHERE thread_id = ? LIMIT 1", (tid,)
+                ).fetchone()
+                return row is not None
+            except Exception:
+                return False
+
+        for tid in candidates:
+            if _has_messages(tid):
+                return tid
+        if agent_name:
+            rows = con.execute(
+                "SELECT t.thread_id, p.workspace_root FROM orchestration_v2_projection_threads t "
+                "LEFT JOIN projection_projects p ON p.project_id = t.project_id "
+                "WHERE t.title = ? ORDER BY t.created_at DESC LIMIT 10",
+                (agent_name,),
+            ).fetchall()
+            for tid, root in rows:
+                if str(root or "") in workspaces and str(tid) not in candidates and _has_messages(str(tid)):
+                    return str(tid)
+            for tid, _root_value in rows:
+                if str(tid) not in candidates and _has_messages(str(tid)):
+                    return str(tid)
+    except Exception:
+        pass
+    finally:
+        con.close()
+    return candidates[0] if candidates else ""
+
+
+def _t3_thread_timeline(thread_id: str, limit_turns: int = 8) -> dict[str, Any]:
+    """Full multi-run timeline of a T3 thread, T3-UI style.
+
+    Reads T3's own projection tables (the same data the T3 web UI renders):
+    per-run user/assistant messages, activity trace items, native subagents
+    with their final replies, and run statuses (completed/interrupted/
+    running). This is what keeps the Hivedeck Swarm conversation synced
+    with the T3 thread no matter which side a turn started from.
+    """
+    empty: dict[str, Any] = {"exists": False, "thread_id": thread_id, "turns": [], "active": False}
+    db = _t3_db_path()
+    if not thread_id or not Path(db).is_file():
+        return empty
+    import sqlite3
+
+    con = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=5)
+    con.row_factory = sqlite3.Row
+    try:
+        trow = con.execute(
+            "SELECT title, updated_at FROM orchestration_v2_projection_threads WHERE thread_id = ?", (thread_id,)
+        ).fetchone()
+        if trow is None:
+            return empty
+        runs = {
+            int(r["ordinal"]): {
+                "ordinal": int(r["ordinal"]), "status": str(r["status"] or ""),
+                "requested_at": str(r["requested_at"] or ""), "completed_at": str(r["completed_at"] or ""),
+                "messages": [], "trace": [], "subagents": [],
+                "activity": {"commands": 0, "tools": 0, "files": 0, "reasoning": 0},
+                "interrupted": str(r["status"] or "") == "interrupted",
+            }
+            for r in con.execute(
+                "SELECT ordinal, status, requested_at, completed_at FROM orchestration_v2_projection_runs "
+                "WHERE thread_id = ? ORDER BY ordinal ASC", (thread_id,),
+            ).fetchall()
+        }
+        max_run = max(runs) if runs else 0
+        min_run = max(1, max_run - max(1, min(int(limit_turns or 8), 50)) + 1)
+        items = con.execute(
+            "SELECT type, status, ordinal, payload_json FROM orchestration_v2_projection_turn_items "
+            "WHERE thread_id = ? AND ordinal >= ? ORDER BY ordinal ASC LIMIT 4000",
+            (thread_id, min_run * 1000000),
+        ).fetchall()
+        trace_counter: dict[int, int] = {}
+        for r in items:
+            run_no = int(r["ordinal"]) // 1000000
+            turn = runs.setdefault(run_no, {
+                "ordinal": run_no, "status": "", "requested_at": "", "completed_at": "",
+                "messages": [], "trace": [], "subagents": [],
+                "activity": {"commands": 0, "tools": 0, "files": 0, "reasoning": 0},
+                "interrupted": False,
+            })
+            typ = str(r["type"] or "")
+            try:
+                p = json.loads(r["payload_json"] or "{}")
+            except Exception:
+                p = {}
+            if typ in ("run_interrupt_request", "run_interrupt_result") or str(r["status"] or "") == "interrupted":
+                turn["interrupted"] = True
+                continue
+            if typ == "user_message":
+                text = str(p.get("text") or "").strip()
+                if not text:
+                    continue
+                # The worker seeds run 1 with instructions + "\n\nTask:\n<task>".
+                if run_no == min(runs) and "\n\nTask:\n" in text:
+                    text = text.split("\n\nTask:\n", 1)[1].strip()
+                role = "user" if str(p.get("createdBy") or "") == "user" or run_no == min(runs) else "system"
+                turn["messages"].append({"role": role, "text": text[:12000]})
+                continue
+            if typ == "assistant_message":
+                text = str(p.get("text") or "").strip()
+                if text:
+                    turn["messages"].append({"role": "assistant", "text": text[:20000]})
+                continue
+            node = _t3_item_to_trace(typ, str(r["payload_json"] or ""))
+            if node:
+                idx = trace_counter.get(run_no, 0)
+                trace_counter[run_no] = idx + 1
+                node = {**node, "id": f"r{run_no}-{idx}", "status": "running" if str(r["status"] or "") == "running" else "completed"}
+                turn["trace"].append(node)
+                if typ == "command_execution":
+                    turn["activity"]["commands"] += 1
+                elif typ == "dynamic_tool":
+                    turn["activity"]["tools"] += 1
+                elif typ in ("file_change", "file_search"):
+                    turn["activity"]["files"] += 1
+                elif typ == "reasoning":
+                    turn["activity"]["reasoning"] += 1
+        # Native subagents grouped by the parent run that spawned them.
+        try:
+            sub_rows = con.execute(
+                "SELECT child_thread_id, status, run_id FROM orchestration_v2_projection_subagents WHERE thread_id = ? ORDER BY started_at ASC",
+                (thread_id,),
+            ).fetchall()
+        except Exception:
+            sub_rows = []
+        for sr in sub_rows:
+            child_id = str(sr["child_thread_id"] or "")
+            run_id = str(sr["run_id"] or "")
+            run_no = 0
+            marker = ":ordinal:"
+            if marker in run_id:
+                try:
+                    run_no = int(run_id.rsplit(marker, 1)[1])
+                except Exception:
+                    run_no = 0
+            title = ""
+            try:
+                t2 = con.execute(
+                    "SELECT title FROM orchestration_v2_projection_threads WHERE thread_id = ?", (child_id,)
+                ).fetchone()
+                title = str(t2[0] or "") if t2 else ""
+            except Exception:
+                title = ""
+            entry = {
+                "title": title or child_id[:48], "status": str(sr["status"] or ""),
+                "thread_id": child_id,
+                "final_text": "",  # filled by _t3_thread_timeline_for_agent
+            }
+            # final reply filled below (needs its own connection-free read)
+            turn = runs.get(run_no)
+            if turn is not None:
+                turn["subagents"].append(entry)
+            elif runs:
+                runs[max(runs)]["subagents"].append(entry)
+        turns = [runs[k] for k in sorted(runs) if runs[k]["messages"] or runs[k]["trace"] or runs[k]["subagents"]]
+        active = any(t["status"] == "running" for t in turns) or bool(_t3_active_subagents(thread_id))
+        return {
+            "exists": True, "thread_id": thread_id, "title": str(trow["title"] or ""),
+            "updated_at": str(trow["updated_at"] or ""), "active": active, "turns": turns,
+        }
+    except Exception:
+        return empty
+    finally:
+        con.close()
+
+
+def _t3_thread_timeline_for_agent(agent_id: str, agent_name: str, tenant_id: str, owner_email: str, limit_turns: int = 8) -> dict[str, Any]:
+    thread_id = _t3_thread_for_agent(agent_id, agent_name, tenant_id, owner_email)
+    if not thread_id:
+        return {"exists": False, "thread_id": "", "turns": [], "active": False}
+    timeline = _t3_thread_timeline(thread_id, limit_turns=limit_turns)
+    # Fill subagent final replies now that the read connection is closed
+    # (_t3_final_reply opens its own read-only connection per child).
+    for turn in timeline.get("turns", []):
+        for sub in turn.get("subagents", []):
+            if sub.get("thread_id"):
+                try:
+                    sub["final_text"] = _t3_final_reply(str(sub["thread_id"]))[:6000]
+                except Exception:
+                    sub["final_text"] = ""
+    return timeline
+
+
 def _read_t3_items(thread_id: str, limit: int = 120) -> list[dict[str, Any]]:
     """Read a T3 thread's turn items (read-only) for the Hivedeck trace.
 
@@ -481,7 +707,7 @@ def _read_t3_items(thread_id: str, limit: int = 120) -> list[dict[str, Any]]:
     try:
         rows = con.execute(
             "select type, status, payload_json from orchestration_v2_projection_turn_items "
-            "where thread_id=? and type in ('reasoning','command_execution','dynamic_tool') "
+            "where thread_id=? and type in ('reasoning','command_execution','dynamic_tool','file_change','file_search') "
             "order by ordinal desc limit ?",
             (thread_id, limit),
         ).fetchall()

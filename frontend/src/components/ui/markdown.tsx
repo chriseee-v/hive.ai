@@ -8,9 +8,28 @@ import { cn } from "@/lib/utils";
  * numbered lists, fenced code blocks, GFM pipe tables, blockquotes and rules.
  */
 
+/** Local .html artifact paths can't be opened from the browser (they live
+ * on the server). Render them as a preview button; the deck listens for
+ * this event and opens the file in its Browser tab. */
+function HtmlFileButton({ path, label }: { path: string; label?: string }) {
+  return (
+    <button
+      type="button"
+      className="text-primary underline underline-offset-2 hover:text-foreground"
+      title={`Preview ${path} in the deck Browser`}
+      onClick={(e) => {
+        e.preventDefault();
+        window.dispatchEvent(new CustomEvent("hivedeck:preview-html", { detail: { path } }));
+      }}
+    >
+      {label || path}
+    </button>
+  );
+}
+
 function inline(text: string, keyPrefix = ""): React.ReactNode[] {
   const out: React.ReactNode[] = [];
-  const pattern = /(\*\*[^*]+\*\*|__[^_]+__|\*[^*\n]+\*|`[^`]+`|\[[^\]]+\]\((https?:\/\/[^)\s]+)\))/g;
+  const pattern = /(\*\*[^*]+\*\*|__[^_]+__|\*[^*\n]+\*|`[^`]+`|\[[^\]]+\]\((https?:\/\/[^)\s]+|\/[^\s)]+?\.html?)\)|(?<![\w/:.\-])(\/[A-Za-z0-9._\-/@]+\.html?)\b)/g;
   let last = 0;
   let match: RegExpExecArray | null;
   let i = 0;
@@ -22,8 +41,11 @@ function inline(text: string, keyPrefix = ""): React.ReactNode[] {
     else if (token.startsWith("`")) out.push(<code key={key} className="rounded bg-muted px-1 py-0.5 font-mono text-[0.9em]">{token.slice(1, -1)}</code>);
     else if (token.startsWith("[")) {
       const label = token.slice(1, token.indexOf("]"));
-      out.push(<a key={key} href={match[2]} target="_blank" rel="noreferrer" className="text-primary underline underline-offset-2">{label}</a>);
-    } else out.push(<em key={key}>{token.slice(1, -1)}</em>);
+      const href = match[2] || "";
+      if (href.startsWith("/") && /\.html?$/i.test(href)) out.push(<HtmlFileButton key={key} path={href} label={label} />);
+      else out.push(<a key={key} href={href} target="_blank" rel="noreferrer" className="text-primary underline underline-offset-2">{label}</a>);
+    } else if (token.startsWith("/")) out.push(<HtmlFileButton key={key} path={token} />);
+    else out.push(<em key={key}>{token.slice(1, -1)}</em>);
     last = match.index + token.length;
   }
   if (last < text.length) out.push(text.slice(last));

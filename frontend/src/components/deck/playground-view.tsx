@@ -122,6 +122,66 @@ function MinimalTrace({ nodes, label, defaultOpen }: { nodes: TraceNode[]; label
   );
 }
 
+/** Renders an agent's T3 thread timeline (all runs, subagents, activity)
+ * exactly as T3 holds it — the Swarm conversation's source of truth for
+ * OpenCode agents, synced live while any run is active in T3. */
+function T3TimelineView({ timeline, agentName, traceView }: { timeline: any; agentName?: string; traceView: "list" | "gantt" }) {
+  const turns: any[] = timeline?.turns || [];
+  return (
+    <>
+      {turns.map((turn: any) => {
+        const nodes: TraceNode[] = (turn.trace || []).map((n: any) => ({
+          id: String(n.id || `${turn.ordinal}-${n.title}`),
+          type: n.kind === "tool" ? "tool" : n.kind === "reasoning" ? "reasoning" : "step",
+          title: String(n.title || "Activity"),
+          detail: String(n.detail || ""),
+          status: n.status === "running" ? "running" : "completed",
+        }));
+        return (
+          <div key={turn.ordinal} className="space-y-3">
+            {(turn.messages || []).map((m: any, i: number) =>
+              m.role === "user" ? (
+                <div key={i} className="ml-auto max-w-[92%] px-1 py-1 text-right">
+                  <div className="mb-0.5 font-mono text-[10px] uppercase tracking-widest text-muted-foreground">You</div>
+                  <div className="whitespace-pre-wrap text-xs">{m.text}</div>
+                </div>
+              ) : m.role === "system" ? (
+                <div key={i} className="px-1 text-center font-mono text-[10px] text-muted-foreground" title={m.text}>{String(m.text).split("\n")[0].slice(0, 160)}</div>
+              ) : (
+                <div key={i} className="max-w-[92%] px-1 py-1">
+                  <div className="mb-0.5 font-mono text-[10px] uppercase tracking-widest text-muted-foreground">{agentName || "Agent"}</div>
+                  <Markdown text={m.text} />
+                </div>
+              ),
+            )}
+            {nodes.length > 0 && (
+              <div className="text-left">
+                {traceView === "gantt" ? <TraceGantt nodes={nodes as TimedTraceNode[]} /> : <MinimalTrace nodes={nodes} label={agentName} defaultOpen={false} />}
+              </div>
+            )}
+            {(turn.subagents || []).map((s: any, i: number) => (
+              <div key={i} className="max-w-[92%] border border-border/60 bg-background/40 p-2 text-[11px]">
+                <div className="font-mono text-[10px] uppercase tracking-widest text-muted-foreground">Subagent · {s.title} · {s.status}</div>
+                {s.final_text ? (
+                  <div className="mt-1 max-h-56 overflow-auto"><Markdown text={s.final_text} /></div>
+                ) : (
+                  <div className="mt-1 text-muted-foreground">Running in T3…</div>
+                )}
+              </div>
+            ))}
+            {turn.interrupted && <div className="text-center font-mono text-[10px] text-muted-foreground">Run interrupted · Stopped by user</div>}
+            {turn.status === "running" && (
+              <div className="font-mono text-[10px] text-muted-foreground">
+                Working…{nodes.length ? ` ${nodes[nodes.length - 1]?.title || ""}` : ""}
+              </div>
+            )}
+          </div>
+        );
+      })}
+    </>
+  );
+}
+
 export function PlaygroundView({ onBuild }: { onBuild?: () => void }) {
   const queryClient = useQueryClient();
   const agentsQuery = useQuery<Agent[]>({
@@ -165,6 +225,7 @@ export function PlaygroundView({ onBuild }: { onBuild?: () => void }) {
   const updateTrace = (rows: TraceNode[]) => { traceRef.current = rows; setTrace(rows); };
   const [traceLabel, setTraceLabel] = useState("");
   const [traceView, setTraceView] = useState<"list" | "gantt">("list");
+  const [t3Timeline, setT3Timeline] = useState<any>(null);
   const [micBusy, setMicBusy] = useState(false);
   const [deletedIds, setDeletedIds] = useState<Set<string>>(new Set());
   const [micNote, setMicNote] = useState("");
@@ -313,7 +374,8 @@ export function PlaygroundView({ onBuild }: { onBuild?: () => void }) {
         if (!alive || !rows.length || busyRef.current || activePollRef.current) return;
         const lastIdx = rows.length - 1;
         const last = rows[lastIdx];
-        if (!last || last.role !== "assistant" || !PLACEHOLDER.test(String(last.text || "").trim())) return;
+        if (!last || last.role !== "assistant") return;
+        const isPlaceholder = PLACEHOLDER.test(String(last.text || "").trim());
         const prevUser = [...rows.slice(0, lastIdx)].reverse().find((m) => m.role === "user");
         const promptText = String(prevUser?.text || "").trim();
         if (!promptText) return;
@@ -326,8 +388,10 @@ export function PlaygroundView({ onBuild }: { onBuild?: () => void }) {
         const ev = await j("GET", `/api/tasks/${task.id}/events`).catch(() => null);
         if (!alive) return;
         const status = String(detail?.status || task.status || "");
+        const recovered = status === "completed" && typeof detail?.result === "string" && detail.result.trim() ? detail.result : "";
         let text: string;
-        if (status === "completed" && typeof detail?.result === "string" && detail.result.trim()) text = detail.result;
+        if (recovered && (isPlaceholder || String(last.text || "").trim() !== recovered.trim())) text = recovered;
+        else if (!isPlaceholder) return;
         else if (status === "cancelled" && String(detail?.error || "").includes("Backend restarted")) text = "This run was interrupted by a backend restart before its result was saved here. The full trace recorded for the run is below.";
         else if (status === "cancelled") text = "This task was cancelled before it finished.";
         else if (status === "failed" || status === "rejected") text = String(detail?.error || `Task ${status}.`);
@@ -348,6 +412,48 @@ export function PlaygroundView({ onBuild }: { onBuild?: () => void }) {
     })();
     return () => { alive = false; };
   }, [selected]);
+
+  // Live T3 thread sync: for OpenCode agents the T3 thread is the
+  // conversation source of truth (turns started from either side appear).
+  useEffect(() => {
+    if (!selected) return;
+    const a = agents.find((x) => x.id === selected);
+    const t3Agent = a?.kind === "opencode" || configs[selected]?.provider === "opencode";
+    if (!t3Agent) { setT3Timeline(null); return; }
+    let alive = true;
+    let timer: number | undefined;
+    const tick = async () => {
+      const d = await j("GET", `/api/agents/${selected}/t3-thread?limit_turns=8`).catch(() => null);
+      if (!alive) return;
+      if (d && d.exists) setT3Timeline(d);
+      else if (d && !d.exists) setT3Timeline(null);
+      timer = window.setTimeout(tick, d?.active ? 1200 : 3500);
+    };
+    void tick();
+    return () => { alive = false; if (timer) window.clearTimeout(timer); };
+  }, [selected, agents, configs]);
+
+  // HTML artifacts in agent output: mint a one-use preview URL and open it
+  // in the deck Browser tab (which runs on the connected PC).
+  useEffect(() => {
+    const handler = async (e: Event) => {
+      const path = String((e as CustomEvent)?.detail?.path || "");
+      if (!path) return;
+      try {
+        const r = await j("POST", "/api/artifacts/file-url", { path });
+        const url = String(r?.url || "");
+        if (!url) throw new Error("Could not create a preview link for that file");
+        const params = new URLSearchParams(window.location.search);
+        params.set("tab", "Browser");
+        params.set("browser_url", url);
+        window.location.href = `${window.location.pathname}?${params.toString()}`;
+      } catch (err: any) {
+        setError(err?.message || "Could not preview that HTML file");
+      }
+    };
+    window.addEventListener("hivedeck:preview-html", handler);
+    return () => window.removeEventListener("hivedeck:preview-html", handler);
+  }, []);
 
   // Autosave after every change so a refresh never loses a chat.
   useEffect(() => {
@@ -580,6 +686,10 @@ export function PlaygroundView({ onBuild }: { onBuild?: () => void }) {
             {visibleAgents.length === 0 && <span className="text-[11px] text-muted-foreground">Loading agents…</span>}
           </div>
           <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-auto p-4">
+            {t3Timeline?.exists && Array.isArray(t3Timeline.turns) && t3Timeline.turns.length ? (
+              <T3TimelineView timeline={t3Timeline} agentName={agent?.name} traceView={traceView} />
+            ) : (
+              <>
             {!messages.length && <div className="grid flex-1 place-items-center text-center text-sm text-muted-foreground"><div><Bot className="mx-auto mb-3 h-10 w-10 opacity-40" /><p>Speak or type to start a conversation with {agent?.name || "your agent"}.</p></div></div>}
             {messages.map((m, i) => (
               <div key={i} className={`max-w-[92%] px-1 py-1 text-xs ${m.role === "user" ? "ml-auto text-right" : ""}`}>
@@ -598,6 +708,8 @@ export function PlaygroundView({ onBuild }: { onBuild?: () => void }) {
               traceView === "gantt"
                 ? <TraceGantt nodes={trace as TimedTraceNode[]} />
                 : <MinimalTrace nodes={trace} label={traceLabel || `${agent?.kind || "opencode"} • working...`} defaultOpen />
+            )}
+              </>
             )}
             {error && <div className="border border-destructive/30 bg-destructive/5 p-2 text-xs text-destructive">{error}</div>}
           </div>
