@@ -201,7 +201,7 @@ function T3TimelineView({ timeline, agentName, currentAgentId, agents, traceView
             )}
             {nodes.length > 0 && (
               <div className="text-left">
-                {traceView === "gantt" ? <TraceGantt nodes={nodes as TimedTraceNode[]} /> : <MinimalTrace nodes={nodes} label={agentName} defaultOpen={false} />}
+                {traceView === "gantt" ? <TraceGantt nodes={nodes as TimedTraceNode[]} /> : <MinimalTrace nodes={nodes} label={agentName} defaultOpen={turn.status === "running"} />}
               </div>
             )}
             {(turn.subagents || []).map((s: any, i: number) => (
