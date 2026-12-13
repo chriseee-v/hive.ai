@@ -607,6 +607,11 @@ export function PlaygroundView({ onBuild }: { onBuild?: () => void }) {
 
   const newConversation = () => {
     if (agent) setDeletedIds((prev) => { const next = new Set(prev); next.delete(agent.id); return next; });
+    // Rotate the agent's T3 thread: the Swarm pane renders from T3, so
+    // clearing local messages alone would resurrect the old timeline on
+    // the next poll.
+    setT3Timeline(null);
+    if (selected) void j("POST", `/api/agents/${selected}/t3-thread/rotate`).catch(() => null);
     commitMessages([]); updateTrace([]);
     if (agent) {
       void savePlaygroundChat(agent.id, agent.name, []).catch(() => {});

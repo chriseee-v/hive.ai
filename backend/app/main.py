@@ -61,7 +61,7 @@ from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect, Body
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 
-from .agents import CodexWorker, DemoWorker, HandySTT, HybridWorker, LangSearchWorker, OllamaWorker, OpenCodeWorker, ProxyWorker, SecurityWorker, WorkerError, _t3_final_reply, _t3_thread_timeline_for_agent, _t3_threads_by_title, handy_stt
+from .agents import CodexWorker, DemoWorker, HandySTT, HybridWorker, LangSearchWorker, OllamaWorker, OpenCodeWorker, ProxyWorker, SecurityWorker, WorkerError, _rotate_t3_thread, _t3_final_reply, _t3_thread_timeline_for_agent, _t3_threads_by_title, handy_stt
 from .models import Agent, AgentState, ApprovalDecision, Event, Task, TaskCreate
 from .orchestrator import LocalOrchestrator, OllamaClient, is_coding_request, is_docker_request, is_security_request, is_web_request, is_windows_request
 from .local_tools import ToolProposal, catalog as local_tool_catalog, execute as execute_local_tool, requires_approval, requires_major_deletion_approval
@@ -3852,6 +3852,23 @@ async def agent_t3_thread(agent_id: str, request: Request, limit_turns: int = 8)
     return await asyncio.to_thread(
         _t3_thread_timeline_for_agent, agent_id, agent.name, tenant_id, owner_email, limit_turns,
     )
+
+
+@app.post("/api/agents/{agent_id}/t3-thread/rotate")
+async def agent_t3_thread_rotate(agent_id: str, request: Request):
+    """Rotate the agent to a fresh T3 thread (Swarm 'New conversation')."""
+    u = current_user(request)
+    agent = agents.get(agent_id)
+    if not agent:
+        raise HTTPException(404, "Unknown agent")
+    spec = _AGENT_SPECS.get(agent_id, {})
+    if spec.get("built") and not u["is_owner"] and spec.get("tenant_id", "") != u["tenant_id"]:
+        raise HTTPException(404, "Unknown agent")
+    tenant_id = u["tenant_id"]
+    if u["is_owner"] and spec.get("tenant_id"):
+        tenant_id = str(spec.get("tenant_id"))
+    deleted = await asyncio.to_thread(_rotate_t3_thread, agent_id, tenant_id)
+    return {"ok": True, "rotated": deleted, "agent_id": agent_id}
 
 
 @app.post("/api/artifacts/file-url")

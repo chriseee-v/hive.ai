@@ -8,6 +8,7 @@ import subprocess
 import urllib.error
 import urllib.request
 from collections.abc import AsyncIterator
+from datetime import datetime, timezone
 from typing import Any
 
 from .errors import WorkerError
@@ -509,6 +510,27 @@ def _t3_thread_for_agent(agent_id: str, agent_name: str, tenant_id: str, owner_e
             parts = str(key).split("|")
             if len(parts) == 3 and parts[0] == (tenant_id or "local") and parts[2] == agent_id and str(val) not in candidates:
                 candidates.append(str(val))
+    # Rotation marker: threads created at/before it belong to a previous
+    # conversation and must not be rediscovered by the title fallback.
+    marker_iso = ""
+    try:
+        rotated = store.read_json("t3_agent_threads_rotated.json", {}) or {}
+        if isinstance(rotated, dict):
+            marker_iso = str(rotated.get(f"{tenant_id or 'local'}|{agent_id}") or "")
+    except Exception:
+        marker_iso = ""
+
+    def _after_marker(created: str) -> bool:
+        if not marker_iso:
+            return True
+        try:
+            def _p(v: str):
+                d = datetime.fromisoformat(str(v).replace("Z", "+00:00"))
+                return d if d.tzinfo else d.replace(tzinfo=timezone.utc)
+            return _p(created) > _p(marker_iso)
+        except Exception:
+            return str(created or "") > marker_iso
+
     base = os.getenv("COMMAND_CENTRE_OPENCODE_WORKSPACE", "/home/ubuntu/hivedeck-agent-workspace").strip()
     workspaces = {str(Path(base) / tenant_seg / seg) for seg in user_segs}
     con = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=5)
@@ -527,22 +549,68 @@ def _t3_thread_for_agent(agent_id: str, agent_name: str, tenant_id: str, owner_e
                 return tid
         if agent_name:
             rows = con.execute(
-                "SELECT t.thread_id, p.workspace_root FROM orchestration_v2_projection_threads t "
+                "SELECT t.thread_id, p.workspace_root, t.created_at FROM orchestration_v2_projection_threads t "
                 "LEFT JOIN projection_projects p ON p.project_id = t.project_id "
                 "WHERE t.title = ? ORDER BY t.created_at DESC LIMIT 10",
                 (agent_name,),
             ).fetchall()
-            for tid, root in rows:
-                if str(root or "") in workspaces and str(tid) not in candidates and _has_messages(str(tid)):
+            for tid, root, created in rows:
+                if str(root or "") in workspaces and str(tid) not in candidates and _after_marker(str(created or "")) and _has_messages(str(tid)):
                     return str(tid)
-            for tid, _root_value in rows:
-                if str(tid) not in candidates and _has_messages(str(tid)):
+            for tid, _root_value, created in rows:
+                if str(tid) not in candidates and _after_marker(str(created or "")) and _has_messages(str(tid)):
                     return str(tid)
     except Exception:
         pass
     finally:
         con.close()
     return candidates[0] if candidates else ""
+
+
+def _rotate_t3_thread(agent_id: str, tenant_id: str) -> int:
+    """Start the agent's next conversation on a fresh T3 thread.
+
+    Deletes the persisted thread mapping (and run counter) for this
+    tenant+agent and stamps a rotation marker so the resolver's
+    title/workspace fallback cannot resurrect the previous thread. The
+    next worker run creates a brand-new T3 thread. Returns mappings deleted.
+    """
+    tenant = tenant_id or "local"
+    deleted = 0
+    try:
+        threads = store.read_json("t3_agent_threads.json", {}) or {}
+        if isinstance(threads, dict):
+            for key in list(threads):
+                parts = str(key).split("|")
+                if len(parts) == 3 and parts[0] == tenant and parts[2] == agent_id:
+                    threads.pop(key, None)
+                    deleted += 1
+            if deleted:
+                store.write_json("t3_agent_threads.json", threads)
+    except Exception:
+        pass
+    try:
+        runs = store.read_json("t3_agent_thread_runs.json", {}) or {}
+        if isinstance(runs, dict):
+            changed = False
+            for key in list(runs):
+                parts = str(key).split("|")
+                if len(parts) == 3 and parts[0] == tenant and parts[2] == agent_id:
+                    runs.pop(key, None)
+                    changed = True
+            if changed:
+                store.write_json("t3_agent_thread_runs.json", runs)
+    except Exception:
+        pass
+    try:
+        rotated = store.read_json("t3_agent_threads_rotated.json", {}) or {}
+        if not isinstance(rotated, dict):
+            rotated = {}
+        rotated[f"{tenant}|{agent_id}"] = datetime.now(timezone.utc).isoformat()
+        store.write_json("t3_agent_threads_rotated.json", rotated)
+    except Exception:
+        pass
+    return deleted
 
 
 def _t3_thread_timeline(thread_id: str, limit_turns: int = 8) -> dict[str, Any]:
