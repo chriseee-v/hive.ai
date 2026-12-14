@@ -59,3 +59,28 @@ def test_reuse_block_empty_when_no_strong_graph_or_vector_hits(monkeypatch):
     monkeypatch.setattr(knowledge_graph, "context_for", lambda *a, **k: [])
     monkeypatch.setattr(brain_vector, "search", lambda *a, **k: [])
     assert brain_vector.reuse_block("open youtube", tenant="t1") == ""
+
+
+def test_opencode_system_note_capability_manifest_and_browser_workflow():
+    from types import SimpleNamespace
+
+    from app.main import _opencode_system_note
+
+    note = _opencode_system_note(SimpleNamespace(id="task-42"), "ticket-xyz")
+    # Direct-first behaviour is stated before delegation machinery.
+    assert "do NOT list agents" in note
+    # Stable capability manifest so agents stop catalog-searching known tools.
+    assert "Capabilities you already have" in note
+    assert "hivedeck_music_play" in note
+    assert "windows_mcp_task" in note
+    # Dead T3 browser tools are called out, with the deck-browser workflow
+    # (inspect → click/type → verify) instead of stop-at-opened.
+    assert "[browser.not_attached]" in note
+    assert "/browser/session/start" in note
+    assert "/inspect" in note
+    assert "/click" in note
+    assert "KEEP GOING" in note
+    # Delegation linkage mechanics preserved.
+    assert "task-42" in note
+    assert "ticket-xyz" in note
+    assert "parent_task_id" in note

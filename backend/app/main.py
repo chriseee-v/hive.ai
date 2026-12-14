@@ -498,6 +498,68 @@ async def prepare_task(task_id: str, requested_agent: str, context: str = "") ->
         await publish(Event(type="task.failed", task_id=task_id, payload={"error": task.error, "snapshot": snapshot(task)}))
 
 
+def _opencode_system_note(task: Any, delegation_ticket: str) -> str:
+    """Stable per-task system note for OpenCode-kind workers.
+
+    Stable prefix by design (same wording every task, so the provider prompt
+    cache stays warm): direct-first behaviour, a compact capability manifest
+    so agents stop burning steps on catalog searches for known features, the
+    deck-browser workflow, and the delegation mechanics. Volatile context
+    (brain hits, skills, roster) deliberately stays OUT of this note.
+    """
+    return (
+        f"\n\n[system] Your Hivedeck task id is {task.id}. "
+        "Work directly first: if the task is simple or you can do it yourself "
+        "with tools you already have (answer a question, open/show a URL, a "
+        "single API/shell action), just do it and finish — do NOT list agents, "
+        "query the brain, or delegate for trivial/direct tasks. "
+        "Capabilities you already have — use them directly, do not search the "
+        "tool catalog for these: hivedeck_api (any Hivedeck REST endpoint: "
+        "music, lights, PS5, tasks, machines, brain, browser), "
+        "hivedeck_music_play / pause / next / volume, hivedeck_lights, "
+        "hivedeck_ps5_status / hivedeck_ps5_action, hivedeck_tasks_list, "
+        "hivedeck_machines, hivedeck_shell (run a command on the user's "
+        "machine), windows_mcp_task (act on the user's Windows desktop GUI). "
+        "Only search the catalog when unsure a capability exists. "
+        "For substantial multi-step work: FIRST query the brain "
+        "(MCP hivedeck_brain_query) for similar past work and reuse proven "
+        "approaches, and PREFER the hivedeck MCP tools above. "
+        "To spawn subagents, use T3's native delegate_task tool (search the "
+        "catalog for it): children run as linked subagent threads under this "
+        "thread, visible in T3 lineage. Keep the same model as this thread "
+        "when delegating so the child shares the prompt cache (fork). "
+        "Discover Hivedeck agents with the hivedeck_agents MCP tool only when "
+        "you actually need a specialist — there is no roster in this prompt. "
+        "The tools.browser.* tools are NOT attached in this headless Hivedeck "
+        "thread and always fail with [browser.not_attached] — never try them. "
+        "Deck browser workflow (via hivedeck_api): POST /browser/session/start "
+        "{\"url\": \"https://...\"} starts/reuses the deck Playwright session shown "
+        "in the Swarm Browser pane; then POST /browser/session/{id}/inspect "
+        "{\"selector\": \"body\"} to read the page structure, "
+        "POST /browser/session/{id}/click {\"selector\": \"...\"} or {\"text\": \"...\"}, "
+        "POST /browser/session/{id}/type {\"text\": \"...\", \"press_enter\": true}, "
+        "POST /browser/session/{id}/navigate {\"url\": \"...\"}, and "
+        "GET /browser/session/{id}/screenshot to see the result. Opening a page "
+        "is a means, not the goal: if the user asked to watch, search, play, or "
+        "find something, KEEP GOING (inspect → click/type → inspect/screenshot "
+        "to verify) until it is done or genuinely blocked, and report what you "
+        "did on the page — not just that it opened. To act on the user's own "
+        "PC/browser instead, use windows_mcp_task or hivedeck_shell. "
+        "For direct backend API calls from your shell use "
+        "http://127.0.0.1:8001/api/... with header "
+        f"\"Authorization: Bearer {delegation_ticket}\" "
+        "(do NOT use hub port 8787 or look for passwords/tokens on disk; "
+        "shell env vars from the launcher do not reach your shell). "
+        "If you delegate by POSTing /api/orchestrate, include \"parent_task_id\": "
+        f"\"{task.id}\" in the body so the spawned agent links back to this thread. "
+        "Delegating is not finishing: after delegating, poll "
+        "GET /api/tasks/{child_id} every ~10s until the child completes "
+        "(pipeline agents can take 10-20 min) and include the child's actual "
+        "result in your final reply — do not end your turn with only a "
+        "delegation notice unless the child is still running after polling."
+    )
+
+
 async def execute(task_id: str) -> None:
     task = tasks[task_id]
     agent = agents[task.agent_id]
@@ -528,43 +590,7 @@ async def execute(task_id: str) -> None:
     try:
         execution_prompt = task.prompt
         if agent.kind == "opencode":
-            execution_prompt += (
-                f"\n\n[system] Your Hivedeck task id is {task.id}. "
-                "Work directly first: if the task is simple or you can do it yourself "
-                "with tools you already have (answer a question, open/show a URL, a "
-                "single API/shell action), just do it and finish — do NOT list agents, "
-                "query the brain, or delegate for trivial/direct tasks. "
-                "For substantial multi-step work: FIRST query the brain "
-                "(MCP hivedeck_brain_query) for similar past work and reuse proven "
-                "approaches, and PREFER the hivedeck MCP tools in your catalog "
-                "(hivedeck_agents, hivedeck_brain_query, hivedeck_api) — they are "
-                "already authenticated. "
-                "To spawn subagents, use T3's native delegate_task tool (search the "
-                "catalog for it): children run as linked subagent threads under this "
-                "thread, visible in T3 lineage. Keep the same model as this thread "
-                "when delegating so the child shares the prompt cache (fork). "
-                "Discover Hivedeck agents with the hivedeck_agents MCP tool only when "
-                "you actually need a specialist — there is no roster in this prompt. "
-                "The tools.browser.* tools are NOT attached in this headless Hivedeck "
-                "thread and always fail with [browser.not_attached] — never try them. "
-                "To open a web page for the user, use hivedeck_api "
-                "POST /api/browser/session/start {\"url\": \"https://...\"} (the deck's "
-                "Playwright browser; it appears in the Swarm Browser pane), or simply "
-                "return the link. To act on the user's own PC/browser, use the "
-                "windows_mcp_task tool or a shell command instead. "
-                "For direct backend API calls from your shell use "
-                "http://127.0.0.1:8001/api/... with header "
-                f"\"Authorization: Bearer {delegation_ticket}\" "
-                "(do NOT use hub port 8787 or look for passwords/tokens on disk; "
-                "shell env vars from the launcher do not reach your shell). "
-                "If you delegate by POSTing /api/orchestrate, include \"parent_task_id\": "
-                f"\"{task.id}\" in the body so the spawned agent links back to this thread. "
-                "Delegating is not finishing: after delegating, poll "
-                "GET /api/tasks/{child_id} every ~10s until the child completes "
-                "(pipeline agents can take 10-20 min) and include the child's actual "
-                "result in your final reply — do not end your turn with only a "
-                "delegation notice unless the child is still running after polling."
-            )
+            execution_prompt += _opencode_system_note(task, delegation_ticket)
         # Ask the brain first: reuse a similar completed task instead of
         # repeating every step from scratch.
         reuse = ""
