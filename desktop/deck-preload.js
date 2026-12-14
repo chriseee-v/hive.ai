@@ -1,4 +1,4 @@
-// Preload for the deck (Hivedeck web app) view in the desktop companion.
+// Preload for the deck view in the Hivedeck desktop app.
 // Exposes a narrow, allowlisted native bridge as window.hivedeckDesktop.
 // The web app can detect companion mode via isDesktopCompanion() in
 // frontend/src/lib/desktop.ts. No generic IPC / node access is exposed.

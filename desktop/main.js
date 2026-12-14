@@ -109,16 +109,28 @@ function createWindow() {
   // Deck view guards: the web app stays on its own origin (plus auth
   // redirects); anything else opens in the companion browser pane instead
   // of silently navigating the privileged deck view away.
+  // Auth hosts: the deployed Clerk instance uses the custom frontend-API
+  // domain clerk.hivedeck.online (verified in the built bundle), plus
+  // Clerk's *.clerk.dev/*.clerk.com/*.lclclerk.com and Google OAuth.
+  // Blocking these made sign-in hang (navigations diverted to the pane).
+  const AUTH_HOST_RE = /(^|\.)clerk\.(dev|com)$|(^|\.)lclclerk\.com$|^clerk\.hivedeck\.online$|^accounts\.google\.com$/;
+  const isAuthHost = (hostname) => AUTH_HOST_RE.test(hostname);
   deckView.webContents.setWindowOpenHandler(({ url }) => {
-    if (/^https?:\/\//i.test(url)) webView.webContents.loadURL(url);
+    try {
+      const target = new URL(url);
+      // Auth popups (e.g. Google sign-in) must open as real windows: the
+      // OAuth handshake talks back to window.opener, which diverting the
+      // URL into the browser pane breaks.
+      if (isAuthHost(target.hostname)) return { action: 'allow' };
+      if (/^https?:$/.test(target.protocol)) webView.webContents.loadURL(target.toString());
+    } catch { /* deny malformed popup URLs */ }
     return { action: 'deny' };
   });
   deckView.webContents.on('will-navigate', (event, url) => {
     try {
       const target = new URL(url);
       const home = new URL(HIVEDECK_URL);
-      const isAuthHost = /(^|\.)clerk\.(dev|com)$/.test(target.hostname);
-      if (target.origin !== home.origin && !isAuthHost && target.protocol !== 'about:') {
+      if (target.origin !== home.origin && !isAuthHost(target.hostname) && target.protocol !== 'about:') {
         event.preventDefault();
         webView.webContents.loadURL(url);
       }
@@ -213,7 +225,7 @@ ipcMain.handle('browser:getPicked', async () => {
 
 ipcMain.handle('browser:togglePane', async () => ({ browserVisible: toggleBrowserPane() }));
 
-// Desktop companion bridge (deck web app + toolbar). Allowlisted channels
+// Desktop bridge (deck web app + toolbar). Allowlisted channels
 // only; the deck never gets generic ipcRenderer access.
 ipcMain.handle('desktop:openExternal', async (_e, url) => {
   const target = String(url || '').trim();
@@ -383,7 +395,7 @@ let bridgeServer = null;
 
 function browserReady() {
   if (!webView || webView.webContents.isDestroyed()) {
-    throw Object.assign(new Error('companion browser pane is not ready'), { statusCode: 503 });
+    throw Object.assign(new Error('browser pane is not ready'), { statusCode: 503 });
   }
 }
 
@@ -472,7 +484,7 @@ async function startBridgeServer() {
     const info = await bridgeServer.listen(port);
     console.log(`[hivedeck-desktop] local bridge on 127.0.0.1:${info.port} (token: ~/.hivedeck/desktop-bridge.json)`);
   } catch (err) {
-    console.error('[hivedeck-desktop] local bridge failed to start (companion still runs):', err?.message || err);
+    console.error('[hivedeck-desktop] local bridge failed to start (app still runs):', err?.message || err);
   }
 }
 

@@ -1,9 +1,9 @@
-// Local bridge server for the Hivedeck desktop companion.
+// Local bridge server for the Hivedeck desktop app.
 //
 // Binds 127.0.0.1 only and requires a per-launch token (header
 // `x-hivedeck-desktop-token` or `Authorization: Bearer <token>`). The token
 // and port are written to ~/.hivedeck/desktop-bridge.json so local agents
-// and tools on this PC can discover and drive the companion browser pane.
+// and tools on this PC can discover and drive the app's browser pane.
 //
 // This is deliberately NOT reachable from the EC2 backend yet: relaying it
 // through the hub (outbound, authenticated) is the next step — see README.

@@ -1,14 +1,16 @@
-# Hivedeck Desktop Companion (prototype)
+# Hivedeck Desktop App
 
-A desktop shell around the existing Hivedeck web deck: the deck on the left,
-a real in-app browser pane on the right (toolbar: navigate / back / forward /
-inspect-element picker), plus a small native bridge the deck can use when it
-runs inside the shell.
+The proper Hivedeck desktop application (not a companion/sidecar): the full
+Hivedeck deck — auth, Brain, Swarm, Chat, and every other tab — as a native
+single-window app loading the hosted deck, with a built-in browser pane
+(toolbar: navigate / back / forward / inspect-element picker), tray, menus,
+deep links, and a local bridge API for agents/tools on this PC.
 
-This evolved from the original Electron split-view shell (`main.js`).
-A Tauri port is the planned hardening step (smaller binary, capability-based
-permissions) once a Rust toolchain is available — the bridge surface below is
-intentionally Tauri-command-shaped so the port is mechanical.
+Built on the original Electron split-view shell (`main.js`).
+A Tauri port is a possible later hardening step (smaller binary,
+capability-based permissions) once a Rust toolchain is available — the
+bridge surface below is intentionally Tauri-command-shaped so the port is
+mechanical.
 
 ## Run it (Windows, this repo)
 
