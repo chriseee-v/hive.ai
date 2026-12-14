@@ -40,14 +40,17 @@ async function startDirect(strategy: "oauth_google" | "oauth_github"): Promise<v
     script?.dataset.clerkPublishableKey ||
     (window as unknown as { Clerk?: { publishableKey?: string } }).Clerk?.publishableKey ||
     "";
-  const headers: Record<string, string> = { "Content-Type": "application/json" };
-  if (publishableKey) headers["x-clerk-publishable-key"] = publishableKey;
+  // Simple-request form encoding only: setting Content-Type (or any custom
+  // header) triggers a CORS preflight that Clerk's FAPI rejects
+  // ("content-type is not allowed by Access-Control-Allow-Headers").
+  // URLSearchParams sends application/x-www-form-urlencoded implicitly,
+  // which is a simple request and needs no preflight.
+  const pkQuery = publishableKey ? `?publishable_key=${encodeURIComponent(publishableKey)}` : "";
 
-  const createRes = await fetch(`${FAPI_BASE}/v1/client/sign_ins`, {
+  const createRes = await fetch(`${FAPI_BASE}/v1/client/sign_ins${pkQuery}`, {
     method: "POST",
     credentials: "include",
-    headers,
-    body: JSON.stringify({ strategy }),
+    body: new URLSearchParams({ strategy }),
   });
   const createBody = (await createRes.json().catch(() => ({}))) as {
     response?: { id?: string };
@@ -56,11 +59,10 @@ async function startDirect(strategy: "oauth_google" | "oauth_github"): Promise<v
     throw new Error(clerkErrorMessage(createBody) || `Clerk sign-in create failed (${createRes.status})`);
   }
 
-  const prepRes = await fetch(`${FAPI_BASE}/v1/client/sign_ins/${createBody.response.id}/prepare_first_factor`, {
+  const prepRes = await fetch(`${FAPI_BASE}/v1/client/sign_ins/${createBody.response.id}/prepare_first_factor${pkQuery}`, {
     method: "POST",
     credentials: "include",
-    headers,
-    body: JSON.stringify({ strategy, redirect_url: DESKTOP_REDIRECT }),
+    body: new URLSearchParams({ strategy, redirect_url: DESKTOP_REDIRECT }),
   });
   const prepBody = (await prepRes.json().catch(() => ({}))) as {
     response?: { first_factor_verification?: { external_redirect_url?: string } };

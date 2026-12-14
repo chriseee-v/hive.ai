@@ -614,6 +614,7 @@ async function startBridgeServer() {
         return { result: await deckView.webContents.executeJavaScript(String(script)) };
       },
       deckClearAuth: async () => {
+        desktopSessionToken = "";
         const origins = ['https://deck.hivedeck.online', 'https://clerk.hivedeck.online'];
         for (const origin of origins) {
           try { await session.defaultSession.clearStorageData({ origin }); } catch { /* best effort per origin */ }
