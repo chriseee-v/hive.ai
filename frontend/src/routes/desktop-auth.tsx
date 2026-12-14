@@ -14,7 +14,7 @@ export const Route = createFileRoute("/desktop-auth")({
  * OAuth is initiated in THIS browser (where Google/GitHub accounts are
  * already signed in) with a custom-scheme redirect back to the app:
  * Clerk completes the handshake in this browser, then redirects to
- * hivedesh://auth-callback?<handshake params>, which the OS delivers to
+ * hivedeck://auth-callback?<handshake params>, which the OS delivers to
  * the running desktop app. The app replays those params on the hosted
  * deck origin so ClerkJS establishes the same session there.
  *
@@ -24,7 +24,7 @@ export const Route = createFileRoute("/desktop-auth")({
  * first factor with the same custom-scheme redirect, then navigate to
  * the provider authorization URL Clerk returns.
  */
-const DESKTOP_REDIRECT = "hivedesh://auth-callback";
+const DESKTOP_REDIRECT = "hivedeck://auth-callback";
 const FAPI_BASE = "https://clerk.hivedeck.online";
 
 type ClerkFapiError = { errors?: { longMessage?: string; message?: string }[]; message?: string };
@@ -112,7 +112,7 @@ function Page() {
       const clerk = (window as unknown as { Clerk?: { session?: { getToken?: () => Promise<string | null> } } }).Clerk;
       const token = await clerk?.session?.getToken?.();
       if (!token) throw new Error("No active session token in this browser yet — sign in above first.");
-      window.location.href = `hivedesh://auth-token?token=${encodeURIComponent(token)}`;
+      window.location.href = `hivedeck://auth-token?token=${encodeURIComponent(token)}`;
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     }

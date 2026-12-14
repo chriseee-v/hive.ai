@@ -415,7 +415,7 @@ function openDeepLink(raw) {
     const u = new URL(raw);
     const base = new URL(HIVEDECK_URL);
     // System-browser sign-in return: Clerk redirects to
-    // hivedesh://auth-callback?<handshake params> after completing OAuth
+    // hivedeck://auth-callback?<handshake params> after completing OAuth
     // in the system browser. Replay the params on the deck origin root so
     // ClerkJS exchanges the handshake and establishes the session here.
     if (u.hostname === 'auth-callback' || u.pathname.includes('auth-callback')) {
