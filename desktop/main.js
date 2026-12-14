@@ -1,4 +1,4 @@
-﻿const { app, BrowserWindow, BrowserView, ipcMain, Menu, Tray, nativeImage, dialog } = require('electron');
+﻿const { app, BrowserWindow, BrowserView, ipcMain, Menu, Tray, nativeImage, dialog, shell } = require('electron');
 const { createBridgeServer } = require('./bridge-server.js');
 const path = require('path');
 const fs = require('node:fs');
@@ -27,6 +27,7 @@ function saveAppState(patch = {}) {
     if (win && !win.isDestroyed()) {
       const b = win.getBounds();
       state.width = b.width; state.height = b.height; state.x = b.x; state.y = b.y;
+      state.maximized = win.isMaximized();
     }
     fs.mkdirSync(path.dirname(appStatePath()), { recursive: true });
     fs.writeFileSync(appStatePath(), JSON.stringify(state, null, 2));
@@ -43,7 +44,14 @@ function layout() {
   const top = 52;
   const split = Math.floor(w * 0.6);
   deckView.setBounds({ x: 0, y: top, width: browserVisible ? split : w, height: h - top });
-  webView.setBounds({ x: split, y: top, width: w - split, height: h - top });
+  // Hidden pane must leave the visible area entirely: BrowserViews render
+  // in add order (webView on top), so merely widening deckView underneath
+  // it leaves the browser visible. Zero-size offscreen bounds hide it.
+  webView.setBounds(
+    browserVisible
+      ? { x: split, y: top, width: w - split, height: h - top }
+      : { x: w, y: top, width: 0, height: 0 },
+  );
 }
 
 function sendState() {
@@ -51,8 +59,8 @@ function sendState() {
   win.webContents.send('browser:state', {
     url: webView?.webContents.getURL() || '',
     title: webView?.webContents.getTitle() || '',
-    canGoBack: webView?.webContents.navigationHistory?.canGoBack() || webView?.webContents.canGoBack() || false,
-    canGoForward: webView?.webContents.navigationHistory?.canGoForward() || webView?.webContents.canGoForward() || false,
+    canGoBack: webView?.webContents.navigationHistory?.canGoBack() ?? webView?.webContents.canGoBack() ?? false,
+    canGoForward: webView?.webContents.navigationHistory?.canGoForward() ?? webView?.webContents.canGoForward() ?? false,
     inspectEnabled,
     browserVisible,
   });
@@ -76,6 +84,8 @@ function createWindow() {
       sandbox: true,
     },
   });
+
+  if (saved.maximized) win.maximize();
 
   deckView = new BrowserView({
     webPreferences: {
@@ -128,6 +138,8 @@ function createWindow() {
   win.loadFile('shell.html');
   win.on('resize', () => { layout(); scheduleSave(); });
   win.on('move', scheduleSave);
+  win.on('maximize', scheduleSave);
+  win.on('unmaximize', scheduleSave);
   // Close button hides to tray; real quit is via tray/menu (isQuitting).
   win.on('close', (event) => {
     if (!isQuitting) {
@@ -203,6 +215,12 @@ ipcMain.handle('browser:togglePane', async () => ({ browserVisible: toggleBrowse
 
 // Desktop companion bridge (deck web app + toolbar). Allowlisted channels
 // only; the deck never gets generic ipcRenderer access.
+ipcMain.handle('desktop:openExternal', async (_e, url) => {
+  const target = String(url || '').trim();
+  if (!/^https?:\/\//i.test(target)) return { ok: false, error: 'only http(s) URLs can be opened externally' };
+  await shell.openExternal(target);
+  return { ok: true };
+});
 ipcMain.handle('desktop:info', async () => ({
   app: 'hivedeck-desktop',
   version: app.getVersion(),
@@ -238,9 +256,19 @@ function buildAppMenu() {
       submenu: [
         { label: 'Reload deck', accelerator: 'CmdOrCtrl+R', click: () => deckView?.webContents.reload() },
         { label: 'Toggle browser pane', accelerator: 'CmdOrCtrl+B', click: () => toggleBrowserPane() },
+        {
+          label: 'Launch at login',
+          type: 'checkbox',
+          checked: app.getLoginItemSettings().openAtLogin,
+          click: (item) => app.setLoginItemSettings({ openAtLogin: item.checked }),
+        },
         { type: 'separator' },
         { label: 'Quit Hivedeck', accelerator: 'CmdOrCtrl+Q', click: () => { isQuitting = true; app.quit(); } },
       ],
+    },
+    {
+      label: 'Go',
+      submenu: DECK_TABS.map((tab) => ({ label: tab, click: () => loadDeckTab(tab) })),
     },
     {
       label: 'View',
@@ -290,10 +318,37 @@ function createTray() {
   });
 }
 
+// Mirror of frontend TABS (hive-provider.tsx) for native tab navigation.
+const DECK_TABS = [
+  'Swarm', 'Hardware', 'Containers', 'Logs', 'Map', 'Brain', 'Devices',
+  'PlayStation', 'Inbox', 'Servers', 'Audit', 'Music', 'Chat', 'Lights',
+  'Repos', 'Connect', 'Automations', 'Compute', 'Browser', 'TestTabs',
+];
+const TAB_ALIASES = { ps: 'PlayStation', playstation: 'PlayStation', testtabs: 'TestTabs' };
+
+function loadDeckTab(tab) {
+  if (!deckView || !DECK_TABS.includes(tab)) return;
+  deckView.webContents.loadURL(new URL(`/?tab=${encodeURIComponent(tab)}`, HIVEDECK_URL).toString());
+}
+
 function openDeepLink(raw) {
   try {
     const u = new URL(raw);
     const base = new URL(HIVEDECK_URL);
+    // hivedeck://swarm | hivedeck://brain | hivedeck://browser?url=https://…
+    const hostTab = u.hostname.toLowerCase();
+    const tab = DECK_TABS.find((t) => t.toLowerCase() === hostTab) || TAB_ALIASES[hostTab];
+    if (tab === 'Browser' && u.searchParams.get('url')) {
+      browserVisible = true;
+      layout();
+      webView?.webContents.loadURL(u.searchParams.get('url'));
+      loadDeckTab('Browser');
+      return;
+    }
+    if (tab) {
+      loadDeckTab(tab);
+      return;
+    }
     const target = new URL(u.pathname.replace(/^\//, ''), base.origin + '/');
     if (target.origin === base.origin && deckView) deckView.webContents.loadURL(target.toString());
   } catch { /* ignore malformed deep links */ }
@@ -407,6 +462,7 @@ async function startBridgeServer() {
       getState: async () => browserState(),
       ollamaStatus: async () => ollamaStatus(),
       openBrowser: bridgeOpenBrowser,
+      togglePane: async () => ({ browserVisible: toggleBrowserPane() }),
       screenshot: bridgeScreenshot,
       click: bridgeClick,
       type: bridgeType,

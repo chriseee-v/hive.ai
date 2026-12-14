@@ -77,6 +77,9 @@ function createBridgeServer(handlers, token) {
       if (route === 'GET /browser/state') {
         return sendJson(res, 200, await handlers.getState());
       }
+      if (route === 'POST /browser/toggle') {
+        return sendJson(res, 200, await handlers.togglePane());
+      }
       if (route === 'POST /browser/open' || route === 'POST /browser/navigate') {
         const body = await readJsonBody(req);
         return sendJson(res, 200, await handlers.openBrowser(String(body.url || '')));

@@ -8,6 +8,7 @@ const handlers = {
   getState: async () => ({ url: 'https://example.com/', title: 'Example', canGoBack: false }),
   ollamaStatus: async () => ({ running: true, models: ['qwen3.5:2b'] }),
   openBrowser: async (url) => { calls.push(['open', url]); return { ok: true, url }; },
+  togglePane: async () => { calls.push(['toggle']); return { browserVisible: true }; },
   screenshot: async () => ({ mime: 'image/png', base64: 'AAAA' }),
   click: async (body) => { calls.push(['click', body]); return { ok: true }; },
   type: async (body) => { calls.push(['type', body]); return { ok: true }; },
@@ -61,6 +62,11 @@ test('browser open/click/type/inspect route to handlers', async () => {
   });
   assert.equal(res.status, 200);
   assert.equal(calls.at(-1)[0], 'type');
+
+  res = await fetch(`${base}/browser/toggle`, { method: 'POST', headers: auth, body: '{}' });
+  assert.equal(res.status, 200);
+  assert.deepEqual((await res.json()).browserVisible, true);
+  assert.deepEqual(calls.at(-1), ['toggle']);
 
   res = await fetch(`${base}/browser/inspect`, {
     method: 'POST', headers: auth, body: JSON.stringify({ selector: 'body' }),

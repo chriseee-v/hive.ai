@@ -9,4 +9,5 @@ contextBridge.exposeInMainWorld('hivedeckDesktop', {
   browserOpen: (url) => ipcRenderer.invoke('browser:open', url),
   toggleBrowserPane: () => ipcRenderer.invoke('browser:togglePane'),
   ollamaStatus: () => ipcRenderer.invoke('desktop:ollamaStatus'),
+  openExternal: (url) => ipcRenderer.invoke('desktop:openExternal', url),
 });

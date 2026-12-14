@@ -19,6 +19,7 @@ export interface HivedeckDesktopBridge {
   browserOpen: (url: string) => Promise<Record<string, unknown>>;
   toggleBrowserPane?: () => Promise<Record<string, unknown>>;
   ollamaStatus: () => Promise<DesktopOllamaStatus>;
+  openExternal?: (url: string) => Promise<Record<string, unknown>>;
 }
 
 declare global {
@@ -51,6 +52,18 @@ export async function desktopOpenBrowserUrl(url: string): Promise<boolean> {
   if (!bridge) return false;
   try {
     const res = await bridge.browserOpen(url);
+    return res?.ok === true;
+  } catch {
+    return false;
+  }
+}
+
+/** Open a URL in the user's default browser (companion only, http(s) only). */
+export async function desktopOpenExternal(url: string): Promise<boolean> {
+  const bridge = getDesktopBridge();
+  if (!bridge?.openExternal) return false;
+  try {
+    const res = await bridge.openExternal(url);
     return res?.ok === true;
   } catch {
     return false;
