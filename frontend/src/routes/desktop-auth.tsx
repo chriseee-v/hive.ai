@@ -40,17 +40,18 @@ async function startDirect(strategy: "oauth_google" | "oauth_github"): Promise<v
     script?.dataset.clerkPublishableKey ||
     (window as unknown as { Clerk?: { publishableKey?: string } }).Clerk?.publishableKey ||
     "";
-  // Simple-request form encoding only: setting Content-Type (or any custom
-  // header) triggers a CORS preflight that Clerk's FAPI rejects
-  // ("content-type is not allowed by Access-Control-Allow-Headers").
-  // URLSearchParams sends application/x-www-form-urlencoded implicitly,
-  // which is a simple request and needs no preflight.
-  const pkQuery = publishableKey ? `?publishable_key=${encodeURIComponent(publishableKey)}` : "";
+  // ClerkJS's own format (verified against the live FAPI): JSON body +
+  // x-clerk-publishable-key header, with redirect_url on attempt creation.
+  // Form/query-key variants are rejected (422 form_param_unknown /
+  // redirect_url required).
+  const headers: Record<string, string> = { "Content-Type": "application/json" };
+  if (publishableKey) headers["x-clerk-publishable-key"] = publishableKey;
 
-  const createRes = await fetch(`${FAPI_BASE}/v1/client/sign_ins${pkQuery}`, {
+  const createRes = await fetch(`${FAPI_BASE}/v1/client/sign_ins`, {
     method: "POST",
     credentials: "include",
-    body: new URLSearchParams({ strategy }),
+    headers,
+    body: JSON.stringify({ strategy, redirect_url: DESKTOP_REDIRECT }),
   });
   const createBody = (await createRes.json().catch(() => ({}))) as {
     response?: { id?: string };
@@ -59,10 +60,11 @@ async function startDirect(strategy: "oauth_google" | "oauth_github"): Promise<v
     throw new Error(clerkErrorMessage(createBody) || `Clerk sign-in create failed (${createRes.status})`);
   }
 
-  const prepRes = await fetch(`${FAPI_BASE}/v1/client/sign_ins/${createBody.response.id}/prepare_first_factor${pkQuery}`, {
+  const prepRes = await fetch(`${FAPI_BASE}/v1/client/sign_ins/${createBody.response.id}/prepare_first_factor`, {
     method: "POST",
     credentials: "include",
-    body: new URLSearchParams({ strategy, redirect_url: DESKTOP_REDIRECT }),
+    headers,
+    body: JSON.stringify({ strategy, redirect_url: DESKTOP_REDIRECT }),
   });
   const prepBody = (await prepRes.json().catch(() => ({}))) as {
     response?: { first_factor_verification?: { external_redirect_url?: string } };
