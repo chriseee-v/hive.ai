@@ -419,8 +419,26 @@ function openDeepLink(raw) {
     // in the system browser. Replay the params on the deck origin root so
     // ClerkJS exchanges the handshake and establishes the session here.
     if (u.hostname === 'auth-callback' || u.pathname.includes('auth-callback')) {
-      const target = new URL('/', base.origin);
-      target.search = u.search;
+      try {
+        const hashKeys = [...new URLSearchParams(u.hash.replace(/^#/, '')).keys()].join(',');
+        logAuthNetwork(`deeplink auth-callback params=${[...u.searchParams.keys()].join(',')} hashParams=${hashKeys}`);
+      } catch { /* diagnostics only */ }
+      // ClerkJS does not exchange a handshake token loaded on the app
+      // origin. The token must be redeemed at Clerk's handshake endpoint
+      // (top-level navigation sets the __session cookie for Clerk's
+      // domain in this profile), which then redirects back to the deck.
+      const handshakeToken =
+        u.searchParams.get('__clerk_handshake') || u.searchParams.get('handshake') || '';
+      const target = handshakeToken
+        ? new URL('https://clerk.hivedeck.online/v1/client/handshake')
+        : new URL('/', base.origin);
+      if (handshakeToken) {
+        target.searchParams.set('handshake', handshakeToken);
+        target.searchParams.set('redirect_url', new URL('/', base.origin).toString());
+      } else {
+        target.search = u.search;
+        target.hash = u.hash;
+      }
       if (deckView) {
         win?.show();
         deckView.webContents.loadURL(target.toString());
