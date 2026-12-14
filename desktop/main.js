@@ -4,7 +4,7 @@
 // clerk.hivedeck.online; Chromium's third-party-cookie phaseout in
 // Electron blocks them and Clerk fails with `authorization_invalid`.
 // Opt out of the phaseout (must run before app ready / any window).
-app.commandLine.appendSwitch('disable-features', 'ThirdPartyCookiePhaseout');
+app.commandLine.appendSwitch('disable-features', 'ThirdPartyCookiePhaseout,StoragePartitioning');
 const { createBridgeServer } = require('./bridge-server.js');
 const path = require('path');
 const fs = require('node:fs');
