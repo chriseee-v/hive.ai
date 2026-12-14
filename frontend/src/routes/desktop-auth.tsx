@@ -1,7 +1,7 @@
 import { useSignIn, useUser } from "@clerk/tanstack-react-start";
 import { GrainGradient } from "@paper-design/shaders-react";
 import { createFileRoute } from "@tanstack/react-router";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 
 export const Route = createFileRoute("/desktop-auth")({
   head: () => ({ meta: [{ title: "Desktop sign-in · Hivedeck" }] }),
@@ -17,27 +17,91 @@ export const Route = createFileRoute("/desktop-auth")({
  * hivedesh://auth-callback?<handshake params>, which the OS delivers to
  * the running desktop app. The app replays those params on the hosted
  * deck origin so ClerkJS establishes the same session there.
+ *
+ * If ClerkJS itself never loads in this browser (ad-blocker / Shields
+ * fingerprinting protection can block clerk-js), fall back to driving
+ * Clerk's FAPI directly: create the sign-in attempt, prepare the OAuth
+ * first factor with the same custom-scheme redirect, then navigate to
+ * the provider authorization URL Clerk returns.
  */
 const DESKTOP_REDIRECT = "hivedesh://auth-callback";
+const FAPI_BASE = "https://clerk.hivedeck.online";
+
+type ClerkFapiError = { errors?: { longMessage?: string; message?: string }[]; message?: string };
+
+function clerkErrorMessage(e: unknown): string {
+  const err = e as ClerkFapiError;
+  return err.errors?.[0]?.longMessage || err.errors?.[0]?.message || err.message || String(e);
+}
+
+async function startDirect(strategy: "oauth_google" | "oauth_github"): Promise<void> {
+  const script = Array.from(document.scripts).find((s) => s.dataset.clerkPublishableKey);
+  const publishableKey =
+    script?.dataset.clerkPublishableKey ||
+    (window as unknown as { Clerk?: { publishableKey?: string } }).Clerk?.publishableKey ||
+    "";
+  const headers: Record<string, string> = { "Content-Type": "application/json" };
+  if (publishableKey) headers["x-clerk-publishable-key"] = publishableKey;
+
+  const createRes = await fetch(`${FAPI_BASE}/v1/client/sign_ins`, {
+    method: "POST",
+    credentials: "include",
+    headers,
+    body: JSON.stringify({ strategy }),
+  });
+  const createBody = (await createRes.json().catch(() => ({}))) as {
+    response?: { id?: string };
+  } & ClerkFapiError;
+  if (!createRes.ok || !createBody.response?.id) {
+    throw new Error(clerkErrorMessage(createBody) || `Clerk sign-in create failed (${createRes.status})`);
+  }
+
+  const prepRes = await fetch(`${FAPI_BASE}/v1/client/sign_ins/${createBody.response.id}/prepare_first_factor`, {
+    method: "POST",
+    credentials: "include",
+    headers,
+    body: JSON.stringify({ strategy, redirect_url: DESKTOP_REDIRECT }),
+  });
+  const prepBody = (await prepRes.json().catch(() => ({}))) as {
+    response?: { first_factor_verification?: { external_redirect_url?: string } };
+  } & ClerkFapiError;
+  const externalUrl = prepBody.response?.first_factor_verification?.external_redirect_url;
+  if (!prepRes.ok || !externalUrl) {
+    throw new Error(clerkErrorMessage(prepBody) || `Clerk OAuth prepare failed (${prepRes.status})`);
+  }
+  window.location.href = externalUrl;
+}
 
 function Page() {
   const { isLoaded: signInLoaded, signIn } = useSignIn();
   const { isLoaded: userLoaded, isSignedIn, user } = useUser();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [timedOut, setTimedOut] = useState(false);
+
+  const ready = signInLoaded && userLoaded;
+
+  useEffect(() => {
+    if (ready) return;
+    const t = window.setTimeout(() => setTimedOut(true), 8000);
+    return () => window.clearTimeout(t);
+  }, [ready]);
 
   const start = async (strategy: "oauth_google" | "oauth_github") => {
     setError("");
     setBusy(true);
     try {
-      await signIn.authenticateWithRedirect({
-        strategy,
-        redirectUrl: DESKTOP_REDIRECT,
-        redirectUrlComplete: DESKTOP_REDIRECT,
-      });
+      if (ready) {
+        await signIn.authenticateWithRedirect({
+          strategy,
+          redirectUrl: DESKTOP_REDIRECT,
+          redirectUrlComplete: DESKTOP_REDIRECT,
+        });
+      } else {
+        await startDirect(strategy);
+      }
     } catch (e) {
-      const err = e as { errors?: { longMessage?: string; message?: string }[]; message?: string };
-      setError(err.errors?.[0]?.longMessage || err.errors?.[0]?.message || err.message || String(e));
+      setError(clerkErrorMessage(e));
       setBusy(false);
     }
   };
@@ -54,7 +118,6 @@ function Page() {
     }
   };
 
-  const ready = signInLoaded && userLoaded;
   const email = user?.primaryEmailAddress?.emailAddress;
 
   const btn =
@@ -86,9 +149,7 @@ function Page() {
           </p>
         </div>
 
-        {!ready ? (
-          <p className="text-center text-sm text-white/60">Loading sign-in…</p>
-        ) : isSignedIn ? (
+        {isSignedIn ? (
           <div className="space-y-3">
             <p className="text-center text-sm text-white/80">
               Signed in{email ? ` as ${email}` : ""} in this browser.
@@ -108,6 +169,13 @@ function Page() {
             <button type="button" className={btn} disabled={busy} onClick={() => void start("oauth_github")}>
               Continue with GitHub
             </button>
+            {!ready && !timedOut && <p className="text-center text-xs text-white/60">Loading sign-in…</p>}
+            {!ready && timedOut && (
+              <p className="text-center text-xs text-white/60">
+                The sign-in component didn't load in this browser (an ad-blocker/Shields may be blocking it) —
+                the buttons above talk to Clerk directly instead.
+              </p>
+            )}
             {busy && <p className="text-center text-xs text-white/60">Opening your provider…</p>}
           </div>
         )}
