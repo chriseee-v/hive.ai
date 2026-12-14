@@ -3,7 +3,11 @@ const { createBridgeServer } = require('./bridge-server.js');
 const path = require('path');
 const fs = require('node:fs');
 
-const HIVEDECK_URL = process.env.HIVEDECK_URL || 'https://hivedeck.perch-kingsnake.ts.net';
+// NOTE: deck origin must be a subdomain of hivedeck.online — Clerk's
+// production key (frontend API clerk.hivedeck.online) rejects other
+// origins (e.g. the *.ts.net Tailscale hostname) with "Production Keys are
+// only allowed for domain hivedeck.online", leaving auth hanging.
+const HIVEDECK_URL = process.env.HIVEDECK_URL || 'https://deck.hivedeck.online';
 const ICON_PATH = path.join(__dirname, 'icon.png');
 let win;
 let deckView;
