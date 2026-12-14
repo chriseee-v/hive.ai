@@ -1,0 +1,57 @@
+/**
+ * Desktop companion bridge detection.
+ *
+ * When the deck runs inside the desktop companion app (see desktop/README.md),
+ * the shell's deck preload exposes a narrow allowlisted bridge as
+ * `window.hivedeckDesktop`. In a plain browser this is undefined and every
+ * helper here is a no-op, so web behaviour is unchanged.
+ */
+export interface DesktopOllamaStatus {
+  running: boolean;
+  models: string[];
+  contextLengthEnv: string | null;
+  base: string;
+  error?: string;
+}
+
+export interface HivedeckDesktopBridge {
+  info: () => Promise<Record<string, unknown>>;
+  browserOpen: (url: string) => Promise<Record<string, unknown>>;
+  ollamaStatus: () => Promise<DesktopOllamaStatus>;
+}
+
+declare global {
+  interface Window {
+    hivedeckDesktop?: HivedeckDesktopBridge;
+  }
+}
+
+export function getDesktopBridge(): HivedeckDesktopBridge | undefined {
+  return typeof window !== "undefined" ? window.hivedeckDesktop : undefined;
+}
+
+export function isDesktopCompanion(): boolean {
+  return Boolean(getDesktopBridge());
+}
+
+export async function desktopOllamaStatus(): Promise<DesktopOllamaStatus | null> {
+  const bridge = getDesktopBridge();
+  if (!bridge) return null;
+  try {
+    return await bridge.ollamaStatus();
+  } catch {
+    return null;
+  }
+}
+
+/** Ask the companion shell to open a URL in its browser pane (no-op on web). */
+export async function desktopOpenBrowserUrl(url: string): Promise<boolean> {
+  const bridge = getDesktopBridge();
+  if (!bridge) return false;
+  try {
+    const res = await bridge.browserOpen(url);
+    return res?.ok === true;
+  } catch {
+    return false;
+  }
+}

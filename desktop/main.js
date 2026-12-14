@@ -32,11 +32,25 @@ function createWindow() {
     width: 1500,
     height: 900,
     backgroundColor: '#0a0a0a',
-    webPreferences: { preload: path.join(__dirname, 'preload.js') },
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+    },
   });
 
-  deckView = new BrowserView({ webPreferences: { contextIsolation: true } });
-  webView = new BrowserView({ webPreferences: { contextIsolation: true } });
+  deckView = new BrowserView({
+    webPreferences: {
+      preload: path.join(__dirname, 'deck-preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+    },
+  });
+  webView = new BrowserView({
+    webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true },
+  });
   win.addBrowserView(deckView);
   win.addBrowserView(webView);
 
@@ -44,6 +58,31 @@ function createWindow() {
   webView.webContents.loadURL('https://example.com');
 
   webView.webContents.setWindowOpenHandler(({ url }) => { webView.webContents.loadURL(url); return { action: 'deny' }; });
+
+  // Deck view guards: the web app stays on its own origin (plus auth
+  // redirects); anything else opens in the companion browser pane instead
+  // of silently navigating the privileged deck view away.
+  deckView.webContents.setWindowOpenHandler(({ url }) => {
+    if (/^https?:\/\//i.test(url)) webView.webContents.loadURL(url);
+    return { action: 'deny' };
+  });
+  deckView.webContents.on('will-navigate', (event, url) => {
+    try {
+      const target = new URL(url);
+      const home = new URL(HIVEDECK_URL);
+      const isAuthHost = /(^|\.)clerk\.(dev|com)$/.test(target.hostname);
+      if (target.origin !== home.origin && !isAuthHost && target.protocol !== 'about:') {
+        event.preventDefault();
+        webView.webContents.loadURL(url);
+      }
+    } catch {
+      event.preventDefault();
+    }
+  });
+  webView.webContents.on('will-navigate', (event, url) => {
+    if (!/^https?:\/\//i.test(url) && !url.startsWith('about:')) event.preventDefault();
+  });
+
   webView.webContents.on('did-navigate', sendState);
   webView.webContents.on('did-navigate-in-page', sendState);
   webView.webContents.on('page-title-updated', sendState);
@@ -83,6 +122,23 @@ async function toggleInspect() {
   sendState();
 }
 
+// Local Ollama probe (read-only): used by the toolbar chip and available to
+// the deck via the bridge so the companion can report/guide local-model
+// setup instead of the user discovering failures inside agent runs.
+async function ollamaStatus() {
+  const base = (process.env.HIVEDECK_OLLAMA_URL || 'http://127.0.0.1:11434').replace(/\/$/, '');
+  const contextLengthEnv = process.env.OLLAMA_CONTEXT_LENGTH || null;
+  try {
+    const res = await fetch(`${base}/api/tags`, { signal: AbortSignal.timeout(2500) });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const data = await res.json();
+    const models = Array.isArray(data.models) ? data.models.map((m) => m.name).filter(Boolean) : [];
+    return { running: true, models, contextLengthEnv, base };
+  } catch (err) {
+    return { running: false, models: [], contextLengthEnv, base, error: String(err?.message || err) };
+  }
+}
+
 ipcMain.handle('browser:navigate', async (_e, url) => {
   let target = String(url || '').trim();
   if (!/^https?:\/\//i.test(target)) target = 'https://' + target;
@@ -96,6 +152,26 @@ ipcMain.handle('browser:toggleInspect', async () => { await toggleInspect(); ret
 ipcMain.handle('browser:getPicked', async () => {
   return await webView.webContents.executeJavaScript('window.__hdPicked || null').catch(() => null);
 });
+
+// Desktop companion bridge (deck web app + toolbar). Allowlisted channels
+// only; the deck never gets generic ipcRenderer access.
+ipcMain.handle('desktop:info', async () => ({
+  app: 'hivedeck-desktop',
+  version: app.getVersion(),
+  platform: process.platform,
+  deckUrl: HIVEDECK_URL,
+  ollamaEnvHint: 'OLLAMA_CONTEXT_LENGTH=32768 (user env, then restart Ollama) — see desktop/README.md',
+}));
+ipcMain.handle('browser:open', async (_e, url) => {
+  let target = String(url || '').trim();
+  if (!target) return { ok: false, error: 'url is required' };
+  if (!/^https?:\/\//i.test(target)) target = 'https://' + target;
+  await webView.webContents.loadURL(target);
+  layout();
+  sendState();
+  return { ok: true, url: webView.webContents.getURL() };
+});
+ipcMain.handle('desktop:ollamaStatus', async () => ollamaStatus());
 
 app.whenReady().then(createWindow);
 app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });

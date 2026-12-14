@@ -24,6 +24,7 @@
     <button id="go">Go</button>
     <button id="inspect">Inspect</button>
     <button id="pick">Get Picked</button>
+    <button id="ollama" title="Local Ollama status (click to refresh)">Ollama: …</button>
     <div id="status"></div>
   </div>
   <div id="picked"></div>
@@ -43,6 +44,23 @@
       picked.style.display = 'block';
       picked.textContent = el ? JSON.stringify(el, null, 2) : 'No element picked yet. Enable Inspect and click an element in the browser pane.';
     };
+    const ollamaBtn = document.getElementById('ollama');
+    const refreshOllama = async () => {
+      try {
+        const s = await window.hivedeckBrowser.ollamaStatus();
+        ollamaBtn.textContent = s.running
+          ? `Ollama: ${s.models.length} model${s.models.length === 1 ? '' : 's'}`
+          : 'Ollama: not running';
+        ollamaBtn.classList.toggle('active', !!s.running);
+        ollamaBtn.title = s.running
+          ? `Local Ollama at ${s.base}\n${s.models.join('\n')}\nContext env: ${s.contextLengthEnv || 'unset (4096 default — agents will fail; see desktop/README.md)'}`
+          : `Local Ollama not reachable at ${s.base}. Start Ollama, then click to refresh.`;
+      } catch {
+        ollamaBtn.textContent = 'Ollama: ?';
+      }
+    };
+    ollamaBtn.onclick = refreshOllama;
+    void refreshOllama();
     window.hivedeckBrowser.onState((s) => {
       if (document.activeElement !== url) url.value = s.url || '';
       status.textContent = s.title || s.url || '';
