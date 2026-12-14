@@ -14,6 +14,7 @@ let deckView;
 let webView;
 let inspectEnabled = false;
 let browserVisible = false;
+let externalAuth = true;
 let isQuitting = false;
 let tray = null;
 let saveTimer = null;
@@ -119,12 +120,21 @@ function createWindow() {
   // Blocking these made sign-in hang (navigations diverted to the pane).
   const AUTH_HOST_RE = /(^|\.)clerk\.(dev|com)$|(^|\.)lclclerk\.com$|^clerk\.hivedeck\.online$|^accounts\.google\.com$/;
   const isAuthHost = (hostname) => AUTH_HOST_RE.test(hostname);
+  // Social provider endpoints (Google/GitHub "Sign in with…" buttons):
+  // hand off to the user's system browser, where they are already signed
+  // in. Clerk handshake hosts stay in-app (allowlist below). File ▸
+  // "Open sign-in in system browser" toggles this off for in-app popups.
+  const PROVIDER_HOST_RE = /^accounts\.google\.com$|^github\.com$|(^|\.)github\.com$/;
+  const isProviderHost = (hostname) => PROVIDER_HOST_RE.test(hostname);
   deckView.webContents.setWindowOpenHandler(({ url }) => {
     try {
       const target = new URL(url);
-      // Auth popups (e.g. Google sign-in) must open as real windows: the
-      // OAuth handshake talks back to window.opener, which diverting the
-      // URL into the browser pane breaks.
+      if (externalAuth && isProviderHost(target.hostname)) {
+        shell.openExternal(target.toString()).catch(() => {});
+        return { action: 'deny' };
+      }
+      // Remaining auth popups (Clerk handshake) must open as real windows:
+      // the OAuth handshake talks back to window.opener.
       if (isAuthHost(target.hostname)) return { action: 'allow' };
       if (/^https?:$/.test(target.protocol)) webView.webContents.loadURL(target.toString());
     } catch { /* deny malformed popup URLs */ }
@@ -134,6 +144,11 @@ function createWindow() {
     try {
       const target = new URL(url);
       const home = new URL(HIVEDECK_URL);
+      if (externalAuth && isProviderHost(target.hostname)) {
+        event.preventDefault();
+        shell.openExternal(target.toString()).catch(() => {});
+        return;
+      }
       if (target.origin !== home.origin && !isAuthHost(target.hostname) && target.protocol !== 'about:') {
         event.preventDefault();
         webView.webContents.loadURL(url);
@@ -277,6 +292,12 @@ function buildAppMenu() {
           type: 'checkbox',
           checked: app.getLoginItemSettings().openAtLogin,
           click: (item) => app.setLoginItemSettings({ openAtLogin: item.checked }),
+        },
+        {
+          label: 'Open sign-in in system browser',
+          type: 'checkbox',
+          checked: externalAuth,
+          click: (item) => { externalAuth = item.checked; },
         },
         { type: 'separator' },
         { label: 'Quit Hivedeck', accelerator: 'CmdOrCtrl+Q', click: () => { isQuitting = true; app.quit(); } },
