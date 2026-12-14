@@ -120,7 +120,10 @@ function createWindow() {
   });
   win.addBrowserView(deckView);
   win.addBrowserView(webView);
-  deckView.webContents.on('did-finish-load', () => injectDesktopToken());
+  deckView.webContents.on('did-finish-load', () => {
+    injectDesktopToken();
+    void registerWithBackend();
+  });
 
   // Auth popups (Google/GitHub via Clerk) open as proper separate windows
   // sharing the app session, so the Clerk handshake completes in-profile
@@ -578,6 +581,44 @@ async function bridgeInspect(body = {}) {
   return webView.webContents.executeJavaScript(js);
 }
 
+let bridgeInfo = null;
+
+function tailscaleIp() {
+  try {
+    const ifs = require('node:os').networkInterfaces();
+    for (const list of Object.values(ifs)) {
+      for (const n of list || []) {
+        if (n.family === 'IPv4' && n.address.startsWith('100.')) return n.address;
+      }
+    }
+  } catch { /* fall through to loopback */ }
+  return '127.0.0.1';
+}
+
+// Register this companion's bridge with the backend (once signed in) so
+// EC2 Swarm agents can drive this app's browser pane via
+// /api/desktop-browser/* instead of EC2's headless Playwright.
+async function registerWithBackend() {
+  if (!bridgeInfo || !deckView || deckView.webContents.isDestroyed()) return;
+  try {
+    const token = await deckView.webContents.executeJavaScript(
+      `(async () => { try { return await window.Clerk?.session?.getToken() || window.__HIVEDECK_DESKTOP_TOKEN__ || null; } catch { return window.__HIVEDECK_DESKTOP_TOKEN__ || null; } })()`,
+    );
+    if (!token) {
+      console.log('[hivedeck-desktop] backend registration skipped: not signed in');
+      return;
+    }
+    const res = await fetch(`${HIVEDECK_URL}/api/desktop/register`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ baseUrl: `http://${bridgeInfo.registerHost || bridgeInfo.host}:${bridgeInfo.port}`, token: bridgeInfo.token }),
+    });
+    console.log(`[hivedeck-desktop] backend registration: HTTP ${res.status}`);
+  } catch (err) {
+    console.error('[hivedeck-desktop] backend registration failed:', err?.message || err);
+  }
+}
+
 async function startBridgeServer() {
   try {
     bridgeServer = createBridgeServer({
@@ -631,8 +672,16 @@ async function startBridgeServer() {
       inspect: bridgeInspect,
     });
     const port = Number(process.env.HIVEDECK_DESKTOP_BRIDGE_PORT || 8799);
-    const info = await bridgeServer.listen(port);
-    console.log(`[hivedeck-desktop] local bridge on 127.0.0.1:${info.port} (token: ~/.hivedeck/desktop-bridge.json)`);
+    const detectedHost = tailscaleIp();
+    // Bind all interfaces when a Tailscale IP exists so loopback (local
+    // agents) and Tailscale (EC2 relay) both work; token auth still
+    // required on every route. Registration advertises the Tailscale IP.
+    const host = process.env.HIVEDECK_DESKTOP_BRIDGE_HOST || (detectedHost !== '127.0.0.1' ? '0.0.0.0' : detectedHost);
+    bridgeInfo = await bridgeServer.listen(port, host);
+    bridgeInfo.registerHost = detectedHost;
+    console.log(`[hivedeck-desktop] local bridge on ${bridgeInfo.host}:${bridgeInfo.port} (token: ~/.hivedeck/desktop-bridge.json)`);
+    void registerWithBackend();
+    setInterval(() => { void registerWithBackend(); }, 60000);
   } catch (err) {
     console.error('[hivedeck-desktop] local bridge failed to start (app still runs):', err?.message || err);
   }

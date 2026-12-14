@@ -119,12 +119,12 @@ function createBridgeServer(handlers, token) {
   return {
     server,
     token: expected,
-    listen(port = 8799) {
+    listen(port = 8799, host = '127.0.0.1') {
       return new Promise((resolve, reject) => {
         server.once('error', reject);
-        server.listen(port, '127.0.0.1', () => {
+        server.listen(port, host, () => {
           const address = server.address();
-          const info = { port: address.port, token: expected, updatedAt: new Date().toISOString() };
+          const info = { port: address.port, host: address.address, token: expected, updatedAt: new Date().toISOString() };
           try {
             const file = bridgeTokenFile();
             fs.mkdirSync(path.dirname(file), { recursive: true });

@@ -532,10 +532,17 @@ def _opencode_system_note(task: Any, delegation_ticket: str) -> str:
         "you actually need a specialist — there is no roster in this prompt. "
         "The tools.browser.* tools are NOT attached in this headless Hivedeck "
         "thread and always fail with [browser.not_attached] — never try them. "
-        "Deck browser workflow (via hivedeck_api): POST /browser/session/start "
-        "{\"url\": \"https://...\"} starts/reuses the deck Playwright session shown "
-        "in the Swarm Browser pane; then POST /browser/session/{id}/inspect "
-        "{\"selector\": \"body\"} to read the page structure, "
+        "Deck browser workflow (via hivedeck_api): FIRST GET /desktop-browser/status. "
+        "If connected:true, the user's Hivedeck desktop app browser is available — use it: "
+        "POST /desktop-browser/open {\"url\": \"https://...\"} (shows in the app's browser pane), "
+        "POST /desktop-browser/inspect {\"selector\": \"body\"} to read the page structure, "
+        "POST /desktop-browser/click {\"selector\": \"...\"} or {\"text\": \"...\"}, "
+        "POST /desktop-browser/type {\"text\": \"...\", \"press_enter\": true}, "
+        "POST /desktop-browser/navigate {\"url\": \"...\"}, GET /desktop-browser/state, and "
+        "GET /desktop-browser/screenshot to see the result. "
+        "If not connected, fall back to the EC2 Playwright session: POST /browser/session/start "
+        "{\"url\": \"https://...\"} starts/reuses it (shown in the Swarm Browser pane); then "
+        "POST /browser/session/{id}/inspect {\"selector\": \"body\"}, "
         "POST /browser/session/{id}/click {\"selector\": \"...\"} or {\"text\": \"...\"}, "
         "POST /browser/session/{id}/type {\"text\": \"...\", \"press_enter\": true}, "
         "POST /browser/session/{id}/navigate {\"url\": \"...\"}, and "
@@ -3928,6 +3935,137 @@ async def brain_write_note(request: Request, body: dict[str, Any] = Body(default
     except ValueError as exc:
         raise HTTPException(400, str(exc))
     return {"ok": True, "note": note, "brain": await asyncio.to_thread(second_brain.view, "", tid)}
+
+
+# -- Desktop companion relay (agent -> user's Electron browser pane) --
+# The desktop app registers its loopback/Tailscale bridge endpoint once
+# signed in; browser actions from agents are then proxied to the user's
+# own app instead of EC2's headless Playwright. No registration (or
+# unreachable) -> 409/502 and callers fall back to /api/browser/* below.
+
+_DESKTOP_COMPANIONS_FILE = "desktop_companions.json"
+
+
+def _desktop_companion(tenant_id: str) -> dict[str, Any]:
+    try:
+        data = store.read_json(_DESKTOP_COMPANIONS_FILE, {}) or {}
+        if isinstance(data, dict):
+            rec = data.get(tenant_id or "local") or {}
+            return rec if isinstance(rec, dict) else {}
+    except Exception:
+        pass
+    return {}
+
+
+async def _call_companion(tenant_id: str, method: str, path: str, payload: Any = None, timeout: float = 35.0) -> Any:
+    rec = _desktop_companion(tenant_id)
+    base = str(rec.get("baseUrl") or "").rstrip("/")
+    token = str(rec.get("token") or "")
+    if not base or not token:
+        raise HTTPException(
+            409,
+            "No desktop companion registered for this account "
+            "(open the Hivedeck desktop app and sign in there first).",
+        )
+    import httpx
+
+    try:
+        async with httpx.AsyncClient(timeout=timeout) as client:
+            resp = await client.request(
+                method,
+                f"{base}{path}",
+                headers={"x-hivedeck-desktop-token": token},
+                json=payload if method.upper() == "POST" else None,
+            )
+    except Exception as exc:
+        raise HTTPException(502, f"Desktop companion unreachable at {base}: {exc}") from exc
+    try:
+        data = resp.json()
+    except Exception:
+        raise HTTPException(502, f"Desktop companion returned non-JSON (HTTP {resp.status_code})")
+    if resp.status_code >= 400:
+        raise HTTPException(resp.status_code, str(data.get("error") or data)[:300])
+    return data
+
+
+@app.post("/api/desktop/register")
+async def api_desktop_register(request: Request, body: dict[str, Any] = Body(default={})):
+    u = current_user(request)
+    base_url = str(body.get("baseUrl") or "").rstrip("/")
+    token = str(body.get("token") or "")
+    if not token or not (
+        base_url.startswith("http://127.0.0.1:")
+        or base_url.startswith("http://localhost:")
+        or base_url.startswith("http://100.")
+    ):
+        raise HTTPException(422, "baseUrl must be a loopback/Tailscale http URL and token is required")
+    data = store.read_json(_DESKTOP_COMPANIONS_FILE, {}) or {}
+    if not isinstance(data, dict):
+        data = {}
+    data[u["tenant_id"]] = {"baseUrl": base_url, "token": token, "updatedAt": time.time()}
+    await asyncio.to_thread(store.write_json, _DESKTOP_COMPANIONS_FILE, data)
+    return {"ok": True, "tenant_id": u["tenant_id"], "baseUrl": base_url}
+
+
+@app.get("/api/desktop-browser/status")
+async def api_desktop_browser_status(request: Request):
+    u = current_user(request)
+    rec = _desktop_companion(u["tenant_id"])
+    if not rec.get("baseUrl"):
+        return {"connected": False, "registered": False}
+    try:
+        health = await _call_companion(u["tenant_id"], "GET", "/health", timeout=5.0)
+        return {"connected": True, "registered": True, "health": health}
+    except HTTPException:
+        return {"connected": False, "registered": True, "baseUrl": rec.get("baseUrl")}
+
+
+@app.post("/api/desktop-browser/open")
+async def api_desktop_browser_open(request: Request, body: dict[str, Any] = Body(default={})):
+    u = current_user(request)
+    return await _call_companion(u["tenant_id"], "POST", "/browser/open", {"url": str(body.get("url") or "")})
+
+
+@app.post("/api/desktop-browser/navigate")
+async def api_desktop_browser_navigate(request: Request, body: dict[str, Any] = Body(default={})):
+    u = current_user(request)
+    return await _call_companion(u["tenant_id"], "POST", "/browser/navigate", {"url": str(body.get("url") or "")})
+
+
+@app.get("/api/desktop-browser/state")
+async def api_desktop_browser_state(request: Request):
+    u = current_user(request)
+    return await _call_companion(u["tenant_id"], "GET", "/browser/state")
+
+
+@app.get("/api/desktop-browser/screenshot")
+async def api_desktop_browser_screenshot(request: Request):
+    u = current_user(request)
+    return await _call_companion(u["tenant_id"], "GET", "/browser/screenshot", timeout=40.0)
+
+
+@app.post("/api/desktop-browser/click")
+async def api_desktop_browser_click(request: Request, body: dict[str, Any] = Body(default={})):
+    u = current_user(request)
+    payload = {k: body.get(k) for k in ("selector", "text", "x", "y") if body.get(k) is not None}
+    return await _call_companion(u["tenant_id"], "POST", "/browser/click", payload)
+
+
+@app.post("/api/desktop-browser/type")
+async def api_desktop_browser_type(request: Request, body: dict[str, Any] = Body(default={})):
+    u = current_user(request)
+    payload = {
+        "text": str(body.get("text") or ""),
+        "selector": body.get("selector"),
+        "press_enter": bool(body.get("press_enter")),
+    }
+    return await _call_companion(u["tenant_id"], "POST", "/browser/type", payload)
+
+
+@app.post("/api/desktop-browser/inspect")
+async def api_desktop_browser_inspect(request: Request, body: dict[str, Any] = Body(default={})):
+    u = current_user(request)
+    return await _call_companion(u["tenant_id"], "POST", "/browser/inspect", {"selector": str(body.get("selector") or "body")})
 
 
 # -- Browser control (tenant-scoped; brain on EC2, execution local/agent-capable) --
