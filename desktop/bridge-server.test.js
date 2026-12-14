@@ -6,6 +6,9 @@ const { createBridgeServer } = require('./bridge-server.js');
 const calls = [];
 const handlers = {
   getState: async () => ({ url: 'https://example.com/', title: 'Example', canGoBack: false }),
+  deckState: async () => ({ active: true, url: 'https://deck.hivedeck.online/today', clerkLoaded: true, clerkSession: false }),
+  deckExec: async (script) => { calls.push(['deckExec', script]); return { result: 42 }; },
+  deckClearAuth: async () => { calls.push(['deckClearAuth']); return { ok: true }; },
   ollamaStatus: async () => ({ running: true, models: ['qwen3.5:2b'] }),
   openBrowser: async (url) => { calls.push(['open', url]); return { ok: true, url }; },
   togglePane: async () => { calls.push(['toggle']); return { browserVisible: true }; },
@@ -42,6 +45,20 @@ test('health returns browser + ollama state with token', async () => {
   assert.equal(body.ok, true);
   assert.equal(body.browser.title, 'Example');
   assert.deepEqual(body.ollama.models, ['qwen3.5:2b']);
+
+  const deck = await (await fetch(`${base}/deck/state`, { headers: auth })).json();
+  assert.equal(deck.clerkLoaded, true);
+  assert.equal(deck.clerkSession, false);
+
+  const execRes = await fetch(`${base}/deck/exec`, {
+    method: 'POST', headers: auth, body: JSON.stringify({ script: '1+1' }),
+  });
+  assert.equal(execRes.status, 200);
+  assert.equal((await execRes.json()).result, 42);
+
+  const clearRes = await fetch(`${base}/deck/clear-auth`, { method: 'POST', headers: auth, body: '{}' });
+  assert.equal(clearRes.status, 200);
+  assert.equal((await clearRes.json()).ok, true);
 });
 
 test('browser open/click/type/inspect route to handlers', async () => {

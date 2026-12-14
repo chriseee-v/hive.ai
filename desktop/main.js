@@ -1,4 +1,4 @@
-﻿const { app, BrowserWindow, BrowserView, ipcMain, Menu, Tray, nativeImage, dialog, shell } = require('electron');
+﻿const { app, BrowserWindow, BrowserView, ipcMain, Menu, Tray, nativeImage, dialog, shell, session } = require('electron');
 const { createBridgeServer } = require('./bridge-server.js');
 const path = require('path');
 const fs = require('node:fs');
@@ -509,6 +509,34 @@ async function startBridgeServer() {
   try {
     bridgeServer = createBridgeServer({
       getState: async () => browserState(),
+      deckState: async () => {
+        if (!deckView || deckView.webContents.isDestroyed()) return { active: false };
+        return deckView.webContents.executeJavaScript(`({
+          url: location.href,
+          title: document.title,
+          clerkLoaded: !!window.Clerk,
+          clerkSession: !!window.Clerk?.session,
+          clerkUser: !!window.Clerk?.user,
+          bodyText: (document.body?.innerText || '').slice(0, 400),
+        })`);
+      },
+      deckExec: async (script) => {
+        if (!deckView || deckView.webContents.isDestroyed()) {
+          throw Object.assign(new Error('deck view is not ready'), { statusCode: 503 });
+        }
+        if (!String(script || '').trim()) {
+          throw Object.assign(new Error('script is required'), { statusCode: 400 });
+        }
+        return { result: await deckView.webContents.executeJavaScript(String(script)) };
+      },
+      deckClearAuth: async () => {
+        const origins = ['https://deck.hivedeck.online', 'https://clerk.hivedeck.online'];
+        for (const origin of origins) {
+          try { await session.defaultSession.clearStorageData({ origin }); } catch { /* best effort per origin */ }
+        }
+        deckView?.webContents.reload();
+        return { ok: true, cleared: origins };
+      },
       ollamaStatus: async () => ollamaStatus(),
       openBrowser: bridgeOpenBrowser,
       togglePane: async () => ({ browserVisible: toggleBrowserPane() }),

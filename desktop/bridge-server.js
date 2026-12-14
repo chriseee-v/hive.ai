@@ -77,6 +77,16 @@ function createBridgeServer(handlers, token) {
       if (route === 'GET /browser/state') {
         return sendJson(res, 200, await handlers.getState());
       }
+      if (route === 'GET /deck/state') {
+        return sendJson(res, 200, await handlers.deckState());
+      }
+      if (route === 'POST /deck/exec') {
+        const body = await readJsonBody(req);
+        return sendJson(res, 200, await handlers.deckExec(String(body.script || '')));
+      }
+      if (route === 'POST /deck/clear-auth') {
+        return sendJson(res, 200, await handlers.deckClearAuth());
+      }
       if (route === 'POST /browser/toggle') {
         return sendJson(res, 200, await handlers.togglePane());
       }
