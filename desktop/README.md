@@ -31,6 +31,21 @@ For agent use, Ollama must load models with a large context
 restart Ollama — see the root `run-ollama.ps1` / OpenCode config), otherwise
 agent prompts overflow the 4096 default.
 
+## Troubleshooting
+
+- **`TypeError: Cannot read properties of undefined (reading 'handle')`
+  (ipcMain) at startup:** `ELECTRON_RUN_AS_NODE=1` leaked into the launch
+  environment (some agent/IDE shells set it), making the Electron binary act
+  as plain Node. Clear it before launching:
+  `Remove-Item Env:ELECTRON_RUN_AS_NODE` (PowerShell) or `unset
+  ELECTRON_RUN_AS_NODE` (bash), then `npm start` again.
+- **Deck pane shows connection refused:** the deck default URL is
+  `https://hivedeck.perch-kingsnake.ts.net` (port 443). Override with
+  `HIVEDECK_URL` if your deck is served elsewhere.
+- **Electron failed to install correctly:** npm's install-script policy may
+  block Electron's postinstall. Run it manually inside this folder only:
+  `node node_modules/electron/install.js`, then `npm start`.
+
 ## Bridge API (allowlisted, no generic IPC)
 
 Deck preload (`deck-preload.js`) exposes `window.hivedeckDesktop`:

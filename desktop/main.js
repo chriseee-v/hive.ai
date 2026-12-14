@@ -2,7 +2,7 @@
 const { createBridgeServer } = require('./bridge-server.js');
 const path = require('path');
 
-const HIVEDECK_URL = process.env.HIVEDECK_URL || 'https://hivedeck.perch-kingsnake.ts.net:8443';
+const HIVEDECK_URL = process.env.HIVEDECK_URL || 'https://hivedeck.perch-kingsnake.ts.net';
 let win;
 let deckView;
 let webView;
