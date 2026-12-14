@@ -13,6 +13,7 @@ import { Route as IndexRouteImport } from './routes/index'
 import { Route as AuthRouteImport } from './routes/auth'
 import { Route as ChatRouteImport } from './routes/chat'
 import { Route as DemoRouteImport } from './routes/demo'
+import { Route as DesktopAuthRouteImport } from './routes/desktop-auth'
 import { Route as InviteRouteImport } from './routes/invite'
 import { Route as TodayRouteImport } from './routes/today'
 import { Route as AuthCallbackRouteImport } from './routes/auth/callback'
@@ -37,6 +38,11 @@ const ChatRoute = ChatRouteImport.update({
 const DemoRoute = DemoRouteImport.update({
   id: '/demo',
   path: '/demo',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const DesktopAuthRoute = DesktopAuthRouteImport.update({
+  id: '/desktop-auth',
+  path: '/desktop-auth',
   getParentRoute: () => rootRouteImport,
 } as any)
 const InviteRoute = InviteRouteImport.update({
@@ -70,6 +76,7 @@ export interface FileRoutesByFullPath {
   '/auth': typeof AuthRouteWithChildren
   '/chat': typeof ChatRoute
   '/demo': typeof DemoRoute
+  '/desktop-auth': typeof DesktopAuthRoute
   '/invite': typeof InviteRoute
   '/today': typeof TodayRoute
   '/auth/callback': typeof AuthCallbackRoute
@@ -81,6 +88,7 @@ export interface FileRoutesByTo {
   '/auth': typeof AuthRouteWithChildren
   '/chat': typeof ChatRoute
   '/demo': typeof DemoRoute
+  '/desktop-auth': typeof DesktopAuthRoute
   '/invite': typeof InviteRoute
   '/today': typeof TodayRoute
   '/auth/callback': typeof AuthCallbackRoute
@@ -93,6 +101,7 @@ export interface FileRoutesById {
   '/auth': typeof AuthRouteWithChildren
   '/chat': typeof ChatRoute
   '/demo': typeof DemoRoute
+  '/desktop-auth': typeof DesktopAuthRoute
   '/invite': typeof InviteRoute
   '/today': typeof TodayRoute
   '/auth/callback': typeof AuthCallbackRoute
@@ -106,6 +115,7 @@ export interface FileRouteTypes {
     | '/auth'
     | '/chat'
     | '/demo'
+    | '/desktop-auth'
     | '/invite'
     | '/today'
     | '/auth/callback'
@@ -117,6 +127,7 @@ export interface FileRouteTypes {
     | '/auth'
     | '/chat'
     | '/demo'
+    | '/desktop-auth'
     | '/invite'
     | '/today'
     | '/auth/callback'
@@ -128,6 +139,7 @@ export interface FileRouteTypes {
     | '/auth'
     | '/chat'
     | '/demo'
+    | '/desktop-auth'
     | '/invite'
     | '/today'
     | '/auth/callback'
@@ -140,6 +152,7 @@ export interface RootRouteChildren {
   AuthRoute: typeof AuthRouteWithChildren
   ChatRoute: typeof ChatRoute
   DemoRoute: typeof DemoRoute
+  DesktopAuthRoute: typeof DesktopAuthRoute
   InviteRoute: typeof InviteRoute
   TodayRoute: typeof TodayRoute
   SignInSplatRoute: typeof SignInSplatRoute
@@ -174,6 +187,13 @@ declare module '@tanstack/react-router' {
       path: '/demo'
       fullPath: '/demo'
       preLoaderRoute: typeof DemoRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/desktop-auth': {
+      id: '/desktop-auth'
+      path: '/desktop-auth'
+      fullPath: '/desktop-auth'
+      preLoaderRoute: typeof DesktopAuthRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/invite': {
@@ -229,6 +249,7 @@ const rootRouteChildren: RootRouteChildren = {
   AuthRoute: AuthRouteWithChildren,
   ChatRoute: ChatRoute,
   DemoRoute: DemoRoute,
+  DesktopAuthRoute: DesktopAuthRoute,
   InviteRoute: InviteRoute,
   TodayRoute: TodayRoute,
   SignInSplatRoute: SignInSplatRoute,

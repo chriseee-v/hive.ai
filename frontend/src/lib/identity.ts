@@ -40,7 +40,14 @@ export async function identityToken(options?: { template?: string }): Promise<st
     }
   }
   const clerk = clerkBrowser();
-  if (!clerk?.session) return null;
+  if (!clerk?.session) {
+    // Desktop-app fallback: a session token transferred from the system
+    // browser sign-in flow (injected by the Electron shell, see
+    // /desktop-auth). API calls authenticate; Clerk UI session remains
+    // signed-out until a handshake completes in-app.
+    const injected = (window as unknown as { __HIVEDECK_DESKTOP_TOKEN__?: string }).__HIVEDECK_DESKTOP_TOKEN__;
+    return injected || null;
+  }
   return clerk.session.getToken(options);
 }
 

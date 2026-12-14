@@ -20,6 +20,7 @@ let deckView;
 let webView;
 let inspectEnabled = false;
 let browserVisible = false;
+let desktopSessionToken = "";
 let isQuitting = false;
 let tray = null;
 let saveTimer = null;
@@ -119,6 +120,7 @@ function createWindow() {
   });
   win.addBrowserView(deckView);
   win.addBrowserView(webView);
+  deckView.webContents.on('did-finish-load', () => injectDesktopToken());
 
   // Auth popups (Google/GitHub via Clerk) open as proper separate windows
   // sharing the app session, so the Clerk handshake completes in-profile
@@ -321,6 +323,10 @@ function buildAppMenu() {
       label: 'File',
       submenu: [
         { label: 'Reload deck', accelerator: 'CmdOrCtrl+R', click: () => deckView?.webContents.reload() },
+        {
+          label: 'Sign in via system browser…',
+          click: () => { shell.openExternal(`${HIVEDECK_URL}/desktop-auth`).catch(() => {}); },
+        },
         { label: 'Toggle browser pane', accelerator: 'CmdOrCtrl+B', click: () => toggleBrowserPane() },
         {
           label: 'Launch at login',
@@ -392,6 +398,13 @@ const DECK_TABS = [
 ];
 const TAB_ALIASES = { ps: 'PlayStation', playstation: 'PlayStation', testtabs: 'TestTabs' };
 
+function injectDesktopToken() {
+  if (!desktopSessionToken || !deckView || deckView.webContents.isDestroyed()) return;
+  deckView.webContents
+    .executeJavaScript(`window.__HIVEDECK_DESKTOP_TOKEN__ = ${JSON.stringify(desktopSessionToken)}`)
+    .catch(() => {});
+}
+
 function loadDeckTab(tab) {
   if (!deckView || !DECK_TABS.includes(tab)) return;
   deckView.webContents.loadURL(new URL(`/?tab=${encodeURIComponent(tab)}`, HIVEDECK_URL).toString());
@@ -401,6 +414,31 @@ function openDeepLink(raw) {
   try {
     const u = new URL(raw);
     const base = new URL(HIVEDECK_URL);
+    // System-browser sign-in return: Clerk redirects to
+    // hivedesh://auth-callback?<handshake params> after completing OAuth
+    // in the system browser. Replay the params on the deck origin root so
+    // ClerkJS exchanges the handshake and establishes the session here.
+    if (u.hostname === 'auth-callback' || u.pathname.includes('auth-callback')) {
+      const target = new URL('/', base.origin);
+      target.search = u.search;
+      if (deckView) {
+        win?.show();
+        deckView.webContents.loadURL(target.toString());
+      }
+      return;
+    }
+    // Fallback token transfer from the /desktop-auth page (system browser
+    // signed-in state): inject as the deck's fallback identity token.
+    if (u.hostname === 'auth-token' || u.pathname.includes('auth-token')) {
+      const token = u.searchParams.get('token') || '';
+      if (token) {
+        desktopSessionToken = token;
+        injectDesktopToken();
+        win?.show();
+        win?.focus();
+      }
+      return;
+    }
     // hivedeck://swarm | hivedeck://brain | hivedeck://browser?url=https://…
     const hostTab = u.hostname.toLowerCase();
     const tab = DECK_TABS.find((t) => t.toLowerCase() === hostTab) || TAB_ALIASES[hostTab];
