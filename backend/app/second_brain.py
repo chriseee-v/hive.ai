@@ -175,7 +175,10 @@ def context_for(prompt: str, tenant_id: str | None = None, limit: int = 6) -> st
     """Small context block for agent prompts."""
     q = (prompt or "").strip()
     facts = [f for f in list_facts(q=q, limit=limit, tenant_id=tenant_id) if f.get("kind") != "activity"]
-    if not facts:
+    if not facts and not q:
+        # Empty query = general context request. For a real prompt with no
+        # matching facts, inject NOTHING: falling back to the latest facts
+        # poisoned unrelated/trivial tasks with irrelevant memory.
         facts = [f for f in list_facts(q="", limit=min(4, limit), tenant_id=tenant_id) if f.get("kind") != "activity"]
     notes = list_notes("wiki", q=q, limit=2, tenant_id=tenant_id) + list_notes("sources", q=q, limit=2, tenant_id=tenant_id)
     lines: list[str] = []

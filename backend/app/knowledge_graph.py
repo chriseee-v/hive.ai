@@ -342,6 +342,17 @@ def context_for(query: str, limit: int = 6) -> list[dict[str, Any]]:
     if not _enabled():
         return []
     matches = search_entities(query, limit=4)
+    # Strong-match gate: search_entities ranks by substring token hits, so a
+    # generic query token ("open") can recall an unrelated entity
+    # ("OpenClaw") and poison the prompt with irrelevant relations. Only
+    # entities that share a whole word with the query count as mentioned.
+    query_tokens = _tokens(query)
+
+    def _strong(entity: dict[str, Any]) -> bool:
+        words = set(re.findall(r"[a-z0-9]+", f"{entity.get('name', '')} {entity.get('entity_key', '')}".lower()))
+        return any(token in words for token in query_tokens)
+
+    matches = [entity for entity in matches if _strong(entity)]
     if not matches:
         return []
     seen: set[int] = set()
