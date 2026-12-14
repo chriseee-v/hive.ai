@@ -7,6 +7,7 @@ const calls = [];
 const handlers = {
   getState: async () => ({ url: 'https://example.com/', title: 'Example', canGoBack: false }),
   deckState: async () => ({ active: true, url: 'https://deck.hivedeck.online/today', clerkLoaded: true, clerkSession: false }),
+  deckCookies: async () => ({ cookies: [{ name: '__session', domain: 'clerk.hivedeck.online', expires: 123 }] }),
   deckExec: async (script) => { calls.push(['deckExec', script]); return { result: 42 }; },
   deckClearAuth: async () => { calls.push(['deckClearAuth']); return { ok: true }; },
   ollamaStatus: async () => ({ running: true, models: ['qwen3.5:2b'] }),
@@ -59,6 +60,9 @@ test('health returns browser + ollama state with token', async () => {
   const clearRes = await fetch(`${base}/deck/clear-auth`, { method: 'POST', headers: auth, body: '{}' });
   assert.equal(clearRes.status, 200);
   assert.equal((await clearRes.json()).ok, true);
+
+  const cookies = await (await fetch(`${base}/deck/cookies`, { headers: auth })).json();
+  assert.equal(cookies.cookies[0].name, '__session');
 });
 
 test('browser open/click/type/inspect route to handlers', async () => {

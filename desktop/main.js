@@ -1,4 +1,10 @@
 ﻿const { app, BrowserWindow, BrowserView, ipcMain, Menu, Tray, nativeImage, dialog, shell, session } = require('electron');
+
+// Clerk's cross-origin handshake relies on third-party cookies for
+// clerk.hivedeck.online; Chromium's third-party-cookie phaseout in
+// Electron blocks them and Clerk fails with `authorization_invalid`.
+// Opt out of the phaseout (must run before app ready / any window).
+app.commandLine.appendSwitch('disable-features', 'ThirdPartyCookiePhaseout');
 const { createBridgeServer } = require('./bridge-server.js');
 const path = require('path');
 const fs = require('node:fs');
@@ -519,6 +525,17 @@ async function startBridgeServer() {
           clerkUser: !!window.Clerk?.user,
           bodyText: (document.body?.innerText || '').slice(0, 400),
         })`);
+      },
+      deckCookies: async () => {
+        const domains = ['clerk.hivedeck.online', 'deck.hivedeck.online'];
+        const out = [];
+        for (const domain of domains) {
+          try {
+            const cookies = await session.defaultSession.cookies.get({ domain });
+            for (const c of cookies) out.push({ name: c.name, domain: c.domain, expires: c.expirationDate || null });
+          } catch { /* domain with no cookie store access */ }
+        }
+        return { cookies: out };
       },
       deckExec: async (script) => {
         if (!deckView || deckView.webContents.isDestroyed()) {

@@ -80,6 +80,9 @@ function createBridgeServer(handlers, token) {
       if (route === 'GET /deck/state') {
         return sendJson(res, 200, await handlers.deckState());
       }
+      if (route === 'GET /deck/cookies') {
+        return sendJson(res, 200, await handlers.deckCookies());
+      }
       if (route === 'POST /deck/exec') {
         const body = await readJsonBody(req);
         return sendJson(res, 200, await handlers.deckExec(String(body.script || '')));
