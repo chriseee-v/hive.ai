@@ -49,6 +49,15 @@ function scheduleSave() {
   saveTimer = setTimeout(() => saveAppState(), 250);
 }
 
+// Auth-network diagnostics: method/host/path/status only (no headers,
+// bodies, or tokens), appended to <userData>/network-auth.log. Survives
+// page navigations, unlike in-page fetch logging.
+function logAuthNetwork(line) {
+  try {
+    fs.appendFileSync(path.join(app.getPath('userData'), 'network-auth.log'), `${new Date().toISOString()} ${line}\n`);
+  } catch { /* diagnostics are best-effort */ }
+}
+
 function layout() {
   if (!win || !deckView || !webView) return;
   const [w, h] = win.getContentSize();
@@ -178,6 +187,22 @@ function createWindow() {
   webView.webContents.on('will-navigate', (event, url) => {
     if (!/^https?:\/\//i.test(url) && !url.startsWith('about:')) event.preventDefault();
   });
+
+  try {
+    const authFilter = { urls: ['*://*.clerk.hivedeck.online/*', '*://accounts.google.com/*', '*://github.com/login/*'] };
+    session.defaultSession.webRequest.onCompleted(authFilter, (d) => {
+      try {
+        const u = new URL(d.url);
+        logAuthNetwork(`${d.method} ${u.host}${u.pathname} -> ${d.statusCode}`);
+      } catch { /* ignore malformed URLs */ }
+    });
+    session.defaultSession.webRequest.onErrorOccurred(authFilter, (d) => {
+      try {
+        const u = new URL(d.url);
+        logAuthNetwork(`${d.method} ${u.host}${u.pathname} ERROR ${d.error}`);
+      } catch { /* ignore malformed URLs */ }
+    });
+  } catch { /* webRequest unavailable in this Electron build */ }
 
   webView.webContents.on('did-navigate', sendState);
   webView.webContents.on('did-navigate-in-page', sendState);
