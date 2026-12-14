@@ -964,23 +964,76 @@ def _t3_threads_list(tenant_id: str, is_owner: bool, limit: int = 60) -> dict[st
         con.close()
 
 
+def _parse_bool_frontmatter(value: str) -> bool:
+    return str(value).strip().lower() in {"true", "yes", "1", "on"}
+
+
+def _parse_list_frontmatter(value: str) -> list[str]:
+    raw = str(value).strip()
+    if raw.startswith("[") and raw.endswith("]"):
+        raw = raw[1:-1]
+    return [item.strip().strip('"').strip("'") for item in raw.split(",") if item.strip()]
+
+
+_SKILL_LIST_KEYS = {
+    "allowed-tools": "allowed_tools", "allowed_tools": "allowed_tools", "tools": "allowed_tools",
+    "disallowed-tools": "disallowed_tools", "disallowed_tools": "disallowed_tools",
+    "paths": "paths",
+}
+_SKILL_SCALAR_KEYS = {
+    "name": "name", "description": "description",
+    "when_to_use": "when_to_use", "when-to-use": "when_to_use", "whentouse": "when_to_use",
+    "model": "model", "effort": "effort", "context": "context", "agent": "agent", "version": "version",
+}
+_SKILL_BOOL_KEYS = {
+    "user-invocable": "user_invocable", "user_invocable": "user_invocable",
+    "disable-model-invocation": "disable_model_invocation",
+    "disable_model_invocation": "disable_model_invocation",
+}
+
+
+def _skill_frontmatter_full(text: str) -> dict[str, Any]:
+    """Full SKILL.md frontmatter (OpenClaude-style fields), normalized keys.
+
+    Only keys actually present are returned, except the two boolean flags
+    which default the way OpenClaude defines them (user-invocable: true,
+    disable-model-invocation: false) so callers can rely on them.
+    """
+    out: dict[str, Any] = {"user_invocable": True, "disable_model_invocation": False}
+    lines = str(text or "").splitlines()
+    if not lines or lines[0].strip() != "---":
+        return out
+    for line in lines[1:]:
+        if line.strip() == "---":
+            break
+        if ":" not in line:
+            continue
+        key, value = line.split(":", 1)
+        key = key.strip().lower()
+        value = value.strip().strip('"').strip("'")
+        if key in _SKILL_SCALAR_KEYS:
+            out.setdefault(_SKILL_SCALAR_KEYS[key], value)
+        elif key in _SKILL_LIST_KEYS:
+            out.setdefault(_SKILL_LIST_KEYS[key], _parse_list_frontmatter(value))
+        elif key in _SKILL_BOOL_KEYS:
+            out[_SKILL_BOOL_KEYS[key]] = _parse_bool_frontmatter(value)
+    return out
+
+
 def _skill_frontmatter(text: str) -> tuple[str, str]:
     """(name, description) from a SKILL.md frontmatter block, '' when absent."""
-    name = ""
-    description = ""
+    full = _skill_frontmatter_full(text)
+    return str(full.get("name") or ""), str(full.get("description") or "")
+
+
+def _skill_body(text: str) -> str:
+    """Markdown body with the leading frontmatter block removed."""
     lines = str(text or "").splitlines()
     if lines and lines[0].strip() == "---":
-        for line in lines[1:]:
+        for i, line in enumerate(lines[1:], start=1):
             if line.strip() == "---":
-                break
-            if ":" in line:
-                key, value = line.split(":", 1)
-                value = value.strip().strip('"').strip("'")
-                if key.strip().lower() == "name" and not name:
-                    name = value
-                elif key.strip().lower() == "description" and not description:
-                    description = value
-    return name, description
+                return "\n".join(lines[i + 1:])
+    return str(text or "")
 
 
 def _skill_roots(tenant_id: str, owner_email: str) -> list[tuple[Path, str]]:
@@ -1016,7 +1069,9 @@ def _t3_skills_list(tenant_id: str, owner_email: str) -> list[dict[str, Any]]:
                 text = skill_file.read_text(encoding="utf-8", errors="ignore")[:3000]
             except Exception:
                 continue
-            name, description = _skill_frontmatter(text)
+            full = _skill_frontmatter_full(text)
+            name = str(full.get("name") or "")
+            description = str(full.get("description") or "")
             name = name or skill_file.parent.name
             key = name.lower()
             if not name or key in seen_names:
@@ -1025,7 +1080,18 @@ def _t3_skills_list(tenant_id: str, owner_email: str) -> list[dict[str, Any]]:
             if not description:
                 body = [ln.strip() for ln in text.splitlines() if ln.strip() and not ln.strip().startswith("---")]
                 description = body[0][:160] if body else ""
-            out.append({"name": name, "description": description[:300], "scope": scope})
+            entry: dict[str, Any] = {"name": name, "description": description[:300], "scope": scope}
+            for src_key, dst_key in (
+                ("when_to_use", "whenToUse"), ("model", "model"), ("effort", "effort"),
+                ("context", "context"), ("agent", "agent"),
+                ("allowed_tools", "allowedTools"), ("disallowed_tools", "disallowedTools"),
+                ("paths", "paths"),
+            ):
+                if full.get(src_key):
+                    entry[dst_key] = full[src_key]
+            entry["userInvocable"] = bool(full.get("user_invocable", True))
+            entry["disableModelInvocation"] = bool(full.get("disable_model_invocation", False))
+            out.append(entry)
     out.sort(key=lambda s: s["name"].lower())
     return out
 
@@ -1046,14 +1112,74 @@ def _load_skill_content(name: str, tenant_id: str, owner_email: str) -> str:
             fm_name, _desc = _skill_frontmatter(text[:3000])
             if (fm_name or skill_file.parent.name).lower() != wanted and skill_file.parent.name.lower() != wanted:
                 continue
-            lines = text.splitlines()
-            if lines and lines[0].strip() == "---":
-                for i, line in enumerate(lines[1:], start=1):
-                    if line.strip() == "---":
-                        text = "\n".join(lines[i + 1:])
-                        break
-            return text.strip()[:6000]
+            return _skill_body(text).strip()[:6000]
     return ""
+
+
+_INVOKED_SKILLS_FILE = "t3_agent_invoked_skills.json"
+_INVOKED_SKILLS_CAP = 12
+
+
+def _invoked_skills_key(tenant_id: str, user_id: str, agent_id: str) -> str:
+    return f"{tenant_id or 'local'}|{user_id or 'shared'}|{agent_id or 'agent'}"
+
+
+def record_invoked_skills(tenant_id: str, user_id: str, agent_id: str, names: Any) -> list[str]:
+    """Remember skills this agent invoked, so a rotated/fresh thread re-seeds
+    them — the Hivedeck analogue of OpenClaude preserving invoked skills
+    across compaction (per-agent, most recent last, capped)."""
+    clean: list[str] = []
+    for name in names or []:
+        nm = str(name).strip().lower()
+        if nm and nm not in clean:
+            clean.append(nm)
+    if not clean:
+        return load_invoked_skills(tenant_id, user_id, agent_id)
+    data = store.read_json(_INVOKED_SKILLS_FILE, {}) or {}
+    if not isinstance(data, dict):
+        data = {}
+    key = _invoked_skills_key(tenant_id, user_id, agent_id)
+    existing = [str(n).strip().lower() for n in (data.get(key) or []) if str(n).strip()]
+    merged = existing + [n for n in clean if n not in existing]
+    merged = merged[-_INVOKED_SKILLS_CAP:]
+    data[key] = merged
+    store.write_json(_INVOKED_SKILLS_FILE, data)
+    return merged
+
+
+def load_invoked_skills(tenant_id: str, user_id: str, agent_id: str) -> list[str]:
+    try:
+        data = store.read_json(_INVOKED_SKILLS_FILE, {}) or {}
+        if isinstance(data, dict):
+            return [str(n) for n in (data.get(_invoked_skills_key(tenant_id, user_id, agent_id)) or [])]
+    except Exception:
+        pass
+    return []
+
+
+def _preload_skill_block(tenant_id: str, user_id: str, names: Any, total_cap: int = 12000, per_skill: int = 6000) -> str:
+    """Skill bodies for a fresh-thread seed (spec preloads + previously
+    invoked skills), capped so the stable prefix stays cache-friendly."""
+    blocks: list[str] = []
+    used = 0
+    seen: set[str] = set()
+    for raw in list(names or [])[:_INVOKED_SKILLS_CAP]:
+        nm = str(raw).strip().lower()
+        if not nm or nm in seen:
+            continue
+        seen.add(nm)
+        body = _load_skill_content(nm, tenant_id, user_id)
+        if not body:
+            continue
+        chunk = f"Preloaded skill ${nm}:\n{body[:per_skill]}"
+        if used + len(chunk) > total_cap:
+            chunk = chunk[: max(0, total_cap - used)]
+            if chunk:
+                blocks.append(chunk)
+            break
+        blocks.append(chunk)
+        used += len(chunk)
+    return "\n\n".join(blocks)
 
 
 def _t3_thread_lineage(thread_id: str) -> dict[str, Any]:
@@ -1199,7 +1325,7 @@ class OpenCodeWorker:
     into the Hivedeck task log.
     """
 
-    def __init__(self, agent_id: str = "", agent_name: str = "", instructions: str = "", tenant_id: str = "", user_id: str = "", model: str = "", parent_task_id: str = "", delegation_token: str = ""):
+    def __init__(self, agent_id: str = "", agent_name: str = "", instructions: str = "", tenant_id: str = "", user_id: str = "", model: str = "", parent_task_id: str = "", delegation_token: str = "", spec_skills: Any = None):
         self.parent_task_id = str(parent_task_id or "").strip()
         self.delegation_token = str(delegation_token or "").strip()
         self.enabled = os.getenv("COMMAND_CENTRE_OPENCODE_ENABLED", "true").lower() == "true"
@@ -1214,6 +1340,16 @@ class OpenCodeWorker:
         self.agent_id = agent_id
         self.agent_name = agent_name or "Hivedeck agent"
         self.instructions = (instructions or "").strip()
+        # Skills the agent definition preloads at thread start (OpenClaude
+        # frontmatter `skills:` analogue), plus previously invoked skills
+        # re-seeded on fresh/rotated threads.
+        _seen_skills: set[str] = set()
+        self.spec_skills: list[str] = []
+        for _s in spec_skills or []:
+            _nm = str(_s).strip().lower()
+            if _nm and _nm not in _seen_skills:
+                _seen_skills.add(_nm)
+                self.spec_skills.append(_nm)
         self.tenant_id = str(tenant_id or "").strip()
         self.user_id = str(user_id or "").strip()
         # One directory per profile: a user can never read another profile's
@@ -1258,7 +1394,7 @@ class OpenCodeWorker:
             run_count = 0
 
         def _start_cmd() -> list[str]:
-            seed = prompt
+            instruction_block = ""
             if self.instructions:
                 # Strip repeated "You are X. Follow these instructions:" header
                 # lines (specs often contain the header twice) before seeding.
@@ -1270,9 +1406,19 @@ class OpenCodeWorker:
                         continue
                     break
                 if stripped.lower().startswith(f"you are {self.agent_name.lower()}"):
-                    seed = f"{stripped}\n\nTask:\n{prompt}"
+                    instruction_block = stripped
                 else:
-                    seed = f"You are {self.agent_name}. Follow these instructions:\n{stripped}\n\nTask:\n{prompt}"
+                    instruction_block = f"You are {self.agent_name}. Follow these instructions:\n{stripped}"
+            # Re-seed spec-preloaded skills plus skills this agent invoked in
+            # earlier threads — the fresh-thread analogue of OpenClaude
+            # preserving invoked skills across compaction.
+            preload_names = list(self.spec_skills) + [
+                n for n in load_invoked_skills(self.tenant_id, self.user_id, self.agent_id)
+                if n not in self.spec_skills
+            ]
+            preload_block = _preload_skill_block(self.tenant_id, self.user_id, preload_names) if preload_names else ""
+            parts = [p for p in (instruction_block, preload_block) if p]
+            seed = "\n\n".join(parts + [f"Task:\n{prompt}"]) if parts else prompt
             return [self.binary, "thread", "start", self.workspace, seed,
                     "--title", self.agent_name, "--wait", "--json",
                     "--provider", "opencode", "--model", self.model]

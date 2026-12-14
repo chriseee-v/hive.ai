@@ -61,7 +61,7 @@ from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect, Body
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 
-from .agents import CodexWorker, DemoWorker, HandySTT, HybridWorker, LangSearchWorker, OllamaWorker, OpenCodeWorker, ProxyWorker, SecurityWorker, WorkerError, _load_skill_content, _rotate_t3_thread, _t3_canonical_thread_id, _t3_final_reply, _t3_skills_list, _t3_thread_lineage, _t3_thread_timeline, _t3_thread_timeline_for_agent, _t3_thread_workspace, _t3_threads_by_title, _t3_threads_list, handy_stt
+from .agents import CodexWorker, DemoWorker, HandySTT, HybridWorker, LangSearchWorker, OllamaWorker, OpenCodeWorker, ProxyWorker, SecurityWorker, WorkerError, _load_skill_content, _rotate_t3_thread, _t3_canonical_thread_id, _t3_final_reply, _t3_skills_list, _t3_thread_lineage, _t3_thread_timeline, _t3_thread_timeline_for_agent, _t3_thread_workspace, _t3_threads_by_title, _t3_threads_list, handy_stt, record_invoked_skills
 from .models import Agent, AgentState, ApprovalDecision, Event, Task, TaskCreate
 from .orchestrator import LocalOrchestrator, OllamaClient, is_coding_request, is_docker_request, is_security_request, is_web_request, is_windows_request
 from .local_tools import ToolProposal, catalog as local_tool_catalog, execute as execute_local_tool, requires_approval, requires_major_deletion_approval
@@ -522,6 +522,7 @@ async def execute(task_id: str) -> None:
             model=str(getattr(task, "model", None) or (_AGENT_SPECS.get(task.agent_id, {}) or {}).get("model") or ""),
             parent_task_id=task.id,
             delegation_token=delegation_ticket,
+            spec_skills=[str(s) for s in ((_AGENT_SPECS.get(task.agent_id, {}) or {}).get("skills") or [])],
         ),
     }
     try:
@@ -613,10 +614,21 @@ async def execute(task_id: str) -> None:
                 nm = (m.group(1) or m.group(2) or "").lower()
                 if nm and nm not in skill_names:
                     skill_names.append(nm)
+            loaded_skill_names: list[str] = []
             for nm in skill_names[:3]:
                 skill_body = await asyncio.to_thread(_load_skill_content, nm, task.tenant_id, task.owner_email)
                 if skill_body:
                     injected.append(f"Loaded skill ${nm}:\n{skill_body[:6000]}")
+                    loaded_skill_names.append(nm)
+            if loaded_skill_names:
+                # Remember invoked skills per agent so a rotated/fresh T3
+                # thread re-seeds them (OpenClaude-style compaction survival).
+                try:
+                    await asyncio.to_thread(
+                        record_invoked_skills, task.tenant_id, task.owner_email, task.agent_id, loaded_skill_names
+                    )
+                except Exception:
+                    pass
         except Exception:
             pass
         if injected:
@@ -1899,22 +1911,159 @@ def _agent_skill_path(spec: dict[str, Any]) -> Path:
     return workspace / ".opencode" / "skills" / slug / "SKILL.md"
 
 
+def _yaml_scalar(value: Any, limit: int = 300) -> str:
+    """One-line YAML double-quoted scalar (newlines collapsed, truncated)."""
+    return json.dumps(" ".join(str(value or "").split())[:limit], ensure_ascii=False)
+
+
+def _clean_agent_str_list(value: Any, field: str, pattern: str, maximum: int) -> list[str]:
+    if value is None:
+        return []
+    if not isinstance(value, list):
+        raise HTTPException(422, f"agent.{field}: must be a list of strings")
+    if len(value) > maximum:
+        raise HTTPException(422, f"agent.{field}: at most {maximum} entries")
+    out: list[str] = []
+    for item in value:
+        s = str(item).strip()
+        if not s or len(s) > 80 or "\n" in s or "\r" in s or not re.fullmatch(pattern, s):
+            raise HTTPException(422, f"agent.{field}: invalid entry {s[:40]!r}")
+        if s not in out:
+            out.append(s)
+    return out
+
+
+def _structured_agent_fields(spec: dict[str, Any]) -> dict[str, Any]:
+    """Validate/normalize the OpenClaude-style structured agent-definition
+    fields added in schema v1. All optional; absent fields get safe defaults
+    so pre-existing built agents (loaded from disk) keep working unchanged.
+    Enforcement note: the OpenCode CLI path has no per-thread restriction
+    flags, so tool/MCP/limit fields are soft-enforced through the scaffolded
+    SKILL.md + instructions prefix (see _write_agent_skill)."""
+    tools = _clean_agent_str_list(spec.get("tools"), "tools", r"[A-Za-z0-9][A-Za-z0-9 _.\-]{0,79}", 64)
+    disallowed_tools = _clean_agent_str_list(
+        spec.get("disallowed_tools"), "disallowed_tools", r"[A-Za-z0-9][A-Za-z0-9 _.\-]{0,79}", 64)
+    overlap = {t.lower() for t in tools} & {t.lower() for t in disallowed_tools}
+    if overlap:
+        raise HTTPException(422, f"agent.tools/disallowed_tools: overlapping entries {sorted(overlap)}")
+    mcp_servers = _clean_agent_str_list(
+        spec.get("mcp_servers"), "mcp_servers", r"[A-Za-z0-9][A-Za-z0-9_.\-]{0,63}", 32)
+    skills = [s.lower() for s in _clean_agent_str_list(
+        spec.get("skills"), "skills", r"[A-Za-z0-9][A-Za-z0-9_\-]{0,63}", 32)]
+
+    effort_raw = spec.get("effort")
+    if effort_raw is None or effort_raw == "":
+        effort: Any = None
+    elif isinstance(effort_raw, bool):
+        raise HTTPException(422, "agent.effort: must be low/medium/high/max or an integer budget")
+    elif isinstance(effort_raw, int):
+        if not 1 <= effort_raw <= 100000:
+            raise HTTPException(422, "agent.effort: integer budget must be 1-100000")
+        effort = effort_raw
+    elif isinstance(effort_raw, str) and effort_raw.strip().lower() in {"low", "medium", "high", "max"}:
+        effort = effort_raw.strip().lower()
+    elif isinstance(effort_raw, str) and effort_raw.strip().lower() == "ultracode":
+        raise HTTPException(422, "agent.effort: 'ultracode' is a session-only mode, not settable in an agent definition")
+    else:
+        raise HTTPException(422, "agent.effort: must be low/medium/high/max or an integer budget")
+
+    def _choice(field: str, allowed: set[str], default: str) -> str:
+        raw = spec.get(field)
+        if raw is None or raw == "":
+            return default
+        value = str(raw).strip()
+        if value not in allowed:
+            raise HTTPException(422, f"agent.{field}: must be one of {sorted(allowed)}")
+        return value
+
+    def _positive_int(field: str) -> Any:
+        raw = spec.get(field)
+        if raw is None:
+            return None
+        if isinstance(raw, bool) or not isinstance(raw, int) or not 1 <= raw <= 1000:
+            raise HTTPException(422, f"agent.{field}: must be an integer 1-1000")
+        return raw
+
+    background = spec.get("background")
+    if background is not None and not isinstance(background, bool):
+        raise HTTPException(422, "agent.background: must be a boolean")
+
+    return {
+        "tools": tools,
+        "disallowed_tools": disallowed_tools,
+        "mcp_servers": mcp_servers,
+        "skills": skills,
+        "effort": effort,
+        "permission_mode": _choice(
+            "permission_mode",
+            {"inherit", "approval-required", "auto-accept-edits", "auto", "full-access"},
+            "inherit",
+        ),
+        "memory_scope": _choice("memory_scope", {"none", "user", "project", "local"}, "none"),
+        "isolation": _choice("isolation", {"none", "worktree"}, "none"),
+        "background": bool(background),
+        "max_turns": _positive_int("max_turns"),
+        "max_steps": _positive_int("max_steps"),
+        "when_to_use": " ".join(str(spec.get("when_to_use") or "").split())[:300],
+    }
+
+
 def _write_agent_skill(spec: dict[str, Any]) -> None:
     try:
         path = _agent_skill_path(spec)
         path.parent.mkdir(parents=True, exist_ok=True)
         slug = path.parent.name
-        description = str(spec.get("description") or spec.get("name") or slug)[:300]
+        description = " ".join(str(spec.get("description") or spec.get("name") or slug).split())[:300]
         body = str(spec.get("instructions") or "").strip()
         # OpenClaude-style agent definition: frontmatter identity + explicit
         # tool allowlist from the spec (soft-enforced via instructions on the
         # CLI path, where opencode has no per-thread tool restriction flag).
         tools = spec.get("tools") if isinstance(spec.get("tools"), list) else []
         tools_line = ", ".join(str(t) for t in tools if str(t).strip()) or "all tools"
-        content = (
-            f"---\nname: {slug}\ndescription: {description}\n---\n\n"
-            f"Tools: {tools_line}\n\n{body}\n"
-        )
+        disallowed = spec.get("disallowed_tools") if isinstance(spec.get("disallowed_tools"), list) else []
+        mcp_servers = spec.get("mcp_servers") if isinstance(spec.get("mcp_servers"), list) else []
+        preload_skills = spec.get("skills") if isinstance(spec.get("skills"), list) else []
+
+        frontmatter = [
+            "---",
+            f"name: {_yaml_scalar(slug, 80)}",
+            f"description: {_yaml_scalar(description)}",
+        ]
+        when_to_use = " ".join(str(spec.get("when_to_use") or "").split())[:300]
+        if when_to_use:
+            frontmatter.append(f"when_to_use: {_yaml_scalar(when_to_use)}")
+        if tools:
+            frontmatter.append(f"allowed-tools: {', '.join(str(t) for t in tools if str(t).strip())}")
+        if disallowed:
+            frontmatter.append(f"disallowed-tools: {', '.join(str(t) for t in disallowed if str(t).strip())}")
+        if str(spec.get("model") or "").strip():
+            frontmatter.append(f"model: {_yaml_scalar(str(spec.get('model')).strip(), 120)}")
+        if spec.get("effort") is not None:
+            frontmatter.append(f"effort: {_yaml_scalar(str(spec.get('effort')), 40)}")
+        frontmatter.append("---")
+
+        body_lines = [f"Tools: {tools_line}"]
+        if disallowed:
+            body_lines.append("Disallowed tools: " + ", ".join(str(t) for t in disallowed if str(t).strip()))
+        body_lines.append(
+            "MCP servers: " + (", ".join(str(s) for s in mcp_servers if str(s).strip()) or "host-configured"))
+        body_lines.append(
+            "Preloaded skills: " + (", ".join(str(s) for s in preload_skills if str(s).strip()) or "none"))
+        limits = []
+        if isinstance(spec.get("max_turns"), int) and not isinstance(spec.get("max_turns"), bool):
+            limits.append(f"maxTurns={spec['max_turns']}")
+        if isinstance(spec.get("max_steps"), int) and not isinstance(spec.get("max_steps"), bool):
+            limits.append(f"maxSteps={spec['max_steps']}")
+        if limits:
+            body_lines.append("Limits: " + " ".join(limits))
+        body_lines.append(
+            "Permission mode: {}; Memory scope: {}; Isolation: {}; Background: {}".format(
+                str(spec.get("permission_mode") or "inherit"),
+                str(spec.get("memory_scope") or "none"),
+                str(spec.get("isolation") or "none"),
+                "true" if spec.get("background") else "false",
+            ))
+        content = "\n".join(frontmatter) + "\n\n" + "\n".join(body_lines) + f"\n\n{body}\n"
         path.write_text(content, encoding="utf-8")
     except Exception as exc:
         logger.warning("could not write agent skill for %s: %s", spec.get("id"), exc)
@@ -1973,6 +2122,9 @@ async def api_agents_build(request: Request, body: dict[str, Any] = Body(default
         "tenant_id": u["tenant_id"],
         "owner_email": u["email"],
     }
+    # Structured definition fields (OpenClaude-style): validated, normalized,
+    # and persisted with the spec; replaces the raw free-form tools list.
+    record.update(_structured_agent_fields(spec))
     _AGENT_SPECS[agent_id] = record
     _save_built_agents()
     _write_agent_skill(record)
