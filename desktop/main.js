@@ -14,7 +14,7 @@ let deckView;
 let webView;
 let inspectEnabled = false;
 let browserVisible = false;
-let externalAuth = true;
+let externalAuth = false;
 let isQuitting = false;
 let tray = null;
 let saveTimer = null;
@@ -105,6 +105,18 @@ function createWindow() {
   });
   win.addBrowserView(deckView);
   win.addBrowserView(webView);
+
+  // Auth popups (Google/GitHub via Clerk) open as proper separate windows
+  // sharing the app session, so the Clerk handshake completes in-profile
+  // (diverting them to the system browser breaks that handshake).
+  app.on('browser-window-created', (_event, child) => {
+    child.setSize(560, 720);
+    child.center();
+    child.setMenuBarVisibility(false);
+    child.on('closed', () => {
+      try { deckView?.webContents.reload(); } catch { /* deck gone */ }
+    });
+  });
 
   deckView.webContents.loadURL(HIVEDECK_URL);
   webView.webContents.loadURL('https://example.com');
