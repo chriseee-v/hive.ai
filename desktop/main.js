@@ -1,19 +1,48 @@
-﻿const { app, BrowserWindow, BrowserView, ipcMain } = require('electron');
+﻿const { app, BrowserWindow, BrowserView, ipcMain, Menu, Tray, nativeImage, dialog } = require('electron');
 const { createBridgeServer } = require('./bridge-server.js');
 const path = require('path');
+const fs = require('node:fs');
 
 const HIVEDECK_URL = process.env.HIVEDECK_URL || 'https://hivedeck.perch-kingsnake.ts.net';
+const ICON_PATH = path.join(__dirname, 'icon.png');
 let win;
 let deckView;
 let webView;
 let inspectEnabled = false;
+let browserVisible = false;
+let isQuitting = false;
+let tray = null;
+let saveTimer = null;
+
+// Persisted window state (bounds + browser pane visibility) in userData.
+function appStatePath() {
+  return path.join(app.getPath('userData'), 'window-state.json');
+}
+function loadAppState() {
+  try { return JSON.parse(fs.readFileSync(appStatePath(), 'utf8')) || {}; } catch { return {}; }
+}
+function saveAppState(patch = {}) {
+  try {
+    const state = { ...loadAppState(), ...patch, browserVisible };
+    if (win && !win.isDestroyed()) {
+      const b = win.getBounds();
+      state.width = b.width; state.height = b.height; state.x = b.x; state.y = b.y;
+    }
+    fs.mkdirSync(path.dirname(appStatePath()), { recursive: true });
+    fs.writeFileSync(appStatePath(), JSON.stringify(state, null, 2));
+  } catch { /* state persistence is best-effort */ }
+}
+function scheduleSave() {
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(() => saveAppState(), 250);
+}
 
 function layout() {
   if (!win || !deckView || !webView) return;
   const [w, h] = win.getContentSize();
   const top = 52;
-  const split = Math.floor(w * 0.55);
-  deckView.setBounds({ x: 0, y: top, width: split, height: h - top });
+  const split = Math.floor(w * 0.6);
+  deckView.setBounds({ x: 0, y: top, width: browserVisible ? split : w, height: h - top });
   webView.setBounds({ x: split, y: top, width: w - split, height: h - top });
 }
 
@@ -22,16 +51,23 @@ function sendState() {
   win.webContents.send('browser:state', {
     url: webView?.webContents.getURL() || '',
     title: webView?.webContents.getTitle() || '',
-    canGoBack: webView?.webContents.canGoBack() || false,
-    canGoForward: webView?.webContents.canGoForward() || false,
+    canGoBack: webView?.webContents.navigationHistory?.canGoBack() || webView?.webContents.canGoBack() || false,
+    canGoForward: webView?.webContents.navigationHistory?.canGoForward() || webView?.webContents.canGoForward() || false,
     inspectEnabled,
+    browserVisible,
   });
 }
 
 function createWindow() {
+  const saved = loadAppState();
+  browserVisible = !!saved.browserVisible;
   win = new BrowserWindow({
-    width: 1500,
-    height: 900,
+    width: Number(saved.width) || 1500,
+    height: Number(saved.height) || 900,
+    ...(Number.isFinite(saved.x) ? { x: saved.x } : {}),
+    ...(Number.isFinite(saved.y) ? { y: saved.y } : {}),
+    title: 'Hivedeck',
+    icon: ICON_PATH,
     backgroundColor: '#0a0a0a',
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
@@ -90,7 +126,16 @@ function createWindow() {
   webView.webContents.on('did-finish-load', sendState);
 
   win.loadFile('shell.html');
-  win.on('resize', layout);
+  win.on('resize', () => { layout(); scheduleSave(); });
+  win.on('move', scheduleSave);
+  // Close button hides to tray; real quit is via tray/menu (isQuitting).
+  win.on('close', (event) => {
+    if (!isQuitting) {
+      event.preventDefault();
+      saveAppState();
+      win.hide();
+    }
+  });
   win.webContents.on('did-finish-load', () => { layout(); sendState(); });
 }
 
@@ -154,6 +199,8 @@ ipcMain.handle('browser:getPicked', async () => {
   return await webView.webContents.executeJavaScript('window.__hdPicked || null').catch(() => null);
 });
 
+ipcMain.handle('browser:togglePane', async () => ({ browserVisible: toggleBrowserPane() }));
+
 // Desktop companion bridge (deck web app + toolbar). Allowlisted channels
 // only; the deck never gets generic ipcRenderer access.
 ipcMain.handle('desktop:info', async () => ({
@@ -168,11 +215,110 @@ ipcMain.handle('browser:open', async (_e, url) => {
   if (!target) return { ok: false, error: 'url is required' };
   if (!/^https?:\/\//i.test(target)) target = 'https://' + target;
   await webView.webContents.loadURL(target);
+  browserVisible = true;
   layout();
   sendState();
+  saveAppState();
   return { ok: true, url: webView.webContents.getURL() };
 });
 ipcMain.handle('desktop:ollamaStatus', async () => ollamaStatus());
+
+function toggleBrowserPane() {
+  browserVisible = !browserVisible;
+  layout();
+  sendState();
+  saveAppState();
+  return browserVisible;
+}
+
+function buildAppMenu() {
+  const menu = Menu.buildFromTemplate([
+    {
+      label: 'File',
+      submenu: [
+        { label: 'Reload deck', accelerator: 'CmdOrCtrl+R', click: () => deckView?.webContents.reload() },
+        { label: 'Toggle browser pane', accelerator: 'CmdOrCtrl+B', click: () => toggleBrowserPane() },
+        { type: 'separator' },
+        { label: 'Quit Hivedeck', accelerator: 'CmdOrCtrl+Q', click: () => { isQuitting = true; app.quit(); } },
+      ],
+    },
+    {
+      label: 'View',
+      submenu: [
+        { label: 'Toggle browser pane', click: () => toggleBrowserPane() },
+        { label: 'Fullscreen', accelerator: 'F11', click: () => { if (win) win.setFullScreen(!win.isFullScreen()); } },
+      ],
+    },
+    {
+      label: 'Help',
+      submenu: [
+        {
+          label: 'About Hivedeck Desktop',
+          click: async () => {
+            await dialog.showMessageBox(win, {
+              type: 'info',
+              title: 'About Hivedeck Desktop',
+              message: `Hivedeck Desktop ${app.getVersion()}`,
+              detail: `Deck: ${HIVEDECK_URL}\nLocal bridge: 127.0.0.1 (see ~/.hivedeck/desktop-bridge.json)`,
+            }).catch(() => {});
+          },
+        },
+      ],
+    },
+  ]);
+  Menu.setApplicationMenu(menu);
+}
+
+function createTray() {
+  if (tray) return;
+  try {
+    tray = new Tray(nativeImage.createFromPath(ICON_PATH));
+  } catch {
+    return;
+  }
+  tray.setToolTip('Hivedeck Desktop');
+  tray.setContextMenu(Menu.buildFromTemplate([
+    { label: 'Show Hivedeck', click: () => { win?.show(); win?.focus(); } },
+    { label: 'Toggle browser pane', click: () => toggleBrowserPane() },
+    { type: 'separator' },
+    { label: 'Quit', click: () => { isQuitting = true; app.quit(); } },
+  ]));
+  tray.on('click', () => {
+    if (!win) return;
+    if (win.isVisible() && win.isFocused()) win.hide();
+    else { win.show(); win.focus(); }
+  });
+}
+
+function openDeepLink(raw) {
+  try {
+    const u = new URL(raw);
+    const base = new URL(HIVEDECK_URL);
+    const target = new URL(u.pathname.replace(/^\//, ''), base.origin + '/');
+    if (target.origin === base.origin && deckView) deckView.webContents.loadURL(target.toString());
+  } catch { /* ignore malformed deep links */ }
+}
+
+const gotSingleInstanceLock = app.requestSingleInstanceLock();
+if (!gotSingleInstanceLock) app.quit();
+app.on('second-instance', (_event, argv) => {
+  const url = argv.find((a) => String(a).startsWith('hivedeck://'));
+  if (win) {
+    if (win.isMinimized()) win.restore();
+    win.show();
+    win.focus();
+  }
+  if (url) openDeepLink(url);
+});
+if (process.defaultApp) {
+  app.setAsDefaultProtocolClient('hivedeck', process.execPath, [path.resolve(process.argv[1])]);
+} else {
+  app.setAsDefaultProtocolClient('hivedeck');
+}
+app.on('open-url', (event, url) => {
+  event.preventDefault();
+  openDeepLink(url);
+});
 
 // --- Local bridge (127.0.0.1, token file ~/.hivedeck/desktop-bridge.json) ---
 // Lets agents/tools running on THIS PC drive the companion browser pane
@@ -194,8 +340,9 @@ function browserState() {
     active: true,
     url: webView.webContents.getURL(),
     title: webView.webContents.getTitle(),
-    canGoBack: webView.webContents.canGoBack(),
-    canGoForward: webView.webContents.canGoForward(),
+    canGoBack: webView.webContents.navigationHistory?.canGoBack() ?? webView.webContents.canGoBack(),
+    canGoForward: webView.webContents.navigationHistory?.canGoForward() ?? webView.webContents.canGoForward(),
+    browserVisible,
   };
 }
 
@@ -205,6 +352,7 @@ async function bridgeOpenBrowser(url) {
   if (!target) throw Object.assign(new Error('url is required'), { statusCode: 400 });
   if (!/^https?:\/\//i.test(target)) target = 'https://' + target;
   await webView.webContents.loadURL(target);
+  browserVisible = true;
   layout();
   sendState();
   return { ok: true, ...browserState() };
@@ -273,13 +421,18 @@ async function startBridgeServer() {
 }
 
 app.on('before-quit', async () => {
+  isQuitting = true;
+  saveAppState();
   if (bridgeServer) {
     try { await bridgeServer.close(); } catch { /* already closed */ }
   }
 });
 
 app.whenReady().then(() => {
+  if (!gotSingleInstanceLock) return;
+  buildAppMenu();
   createWindow();
+  createTray();
   void startBridgeServer();
 });
 app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });

@@ -31,6 +31,25 @@ For agent use, Ollama must load models with a large context
 restart Ollama — see the root `run-ollama.ps1` / OpenCode config), otherwise
 agent prompts overflow the 4096 default.
 
+## Full app shell
+
+The companion is a single-window desktop app around the deck:
+
+- **Layout:** the deck fills the window; the native browser pane is
+  on-demand — toolbar **Browser** button or `Ctrl+B`, and it auto-shows when
+  an agent/deck call opens a page (`browserOpen`). Visibility and window
+  bounds persist in `%APPDATA%\hivedeck-desktop\window-state.json`.
+- **Tray:** closing the window hides to the tray (click tray icon to show/
+  hide); real quit is tray/menu `Quit` (also stops the bridge).
+- **Menu:** File (reload deck `Ctrl+R`, toggle browser `Ctrl+B`, quit),
+  View (toggle browser, fullscreen `F11`), Help (about).
+- **Deep links:** `hivedeck://<path>` focuses the app and loads that deck
+  path; single-instance enforced (second launch focuses the first).
+- **Packaging:** `npm run dist` builds the NSIS installer into `dist/`
+  (via electron-builder; config in `package.json` → `build`), `npm run pack`
+  builds an unpacked app in `dist/win-unpacked/`. Unsigned for now — code
+  signing + auto-update are pre-release steps.
+
 ## Troubleshooting
 
 - **`TypeError: Cannot read properties of undefined (reading 'handle')`

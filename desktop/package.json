@@ -1,14 +1,47 @@
-﻿{
+{
   "name": "hivedeck-desktop",
+  "description": "Hivedeck desktop companion application",
+  "author": "Hivedeck",
   "private": true,
   "version": "0.1.0",
   "main": "main.js",
   "scripts": {
     "start": "electron .",
     "test": "node --test bridge-server.test.js",
-    "check": "node --check main.js && node --check preload.js && node --check deck-preload.js && node --check bridge-server.js"
+    "check": "node --check main.js && node --check preload.js && node --check deck-preload.js && node --check bridge-server.js",
+    "pack": "electron-builder --dir",
+    "dist": "electron-builder"
+  },
+  "build": {
+    "appId": "com.hivedeck.desktop",
+    "productName": "Hivedeck",
+    "directories": {
+      "output": "dist"
+    },
+    "files": [
+      "main.js",
+      "preload.js",
+      "deck-preload.js",
+      "bridge-server.js",
+      "shell.html",
+      "icon.png",
+      "package.json"
+    ],
+    "win": {
+      "target": [
+        "nsis"
+      ],
+      "icon": "icon.png"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true
+    }
   },
   "devDependencies": {
-    "electron": "^33.0.0"
+    "electron": "^33.0.0",
+    "electron-builder": "^26.18.0"
   }
 }

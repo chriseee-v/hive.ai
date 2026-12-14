@@ -17,6 +17,7 @@ export interface DesktopOllamaStatus {
 export interface HivedeckDesktopBridge {
   info: () => Promise<Record<string, unknown>>;
   browserOpen: (url: string) => Promise<Record<string, unknown>>;
+  toggleBrowserPane?: () => Promise<Record<string, unknown>>;
   ollamaStatus: () => Promise<DesktopOllamaStatus>;
 }
 

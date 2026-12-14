@@ -22,6 +22,7 @@
     <button id="reload">↻</button>
     <input id="url" placeholder="https://..." />
     <button id="go">Go</button>
+    <button id="pane" title="Toggle browser pane (deck fills the window when hidden)">Browser</button>
     <button id="inspect">Inspect</button>
     <button id="pick">Get Picked</button>
     <button id="ollama" title="Local Ollama status (click to refresh)">Ollama: …</button>
@@ -39,6 +40,11 @@
     document.getElementById('forward').onclick = () => window.hivedeckBrowser.forward();
     document.getElementById('reload').onclick = () => window.hivedeckBrowser.reload();
     document.getElementById('inspect').onclick = async () => { await window.hivedeckBrowser.toggleInspect(); };
+    const paneBtn = document.getElementById('pane');
+    paneBtn.onclick = async () => {
+      const s = await window.hivedeckBrowser.togglePane();
+      paneBtn.classList.toggle('active', !!s?.browserVisible);
+    };
     document.getElementById('pick').onclick = async () => {
       const el = await window.hivedeckBrowser.getPicked();
       picked.style.display = 'block';
@@ -65,6 +71,7 @@
       if (document.activeElement !== url) url.value = s.url || '';
       status.textContent = s.title || s.url || '';
       inspectBtn.classList.toggle('active', !!s.inspectEnabled);
+      paneBtn.classList.toggle('active', !!s.browserVisible);
       inspectBtn.textContent = s.inspectEnabled ? 'Inspect On' : 'Inspect';
     });
   </script>

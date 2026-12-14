@@ -7,5 +7,6 @@ const { contextBridge, ipcRenderer } = require('electron');
 contextBridge.exposeInMainWorld('hivedeckDesktop', {
   info: () => ipcRenderer.invoke('desktop:info'),
   browserOpen: (url) => ipcRenderer.invoke('browser:open', url),
+  toggleBrowserPane: () => ipcRenderer.invoke('browser:togglePane'),
   ollamaStatus: () => ipcRenderer.invoke('desktop:ollamaStatus'),
 });
