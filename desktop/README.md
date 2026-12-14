@@ -48,6 +48,43 @@ Frontend helper: `frontend/src/lib/desktop.ts`
 (`isDesktopCompanion()`, `desktopOllamaStatus()`, `desktopOpenBrowserUrl()`).
 In a plain browser the bridge is `undefined` and the helpers are no-ops.
 
+## Local bridge server (127.0.0.1 only)
+
+On launch the companion also starts `bridge-server.js`: an HTTP API bound to
+loopback only, authenticated by a per-launch token written to
+`~/.hivedeck/desktop-bridge.json` (`{port, token}`). Local agents/tools on
+this PC can then drive the companion browser pane:
+
+| Route | Body / returns |
+| --- | --- |
+| `GET /health` | browser state + local Ollama status |
+| `GET /browser/state` | `{active, url, title, canGoBack, canGoForward}` |
+| `POST /browser/open` · `/browser/navigate` | `{url}` → navigate pane |
+| `GET /browser/screenshot` | `{mime: "image/png", base64}` |
+| `POST /browser/click` | `{selector}` or `{text}` or `{x, y}` |
+| `POST /browser/type` | `{text, selector?, press_enter?}` |
+| `POST /browser/inspect` | `{selector}` → `{url, title, html, text}` |
+
+Auth header: `x-hivedeck-desktop-token: <token>` (or `Authorization: Bearer`).
+Port: `HIVEDECK_DESKTOP_BRIDGE_PORT` (default 8799). No CORS headers are
+sent — the deck web app uses IPC, not this HTTP API.
+
+Example (PowerShell):
+
+```powershell
+$b = Get-Content ~/.hivedeck/desktop-bridge.json | ConvertFrom-Json
+$h = @{ "x-hivedeck-desktop-token" = $b.token }
+Invoke-RestMethod "http://127.0.0.1:$($b.port)/browser/open" -Method Post -Headers $h -ContentType application/json -Body '{"url":"https://www.youtube.com"}'
+```
+
+Tests (no Electron needed): `npm test` in `desktop/` runs the bridge-server
+suite against fake handlers.
+
+**Not yet:** EC2-hosted Swarm agents cannot reach this loopback API — that
+needs the hub relay (companion makes an outbound authenticated connection to
+the hub, which forwards bridge calls). Until then, the bridge serves
+agents/tools running on the same PC (local T3 sessions, scripts).
+
 ## Security posture (prototype)
 
 - `contextIsolation: true`, `nodeIntegration: false`, `sandbox: true` on all

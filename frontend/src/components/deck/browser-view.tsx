@@ -2,6 +2,7 @@
 import { ArrowLeft, ArrowRight, Globe, RefreshCw, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { commandCentreApi } from "@/lib/command-centre-api";
+import { desktopOllamaStatus, isDesktopCompanion, type DesktopOllamaStatus } from "@/lib/desktop";
 
 const API = commandCentreApi();
 type Session = { id: string; url: string; title: string; active: boolean };
@@ -32,6 +33,15 @@ export function BrowserView() {
   const refreshingRef = useRef(false);
   const sessionRef = useRef<Session | null>(null);
   useEffect(() => { sessionRef.current = session; }, [session]);
+
+  // Desktop companion (Electron shell): bridge is present only there.
+  const [companion, setCompanion] = useState(false);
+  const [companionOllama, setCompanionOllama] = useState<DesktopOllamaStatus | null>(null);
+  useEffect(() => {
+    if (!isDesktopCompanion()) return;
+    setCompanion(true);
+    void desktopOllamaStatus().then((s) => { if (s) setCompanionOllama(s); });
+  }, []);
 
   const refresh = async (sid?: string) => {
     const id = sid || sessionRef.current?.id;
@@ -160,6 +170,11 @@ export function BrowserView() {
           <Button size="sm" onClick={startOrGo} disabled={busy || !url.trim()}>{session ? "Go" : "Start"}</Button>
           {session && <Button variant="outline" size="sm" onClick={close} disabled={busy}><X size={14} />Close</Button>}
           <div className="font-mono text-[10px] text-muted-foreground">Click, scroll, type directly in the page</div>
+          {companion && (
+            <span className="rounded-sm border border-primary/40 px-2 py-1 font-mono text-[10px] text-primary" title="Running inside the Hivedeck desktop companion: the native browser pane is the shell's right pane; local agents can drive it via the loopback bridge (~/.hivedeck/desktop-bridge.json)">
+              Desktop companion{companionOllama ? (companionOllama.running ? ` · Ollama ${companionOllama.models.length} models` : " · Ollama not running") : ""}
+            </span>
+          )}
         </div>
         {error && <p className="mt-2 text-xs text-destructive">{error}</p>}
         {(pwState === "installing" || pwState === "missing") && (

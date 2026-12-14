@@ -1,4 +1,5 @@
 ﻿const { app, BrowserWindow, BrowserView, ipcMain } = require('electron');
+const { createBridgeServer } = require('./bridge-server.js');
 const path = require('path');
 
 const HIVEDECK_URL = process.env.HIVEDECK_URL || 'https://hivedeck.perch-kingsnake.ts.net:8443';
@@ -173,5 +174,112 @@ ipcMain.handle('browser:open', async (_e, url) => {
 });
 ipcMain.handle('desktop:ollamaStatus', async () => ollamaStatus());
 
-app.whenReady().then(createWindow);
+// --- Local bridge (127.0.0.1, token file ~/.hivedeck/desktop-bridge.json) ---
+// Lets agents/tools running on THIS PC drive the companion browser pane
+// (open/inspect/click/type/screenshot). EC2 agents reach it only after the
+// hub relay lands — see desktop/README.md.
+let bridgeServer = null;
+
+function browserReady() {
+  if (!webView || webView.webContents.isDestroyed()) {
+    throw Object.assign(new Error('companion browser pane is not ready'), { statusCode: 503 });
+  }
+}
+
+function browserState() {
+  if (!webView || webView.webContents.isDestroyed()) {
+    return { active: false, url: '', title: '', canGoBack: false, canGoForward: false };
+  }
+  return {
+    active: true,
+    url: webView.webContents.getURL(),
+    title: webView.webContents.getTitle(),
+    canGoBack: webView.webContents.canGoBack(),
+    canGoForward: webView.webContents.canGoForward(),
+  };
+}
+
+async function bridgeOpenBrowser(url) {
+  browserReady();
+  let target = String(url || '').trim();
+  if (!target) throw Object.assign(new Error('url is required'), { statusCode: 400 });
+  if (!/^https?:\/\//i.test(target)) target = 'https://' + target;
+  await webView.webContents.loadURL(target);
+  layout();
+  sendState();
+  return { ok: true, ...browserState() };
+}
+
+async function bridgeScreenshot() {
+  browserReady();
+  const image = await webView.webContents.capturePage();
+  return { mime: 'image/png', base64: image.toPNG().toString('base64') };
+}
+
+async function bridgeClick(body = {}) {
+  browserReady();
+  const { selector, text, x, y } = body || {};
+  if (typeof x === 'number' && typeof y === 'number') {
+    webView.webContents.sendInputEvent({ type: 'mouseMove', x, y });
+    webView.webContents.sendInputEvent({ type: 'mouseDown', x, y, button: 'left', clickCount: 1 });
+    webView.webContents.sendInputEvent({ type: 'mouseUp', x, y, button: 'left', clickCount: 1 });
+    return { ok: true, by: 'coords', x, y };
+  }
+  const js = `(() => { const sel=${JSON.stringify(selector || '')}; const txt=${JSON.stringify(text || '')}; let el=null; if(sel){ try{ el=document.querySelector(sel); }catch{} } if(!el && txt){ const q=txt.toLowerCase(); el=[...document.querySelectorAll('a,button,[role="button"],input,[tabindex]')].find(e=>((e.innerText||e.value||e.getAttribute('aria-label')||'').toLowerCase().includes(q))); } if(!el) return {ok:false,error:'element not found'}; el.scrollIntoView({block:'center'}); el.click(); return {ok:true, tag:el.tagName, text:(el.innerText||el.value||'').slice(0,200)}; })()`;
+  return webView.webContents.executeJavaScript(js);
+}
+
+async function bridgeType(body = {}) {
+  browserReady();
+  const text = String(body.text || '');
+  if (!text) throw Object.assign(new Error('text is required'), { statusCode: 400 });
+  if (body.selector) {
+    const js = `(() => { const el=document.querySelector(${JSON.stringify(String(body.selector))}); if(!el) return false; el.scrollIntoView({block:'center'}); el.focus(); if(el.setSelectionRange){ try{ el.setSelectionRange(el.value.length, el.value.length); }catch{} } return true; })()`;
+    const focused = await webView.webContents.executeJavaScript(js).catch(() => false);
+    if (!focused) return { ok: false, error: 'selector not found' };
+  }
+  await webView.webContents.insertText(text);
+  if (body.press_enter) {
+    webView.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Enter' });
+    webView.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Enter' });
+  }
+  return { ok: true };
+}
+
+async function bridgeInspect(body = {}) {
+  browserReady();
+  const selector = String(body.selector || 'body');
+  const js = `(() => { const el=document.querySelector(${JSON.stringify(selector)}); if(!el) return {ok:false,error:'selector not found'}; return {ok:true, url:location.href, title:document.title, html:(el.outerHTML||'').slice(0,8000), text:(el.innerText||'').slice(0,4000)}; })()`;
+  return webView.webContents.executeJavaScript(js);
+}
+
+async function startBridgeServer() {
+  try {
+    bridgeServer = createBridgeServer({
+      getState: async () => browserState(),
+      ollamaStatus: async () => ollamaStatus(),
+      openBrowser: bridgeOpenBrowser,
+      screenshot: bridgeScreenshot,
+      click: bridgeClick,
+      type: bridgeType,
+      inspect: bridgeInspect,
+    });
+    const port = Number(process.env.HIVEDECK_DESKTOP_BRIDGE_PORT || 8799);
+    const info = await bridgeServer.listen(port);
+    console.log(`[hivedeck-desktop] local bridge on 127.0.0.1:${info.port} (token: ~/.hivedeck/desktop-bridge.json)`);
+  } catch (err) {
+    console.error('[hivedeck-desktop] local bridge failed to start (companion still runs):', err?.message || err);
+  }
+}
+
+app.on('before-quit', async () => {
+  if (bridgeServer) {
+    try { await bridgeServer.close(); } catch { /* already closed */ }
+  }
+});
+
+app.whenReady().then(() => {
+  createWindow();
+  void startBridgeServer();
+});
 app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });
